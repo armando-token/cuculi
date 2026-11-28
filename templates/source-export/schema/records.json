@@ -1,0 +1,9 @@
+{
+  "entity": "records",
+  "fields": [
+    { "id": "category", "type": "text" },
+    { "id": "amountMinor", "type": "money", "currency": "USD", "scale": 2 },
+    { "id": "status", "type": "enum", "values": ["new", "approved", "hold"] },
+    { "id": "note", "type": "text", "editable": true }
+  ]
+}

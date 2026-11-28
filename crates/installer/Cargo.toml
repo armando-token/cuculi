@@ -5,4 +5,24 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "antropic-installer"
+path = "src/bin/antropic_installer.rs"
+
 [dependencies]
+antropic-broker = { path = "../broker" }
+antropic-contract = { path = "../contract" }
+antropic-storage = { path = "../storage" }
+clap = { version = "4.6.7", features = ["derive"] }
+ed25519-dalek = { version = "2.2.0", features = ["pkcs8"] }
+hex.workspace = true
+nix = { version = "0.32.0", default-features = false, features = ["fs", "signal"] }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "backup", "cache", "limits"] }
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time = { version = "0.3.55", features = ["formatting", "parsing"] }
+uuid.workspace = true
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs", "time"] }
