@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "preview",
+  "description": "Ephemeral draft preview window capability (zero studio management APIs, isolated synthetic store)",
+  "windows": ["preview-*"],
+  "permissions": [
+    "core:event:default",
+    "allow-guest-records-list",
+    "allow-guest-records-update",
+    "allow-guest-files-import-table",
+    "allow-guest-files-export-view",
+    "allow-guest-ai-suggest",
+    "allow-guest-lifecycle-ready",
+    "allow-guest-view-pref-set",
+    "deny-studio-get-status",
+    "deny-studio-install-package"
+  ]
+}

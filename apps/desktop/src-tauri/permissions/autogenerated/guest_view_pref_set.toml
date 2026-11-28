@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-guest-view-pref-set"
+description = "Enables the guest_view_pref_set command without any pre-configured scope."
+commands.allow = ["guest_view_pref_set"]
+
+[[permission]]
+identifier = "deny-guest-view-pref-set"
+description = "Denies the guest_view_pref_set command without any pre-configured scope."
+commands.deny = ["guest_view_pref_set"]

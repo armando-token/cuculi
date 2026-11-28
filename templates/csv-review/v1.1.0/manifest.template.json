@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "appId": "4a8410cc-4132-47c7-8bbb-91a96b62863c",
+  "name": "CSV Review",
+  "version": "1.1.0",
+  "hostRange": ">=0.1.0 <0.2.0",
+  "sdkMajor": 1,
+  "entry": "app/index.html",
+  "publisherKeyId": "",
+  "data": {
+    "family": "review",
+    "minRead": 1,
+    "writeVersion": 1
+  },
+  "capabilities": [
+    "records.read",
+    "records.write",
+    "file.import",
+    "file.export",
+    "ai.suggest"
+  ],
+  "files": []
+}

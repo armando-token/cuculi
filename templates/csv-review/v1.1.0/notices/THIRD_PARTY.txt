@@ -1,0 +1,2 @@
+Antropic Apps Golden Template: CSV Review v1.1.0
+Includes @antropic/renderer and @antropic/component-registry (zero external runtime dependencies).

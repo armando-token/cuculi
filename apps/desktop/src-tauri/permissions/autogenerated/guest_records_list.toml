@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-guest-records-list"
+description = "Enables the guest_records_list command without any pre-configured scope."
+commands.allow = ["guest_records_list"]
+
+[[permission]]
+identifier = "deny-guest-records-list"
+description = "Denies the guest_records_list command without any pre-configured scope."
+commands.deny = ["guest_records_list"]

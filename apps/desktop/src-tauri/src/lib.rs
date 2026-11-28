@@ -1,19 +1,17 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
-/// Shared desktop host placeholder for Milestone M3 (@antropic/desktop Tauri v2 runtime).
+pub mod assets;
+pub mod bridge;
+pub mod commands;
+#[cfg(feature = "e2e")]
+pub mod e2e;
+pub mod isolation;
+pub mod launcher;
+pub mod state;
+pub mod webkit_mac;
+
 pub const HOST_NAME: &str = "antropic-desktop";
 
 pub fn sdk_major_supported() -> u32 {
-    1
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn desktop_host_placeholder_supports_sdk_v1() {
-        assert_eq!(HOST_NAME, "antropic-desktop");
-        assert_eq!(sdk_major_supported(), 1);
-    }
+    antropic_contract::SDK_MAJOR_VERSION
 }

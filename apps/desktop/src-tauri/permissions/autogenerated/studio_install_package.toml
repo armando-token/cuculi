@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-studio-install-package"
+description = "Enables the studio_install_package command without any pre-configured scope."
+commands.allow = ["studio_install_package"]
+
+[[permission]]
+identifier = "deny-studio-install-package"
+description = "Denies the studio_install_package command without any pre-configured scope."
+commands.deny = ["studio_install_package"]

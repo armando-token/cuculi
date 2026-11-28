@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-guest-lifecycle-ready"
+description = "Enables the guest_lifecycle_ready command without any pre-configured scope."
+commands.allow = ["guest_lifecycle_ready"]
+
+[[permission]]
+identifier = "deny-guest-lifecycle-ready"
+description = "Denies the guest_lifecycle_ready command without any pre-configured scope."
+commands.deny = ["guest_lifecycle_ready"]

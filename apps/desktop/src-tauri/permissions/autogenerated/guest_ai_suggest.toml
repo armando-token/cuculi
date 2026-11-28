@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-guest-ai-suggest"
+description = "Enables the guest_ai_suggest command without any pre-configured scope."
+commands.allow = ["guest_ai_suggest"]
+
+[[permission]]
+identifier = "deny-guest-ai-suggest"
+description = "Denies the guest_ai_suggest command without any pre-configured scope."
+commands.deny = ["guest_ai_suggest"]
