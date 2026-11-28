@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "policy_id": "antropic-alpha-allowlist-v1",
+  "description": "Master machine-readable security, packaging, module-edit, and release binary allowlist for Antropic_Apps v0.1.",
+  "package_envelope": [
+    "manifest.json",
+    "META-INF/publisher.pub",
+    "META-INF/signature.ed25519"
+  ],
+  "package_payload_prefixes": [
+    "app/",
+    "schema/",
+    "assets/",
+    "notices/",
+    "src/"
+  ],
+  "allowed_exact_paths": [
+    "sbom.cdx.json"
+  ],
+  "allowed_media_extensions": [
+    ".html",
+    ".css",
+    ".js",
+    ".mjs",
+    ".json",
+    ".txt",
+    ".md",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".woff2",
+    ".csv",
+    ".tsv"
+  ],
+  "module_edit_allowlist_prefixes": [
+    "app/",
+    "src/"
+  ],
+  "module_edit_protected_paths": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "package.json",
+    "pnpm-lock.yaml",
+    "crates/",
+    "apps/",
+    "packages/",
+    "META-INF/",
+    "eval/",
+    "eval/policies/allowlist.json",
+    "release/",
+    "tools/"
+  ],
+  "package_limits": {
+    "max_zip_bytes": 16777216,
+    "max_expanded_bytes": 67108864,
+    "max_member_bytes": 8388608,
+    "max_entries": 1024,
+    "max_expansion_ratio": 100
+  },
+  "disallowed_extensions": [
+    ".zip",
+    ".deskpkg",
+    ".tar",
+    ".gz",
+    ".tgz",
+    ".bz2",
+    ".xz",
+    ".7z",
+    ".rar",
+    ".oap",
+    ".gapp",
+    ".genapp",
+    ".dylib",
+    ".so",
+    ".dll",
+    ".node",
+    ".wasm",
+    ".a",
+    ".o",
+    ".exe",
+    ".bin",
+    ".class",
+    ".pyc",
+    ".dmg",
+    ".pkg",
+    ".app",
+    ".msi",
+    ".sh",
+    ".command",
+    ".bat",
+    ".ps1",
+    ".svg",
+    ".sql",
+    ".sqlite",
+    ".db"
+  ],
+  "allowed_capabilities": [
+    "records.read",
+    "records.write",
+    "file.import",
+    "file.export",
+    "ai.suggest"
+  ],
+  "forbidden_capabilities": [
+    "shell.exec",
+    "native.dylib",
+    "wasi.worker",
+    "connector.write",
+    "cloud.sync",
+    "duckdb.query",
+    "tuf.auto_trust"
+  ],
+  "forbidden_dependencies": [
+    "wasmtime",
+    "wasmer",
+    "duckdb",
+    "rust-tuf",
+    "tuf-client"
+  ],
+  "forbidden_release_symbols": [
+    "tauri-plugin-webdriver",
+    "tauri_plugin_webdriver",
+    "wdio",
+    "WebDriverServer",
+    "withGlobalTauri",
+    "e2e_test_driver",
+    "webdriver_server",
+    "tauri_driver_e2e_port"
+  ]
+}

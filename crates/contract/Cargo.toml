@@ -10,8 +10,12 @@ name = "antropic-pkg"
 path = "src/bin/antropic_pkg.rs"
 
 [dependencies]
+crc32fast = "1.5.6"
 ed25519-dalek = { version = "2.2.0", features = ["pkcs8"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 hex.workspace = true
+image-webp = "0.2.4"
+png = { version = "0.18.1", features = ["zlib-rs"] }
 ryu-js = "1.0.4"
 semver.workspace = true
 serde.workspace = true
@@ -20,3 +24,4 @@ sha2.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs", "time"] }
+zune-jpeg = { version = "0.5.15", default-features = false, features = ["std"] }

@@ -1,0 +1,5 @@
+Antropic_Apps Standalone Developer Source Export
+Copyright (c) Antropic_Apps Contributors.
+
+Runtime dependencies: none (0 external npm packages, 0 external Cargo crates).
+Host contract: DesktopHostV1 (window.desktopHost), AppSpec v1.

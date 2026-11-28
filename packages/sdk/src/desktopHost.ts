@@ -143,6 +143,11 @@ const MINOR_UNITS_RE = /^-?(0|[1-9][0-9]*)$/;
 const ISO4217_RE = /^[A-Z]{3}$/;
 const I64_MIN = -9223372036854775808n;
 const I64_MAX = 9223372036854775807n;
+const UTF8_ENCODER = new TextEncoder();
+
+function utf8ByteLength(s: string): number {
+  return UTF8_ENCODER.encode(s).length;
+}
 
 const VALID_STATUSES: readonly Status[] = ["new", "approved", "hold"];
 const VALID_ERROR_CODES: readonly DesktopHostErrorCode[] = [
@@ -248,14 +253,22 @@ export function validateRecordsListRequest(input: unknown): RecordsListQuery {
   }
   const out: RecordsListQuery = { limit: input.limit };
   if (input.category !== undefined) {
-    if (typeof input.category !== "string" || input.category.length === 0 || input.category.length > 256) {
-      throw new DesktopHostValidationError("records.list category must be 1..256 chars");
+    if (
+      typeof input.category !== "string" ||
+      utf8ByteLength(input.category) === 0 ||
+      utf8ByteLength(input.category) > 256
+    ) {
+      throw new DesktopHostValidationError("records.list category must be 1..256 UTF-8 bytes");
     }
     out.category = input.category;
   }
   if (input.cursor !== undefined) {
-    if (typeof input.cursor !== "string" || input.cursor.length === 0 || input.cursor.length > 1024) {
-      throw new DesktopHostValidationError("records.list cursor must be 1..1024 chars");
+    if (
+      typeof input.cursor !== "string" ||
+      utf8ByteLength(input.cursor) === 0 ||
+      utf8ByteLength(input.cursor) > 1024
+    ) {
+      throw new DesktopHostValidationError("records.list cursor must be 1..1024 UTF-8 bytes");
     }
     out.cursor = input.cursor;
   }
@@ -271,8 +284,8 @@ export function validateRecordsUpdateRequest(input: unknown): RecordsUpdateQuery
     ["id", "expectedRevision", "patch", "operationId"],
     "records.update",
   );
-  if (typeof input.id !== "string" || input.id.length === 0 || input.id.length > 256) {
-    throw new DesktopHostValidationError("records.update id must be 1..256 chars");
+  if (typeof input.id !== "string" || utf8ByteLength(input.id) === 0 || utf8ByteLength(input.id) > 256) {
+    throw new DesktopHostValidationError("records.update id must be 1..256 UTF-8 bytes");
   }
   if (
     typeof input.expectedRevision !== "number" ||
@@ -283,10 +296,10 @@ export function validateRecordsUpdateRequest(input: unknown): RecordsUpdateQuery
   }
   if (
     typeof input.operationId !== "string" ||
-    input.operationId.length === 0 ||
-    input.operationId.length > 256
+    utf8ByteLength(input.operationId) === 0 ||
+    utf8ByteLength(input.operationId) > 256
   ) {
-    throw new DesktopHostValidationError("records.update operationId must be 1..256 chars");
+    throw new DesktopHostValidationError("records.update operationId must be 1..256 UTF-8 bytes");
   }
   if (!isPlainObject(input.patch)) {
     throw new DesktopHostValidationError("records.update patch must be an object");
@@ -305,7 +318,7 @@ export function validateRecordsUpdateRequest(input: unknown): RecordsUpdateQuery
   if (input.patch.note !== undefined) {
     if (
       typeof input.patch.note !== "string" ||
-      new TextEncoder().encode(input.patch.note).length > MAX_NOTE_BYTES
+      utf8ByteLength(input.patch.note) > MAX_NOTE_BYTES
     ) {
       throw new DesktopHostValidationError(`note must be string <= ${MAX_NOTE_BYTES} bytes`);
     }
@@ -329,8 +342,12 @@ export function validateFilesExportViewRequest(input: unknown): FilesExportViewQ
   assertAllowedKeys(input, ["category"], "files.exportView");
   const out: FilesExportViewQuery = {};
   if (input.category !== undefined) {
-    if (typeof input.category !== "string" || input.category.length === 0 || input.category.length > 256) {
-      throw new DesktopHostValidationError("files.exportView category must be 1..256 chars");
+    if (
+      typeof input.category !== "string" ||
+      utf8ByteLength(input.category) === 0 ||
+      utf8ByteLength(input.category) > 256
+    ) {
+      throw new DesktopHostValidationError("files.exportView category must be 1..256 UTF-8 bytes");
     }
     out.category = input.category;
   }
@@ -351,8 +368,8 @@ export function validateAiSuggestRequest(input: unknown): AiSuggestQuery {
   const seen = new Set<string>();
   const rowIds: string[] = [];
   for (const rid of input.rowIds) {
-    if (typeof rid !== "string" || rid.length === 0 || rid.length > 256) {
-      throw new DesktopHostValidationError("ai.suggest rowId must be 1..256 chars");
+    if (typeof rid !== "string" || utf8ByteLength(rid) === 0 || utf8ByteLength(rid) > 256) {
+      throw new DesktopHostValidationError("ai.suggest rowId must be 1..256 UTF-8 bytes");
     }
     if (seen.has(rid)) {
       throw new DesktopHostValidationError(`ai.suggest duplicate rowId '${rid}'`);
@@ -372,10 +389,14 @@ export function validateRow(input: unknown): Row {
     ["id", "category", "amountMinor", "currency", "status", "note", "revision"],
     "Row",
   );
-  if (typeof input.id !== "string" || input.id.length === 0 || input.id.length > 256) {
+  if (typeof input.id !== "string" || utf8ByteLength(input.id) === 0 || utf8ByteLength(input.id) > 256) {
     throw new DesktopHostValidationError("Row id invalid");
   }
-  if (typeof input.category !== "string" || input.category.length === 0 || input.category.length > 256) {
+  if (
+    typeof input.category !== "string" ||
+    utf8ByteLength(input.category) === 0 ||
+    utf8ByteLength(input.category) > 256
+  ) {
     throw new DesktopHostValidationError("Row category invalid");
   }
   parseMinorUnits(input.amountMinor);
@@ -388,7 +409,7 @@ export function validateRow(input: unknown): Row {
   }
   if (
     typeof input.note !== "string" ||
-    new TextEncoder().encode(input.note).length > MAX_NOTE_BYTES
+    utf8ByteLength(input.note) > MAX_NOTE_BYTES
   ) {
     throw new DesktopHostValidationError("Row note invalid");
   }
@@ -423,6 +444,7 @@ export function validatePage(input: unknown): Page {
     throw new DesktopHostValidationError("Page.rows must be an array");
   }
   const rows = input.rows.map(validateRow);
+  const rowCurrencies = new Set<string>(rows.map((r) => r.currency));
   parseMinorUnits(input.filteredTotalMinor);
   const out: Page = {
     rows,
@@ -434,6 +456,11 @@ export function validatePage(input: unknown): Page {
     }
     out.next = input.next;
   }
+  if (rowCurrencies.size > 1 && input.filteredTotalsByCurrency === undefined) {
+    throw new DesktopHostValidationError(
+      "mixed-currency Page rows require filteredTotalsByCurrency",
+    );
+  }
   if (input.filteredTotalsByCurrency !== undefined) {
     if (!isPlainObject(input.filteredTotalsByCurrency)) {
       throw new DesktopHostValidationError("Page.filteredTotalsByCurrency must be an object");
@@ -443,6 +470,18 @@ export function validatePage(input: unknown): Page {
       validateIso4217Currency(k);
       parseMinorUnits(v);
       byCur[k] = v as string;
+    }
+    if (rows.length === 0 && Object.keys(byCur).length > 0) {
+      throw new DesktopHostValidationError(
+        "empty Page rows require empty filteredTotalsByCurrency",
+      );
+    }
+    for (const cur of rowCurrencies) {
+      if (!Object.hasOwn(byCur, cur)) {
+        throw new DesktopHostValidationError(
+          `filteredTotalsByCurrency missing currency '${cur}' present in rows`,
+        );
+      }
     }
     out.filteredTotalsByCurrency = byCur;
   }
@@ -571,14 +610,30 @@ export type HostWindowLike = {
   __ANTROPIC_HOST_HANDSHAKE__?: unknown;
 };
 
+export type GetDesktopHostOptions = {
+  /**
+   * Explicit opt-out for unit-test mocks that do not inject `__ANTROPIC_HOST_HANDSHAKE__`.
+   * Production hosts MUST supply `{ sdkMajor: 1 }`.
+   */
+  allowMissingHandshake?: boolean;
+};
+
 /**
  * Binds and validates `window.desktopHost` with explicit SDK major version handshake (`sdkMajor === 1`)
  * and runtime input/output validation on all 6 methods.
  */
 export function getDesktopHost(
   win: HostWindowLike = (globalThis as unknown as HostWindowLike),
+  options?: GetDesktopHostOptions,
 ): DesktopHostV1 {
-  if (win.__ANTROPIC_HOST_HANDSHAKE__ !== undefined) {
+  if (win.__ANTROPIC_HOST_HANDSHAKE__ === undefined) {
+    if (options?.allowMissingHandshake !== true) {
+      throw new DesktopHostValidationError(
+        "Missing required __ANTROPIC_HOST_HANDSHAKE__ ({ sdkMajor: 1 })",
+        "UNSUPPORTED_VERSION",
+      );
+    }
+  } else {
     validateVersionHandshake(win.__ANTROPIC_HOST_HANDSHAKE__);
   }
 

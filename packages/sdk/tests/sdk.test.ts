@@ -55,6 +55,18 @@ describe("@antropic/sdk RFC 8785 & duplicate-key parity", () => {
       expect(() => parseStrictJson(c.rawJson), c.name).toThrow(StrictJsonError);
     }
   });
+
+  it("rejects lone surrogates at parse time while accepting valid surrogate pairs", () => {
+    for (const bad of [
+      '{"x":"\\uD800"}',
+      '{"x":"\\uDC00"}',
+      '{"x":"\\uD800\\uD800"}',
+      '{"\\uD800":1}',
+    ]) {
+      expect(() => parseStrictJson(bad), bad).toThrow(StrictJsonError);
+    }
+    expect(parseStrictJson('{"x":"\\uD83D\\uDE00"}')).toEqual({ x: "😀" });
+  });
 });
 
 describe("@antropic/sdk manifest, Ed25519 & key-rotation parity", () => {
@@ -98,6 +110,37 @@ describe("@antropic/sdk manifest, Ed25519 & key-rotation parity", () => {
         `invalid manifest ${c.name}`,
       ).toThrow();
     }
+  });
+
+  it("matches Rust hostRange, name Unicode scalar / C1 control, and data u32 bounds", () => {
+    const base = JSON.parse(
+      fs.readFileSync(path.join(vectorsDir, "manifest/valid_csv_review_v1_0.json"), "utf8"),
+    ) as Record<string, unknown>;
+
+    for (const hr of [
+      "0.1.x",
+      "0.1.*",
+      "1.x.x",
+      ">=0.1.0+build.1",
+      "~0.1.x",
+      ">=0.1.0-01a",
+    ]) {
+      expect(() => validateManifest({ ...base, hostRange: hr }), hr).not.toThrow();
+    }
+
+    expect(() => validateManifest({ ...base, name: "😀".repeat(128) })).not.toThrow();
+    expect(() => validateManifest({ ...base, name: "😀".repeat(129) })).toThrow(
+      ContractValidationError,
+    );
+    expect(() => validateManifest({ ...base, name: "App\u0085Name" })).toThrow(
+      ContractValidationError,
+    );
+    expect(() =>
+      validateManifest({
+        ...base,
+        data: { family: "review", minRead: 4294967296, writeVersion: 4294967296 },
+      }),
+    ).toThrow(ContractValidationError);
   });
 
   it("verifies golden key rotation vector and rejects invalid/replayed rotations", async () => {
@@ -170,6 +213,9 @@ describe("@antropic/sdk DesktopHostV1 contract & runtime validation", () => {
         exportResults: unknown[];
         aiResults: unknown[];
       };
+      invalidResponses: {
+        pages: Array<{ name: string; payload: unknown }>;
+      };
       errors: {
         valid: unknown[];
         invalid: Array<{ name: string; payload: unknown }>;
@@ -216,6 +262,9 @@ describe("@antropic/sdk DesktopHostV1 contract & runtime validation", () => {
     }
 
     for (const p of doc.validResponses.pages) validatePage(p);
+    for (const c of doc.invalidResponses.pages) {
+      expect(() => validatePage(c.payload), c.name).toThrow(DesktopHostValidationError);
+    }
     for (const r of doc.validResponses.importResults) validateFilesImportTableResult(r);
     for (const r of doc.validResponses.exportResults) validateFilesExportViewResult(r);
     for (const r of doc.validResponses.aiResults) validateAiSuggestResult(r);
@@ -287,5 +336,26 @@ describe("@antropic/sdk DesktopHostV1 contract & runtime validation", () => {
     const imp = await host.files.importTable();
     expect(imp.canceled).toBe(true);
     await host.lifecycle.ready();
+
+    const validMock = {
+      records: { list: async () => ({ rows: [], filteredTotalMinor: "0" }), update: async () => ({}) },
+      files: { importTable: async () => ({ batchId: "b", rows: 0 }), exportView: async () => ({ written: 0 }) },
+      ai: { suggest: async () => ({ suggestion: "ok", route: "local", receiptId: "r" }) },
+      lifecycle: { ready: async () => {} },
+    };
+    try {
+      getDesktopHost({ desktopHost: validMock });
+      expect.unreachable("missing handshake must throw");
+    } catch (err) {
+      expect(err).toBeInstanceOf(DesktopHostValidationError);
+      expect((err as DesktopHostValidationError).reason).toBe("UNSUPPORTED_VERSION");
+    }
+    expect(() => getDesktopHost({ desktopHost: validMock }, { allowMissingHandshake: true })).not.toThrow();
+    expect(() =>
+      getDesktopHost(
+        { __ANTROPIC_HOST_HANDSHAKE__: { sdkMajor: 2 }, desktopHost: validMock },
+        { allowMissingHandshake: true },
+      ),
+    ).toThrow(DesktopHostValidationError);
   });
 });

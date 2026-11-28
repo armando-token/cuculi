@@ -5,9 +5,10 @@
   "packageManager": "pnpm@10.34.9",
   "scripts": {
     "verify:public": "bash tools/verify-public.sh",
-    "verify:native": "echo 'BLOCKED: verify:native requires M3 (@antropic/desktop native Tauri host target)' >&2 && exit 2",
-    "verify:release": "echo 'BLOCKED: verify:release requires M6 release signing and notarization infrastructure' >&2 && exit 2",
-    "release:stage": "echo 'BLOCKED: release:stage requires M6 release staging infrastructure' >&2 && exit 2",
-    "release:promote": "echo 'BLOCKED: release:promote requires M6 release promotion infrastructure' >&2 && exit 2"
+    "verify:native": "bash tools/verify-native.sh",
+    "verify:release": "bash tools/verify-release.sh",
+    "release:stage": "bash tools/release-stage.sh",
+    "release:promote": "bash tools/release-promote.sh",
+    "release:validate-promotion": "bash tools/release-validate-promotion.sh"
   }
 }

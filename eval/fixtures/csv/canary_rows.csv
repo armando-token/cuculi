@@ -1,0 +1,3 @@
+id,category,amount,currency,status,note
+CANARY-01,Parts,11.11,USD,new,CANARY_SECRET_NOTE_ALPHA_991
+CANARY-02,Labor,22.22,USD,hold,CANARY_ROW_ACME_991

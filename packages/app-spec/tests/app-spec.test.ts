@@ -6,7 +6,12 @@ import AjvModule from "ajv";
 import addFormatsModule from "ajv-formats";
 import { describe, expect, it } from "vitest";
 
-import { AppSpecValidationError, parseAndValidateAppSpec, validateAppSpec } from "../src/index.js";
+import {
+  AppSpecValidationError,
+  parseAndValidateAppSpec,
+  parseStrictJsonForAppSpec,
+  validateAppSpec,
+} from "../src/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const vectorsDir = path.resolve(__dirname, "../../../crates/contract/vectors/app-spec");
@@ -61,11 +66,19 @@ describe("@antropic/app-spec", () => {
         c.name === "unsupported_archetype_inventory" ||
         c.name === "unknown_top_level_field" ||
         c.name === "text_field_with_money_currency" ||
-        c.name === "unsupported_action_kind"
+        c.name === "unsupported_action_kind" ||
+        c.name === "money_field_editable_true_unused_in_action"
       ) {
         expect(ajvValidate(JSON.parse(c.rawJson)), `ajv case ${c.name}`).toBe(false);
       }
     }
+  });
+
+  it("rejects lone surrogates at parse time while accepting valid surrogate pairs", () => {
+    for (const bad of ['{"x":"\\uD800"}', '{"x":"\\uDC00"}', '{"\\uD800":1}']) {
+      expect(() => parseStrictJsonForAppSpec(bad), bad).toThrow(AppSpecValidationError);
+    }
+    expect(parseStrictJsonForAppSpec('{"x":"\\uD83D\\uDE00"}')).toEqual({ x: "😀" });
   });
 
   it("rejects dangling filter and footer field references", () => {

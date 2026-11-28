@@ -1,10 +1,49 @@
 #![forbid(unsafe_code)]
 
-/// Model router crate placeholder for Milestone M5 (providers, AppSpec compiler, patch engine, budgets, privacy receipts).
+pub mod budget;
+pub mod compiler;
+pub mod error;
+pub mod local_profiler;
+pub mod privacy;
+pub mod providers;
+pub mod repair;
+pub mod tariffs;
+
+pub use budget::{
+    WorkClassSpec, available_micro_usd, compute_economics_scorecard, reserve_strict,
+    resolve_work_class, seed_balance, seed_daily_tokens,
+};
+pub use compiler::{
+    apply_module_edit_worktree, apply_template_ops, compile_local, edit_and_compile, sha256_tree,
+    sha256_tree_digest, sign_candidate, sign_preview_verdict, unwrap_and_validate_app_spec,
+};
+pub use error::{RouterError, RouterErrorCode};
+pub use local_profiler::{
+    local_check_memory_pressure, local_guidance, local_prepare_heavy_build, local_profile,
+    local_verify_pin, prompt_assemble,
+};
+pub use privacy::{
+    diagnostics_scrub, in_app_suggest, keychain_set, policy_set_local_only, privacy_dispatch,
+    privacy_edit_preview, privacy_preview_builder, scrub_diagnostic_text, telemetry_flush,
+    updater_check,
+};
+pub use providers::{
+    GenerateOptions, GenerateResult, discover_models, generate_appspec, normalize_app_spec_json,
+    probe_endpoint,
+};
+pub use repair::{
+    RepairLoopOptions, rebase_repair_job, repair_init, repair_record_attempt, revoke_ai_consent,
+    run_repair_loop,
+};
+pub use tariffs::{
+    DisjointUsageInput, EstimateResult, ModelTariff, PricedUsageResult, TARIFF_VERSION,
+    estimate_worst_case, lookup_tariff, price_disjoint_usage,
+};
+
 pub const CRATE_NAME: &str = "antropic-model-router";
 
 pub fn milestone_status() -> &'static str {
-    "M5-planned"
+    "M5-implemented"
 }
 
 #[cfg(test)]
@@ -12,8 +51,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_router_stub_reports_planned_status() {
+    fn model_router_reports_implemented_status() {
         assert_eq!(CRATE_NAME, "antropic-model-router");
-        assert_eq!(milestone_status(), "M5-planned");
+        assert_eq!(milestone_status(), "M5-implemented");
     }
 }

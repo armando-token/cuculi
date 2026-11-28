@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "runtimeDeps": {},
+  "pins": {
+    "sdk/desktop-host.d.ts": "19a2f13693e12eb5fa2d5d5195681a9754c9f726506f918f6fbbf832e0918fb7",
+    "sdk/desktop-host.mjs": "ba8fe72ebc541d21f5de39bee60ed6b64956384c3df7d7a4891e6a43545dfe29",
+    "sdk/app-spec.d.ts": "25d905ed46d8796e9789310c559f8bc175929cee8c8810e63c735251d6d7080b",
+    "sdk/app-spec.mjs": "7fe8a7a00f8d5eeac19ef5953a760b150b958c7ff64f0057a6cf503d34bddc8f",
+    "app/spec.json": "e65487ff46deeab4e10f86cef8fe423ae7c161e505a021bcaf758bf0b457e8c0"
+  }
+}

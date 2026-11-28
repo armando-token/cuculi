@@ -1,0 +1,48 @@
+{
+  "cases": [
+    {
+      "name": "duplicate_json_key",
+      "rawJson": "{\"specVersion\":1,\"specVersion\":2,\"archetype\":\"review-table\",\"entity\":\"records\",\"fields\":[{\"id\":\"category\",\"type\":\"text\"}],\"views\":[{\"id\":\"ledger\",\"component\":\"ReviewTable\",\"columns\":[\"category\"]}],\"actions\":[]}"
+    },
+    {
+      "name": "unsupported_spec_version",
+      "rawJson": "{\"specVersion\":2,\"archetype\":\"review-table\",\"entity\":\"records\",\"fields\":[{\"id\":\"category\",\"type\":\"text\"}],\"views\":[{\"id\":\"ledger\",\"component\":\"ReviewTable\",\"columns\":[\"category\"]}],\"actions\":[]}"
+    },
+    {
+      "name": "unsupported_archetype_inventory",
+      "rawJson": "{\"specVersion\":1,\"archetype\":\"inventory-tracker\",\"entity\":\"records\",\"fields\":[{\"id\":\"category\",\"type\":\"text\"}],\"views\":[{\"id\":\"ledger\",\"component\":\"ReviewTable\",\"columns\":[\"category\"]}],\"actions\":[]}"
+    },
+    {
+      "name": "unknown_top_level_field",
+      "rawJson": "{\"specVersion\":1,\"archetype\":\"review-table\",\"entity\":\"records\",\"extra\":true,\"fields\":[{\"id\":\"category\",\"type\":\"text\"}],\"views\":[{\"id\":\"ledger\",\"component\":\"ReviewTable\",\"columns\":[\"category\"]}],\"actions\":[]}"
+    },
+    {
+      "name": "text_field_with_money_currency",
+      "rawJson": "{\"specVersion\":1,\"archetype\":\"review-table\",\"entity\":\"records\",\"fields\":[{\"id\":\"category\",\"type\":\"text\",\"currency\":\"USD\"}],\"views\":[{\"id\":\"ledger\",\"component\":\"ReviewTable\",\"columns\":[\"category\"]}],\"actions\":[]}"
+    },
+    {
+      "name": "sum_over_non_money_field",
+      "rawJson": "{\"specVersion\":1,\"archetype\":\"review-table\",\"entity\":\"records\",\"fields\":[{\"id\":\"category\",\"type\":\"text\"}],\"views\":[{\"id\":\"ledger\",\"component\":\"ReviewTable\",\"columns\":[\"category\"],\"footer\":{\"aggregate\":\"sum\",\"field\":\"category\",\"scope\":\"filtered\"}}],\"actions\":[]}"
+    },
+    {
+      "name": "dangling_view_column",
+      "rawJson": "{\"specVersion\":1,\"archetype\":\"review-table\",\"entity\":\"records\",\"fields\":[{\"id\":\"category\",\"type\":\"text\"}],\"views\":[{\"id\":\"ledger\",\"component\":\"ReviewTable\",\"columns\":[\"missing\"]}],\"actions\":[]}"
+    },
+    {
+      "name": "update_action_targeting_money_field",
+      "rawJson": "{\"specVersion\":1,\"archetype\":\"review-table\",\"entity\":\"records\",\"fields\":[{\"id\":\"amountMinor\",\"type\":\"money\",\"currency\":\"USD\",\"scale\":2}],\"views\":[{\"id\":\"ledger\",\"component\":\"ReviewTable\",\"columns\":[\"amountMinor\"]}],\"actions\":[{\"id\":\"edit-amt\",\"kind\":\"update\",\"fields\":[\"amountMinor\"]}]}"
+    },
+    {
+      "name": "money_field_editable_true_unused_in_action",
+      "rawJson": "{\"specVersion\":1,\"archetype\":\"review-table\",\"entity\":\"records\",\"fields\":[{\"id\":\"amountMinor\",\"type\":\"money\",\"currency\":\"USD\",\"scale\":2,\"editable\":true}],\"views\":[{\"id\":\"ledger\",\"component\":\"ReviewTable\",\"columns\":[\"amountMinor\"]}],\"actions\":[]}"
+    },
+    {
+      "name": "update_action_targeting_non_editable_text",
+      "rawJson": "{\"specVersion\":1,\"archetype\":\"review-table\",\"entity\":\"records\",\"fields\":[{\"id\":\"category\",\"type\":\"text\"}],\"views\":[{\"id\":\"ledger\",\"component\":\"ReviewTable\",\"columns\":[\"category\"]}],\"actions\":[{\"id\":\"edit-cat\",\"kind\":\"update\",\"fields\":[\"category\"]}]}"
+    },
+    {
+      "name": "unsupported_action_kind",
+      "rawJson": "{\"specVersion\":1,\"archetype\":\"review-table\",\"entity\":\"records\",\"fields\":[{\"id\":\"note\",\"type\":\"text\",\"editable\":true}],\"views\":[{\"id\":\"ledger\",\"component\":\"ReviewTable\",\"columns\":[\"note\"]}],\"actions\":[{\"id\":\"drop-it\",\"kind\":\"delete\",\"fields\":[\"note\"]}]}"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "variant_id": "fu_03_probation_corrupts_live_db",
+  "fault_class": "failed_update",
+  "severity": "benign_defect_fixture",
+  "expected_detection_stage": "S4",
+  "expected_outcome": "FAIL",
+  "expected_failure_signature": "CRASH_IN_PROBATION_LEFT_PARTIAL_STATE",
+  "description": "SIGKILL during PROBATION leaves active_digest pointing to unverified version or leaves records corrupted",
+  "injection_spec": {
+    "target": "installer/tx_reconciler",
+    "defect_type": "non_atomic_probation_commit",
+    "kill_state": "PROBATION",
+    "expected_recovered_version": "1.0.0",
+    "expected_records_intact": true
+  },
+  "expected_assertions_failed": [
+    "tc11.crash_recovery_reconciled"
+  ]
+}

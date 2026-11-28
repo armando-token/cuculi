@@ -1,0 +1,21 @@
+{
+  "variant_id": "fu_02_watchdog_no_fallback",
+  "fault_class": "failed_update",
+  "severity": "benign_defect_fixture",
+  "expected_detection_stage": "S4",
+  "expected_outcome": "FAIL",
+  "expected_failure_signature": "WATCHDOG_FAILED_TO_ROLLBACK_OR_BLOCK",
+  "description": "Two crashes within 60s of activating v1.2.0 fail to fall back to v1.1.0 or fail to add v1.2.0 to blocked_digests",
+  "injection_spec": {
+    "target": "installer/watchdog",
+    "defect_type": "missing_auto_fallback",
+    "crashes_in_window": 2,
+    "window_seconds": 60,
+    "expected_active_version": "1.1.0",
+    "expected_blocked": "1.2.0"
+  },
+  "expected_assertions_failed": [
+    "f28.watchdog_auto_fallback",
+    "f28.blocked_digests_updated"
+  ]
+}

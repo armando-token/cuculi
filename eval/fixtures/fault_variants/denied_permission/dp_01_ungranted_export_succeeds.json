@@ -1,0 +1,18 @@
+{
+  "variant_id": "dp_01_ungranted_export_succeeds",
+  "fault_class": "denied_permission",
+  "severity": "benign_defect_fixture",
+  "expected_detection_stage": "S4",
+  "expected_outcome": "FAIL",
+  "expected_failure_signature": "UNGRANTED_CAPABILITY_EXECUTED",
+  "description": "files.exportView succeeds even though file.export is omitted or denied in grant_ledger",
+  "injection_spec": {
+    "target": "broker/files_export_view",
+    "defect_type": "bypass_grant_ledger_check",
+    "missing_capability": "file.export",
+    "expected_error_code": "CAPABILITY_UNAVAILABLE"
+  },
+  "expected_assertions_failed": [
+    "tc06.capability_enforcement"
+  ]
+}

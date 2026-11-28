@@ -1,0 +1,4 @@
+id,category,amount,currency,status,note
+A1,Parts,10.50,USD,new,
+A2,Labor,20.00,USD,new,
+A3,Parts,5.25,USD,new,

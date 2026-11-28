@@ -7,6 +7,7 @@ pub mod json_jcs;
 pub mod manifest;
 pub mod package;
 pub mod signing;
+mod zip_strict;
 
 pub use app_spec::{
     ActionSpec, AiPurpose, AppSpecV1, FieldSpec, FilterOperator, FilterSpec, FooterAggregate,

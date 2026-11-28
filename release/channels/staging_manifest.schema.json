@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antropic.apps/schemas/release/staging_manifest.schema.json",
+  "title": "Antropic_Apps Staged Release Manifest",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "version",
+    "channel",
+    "platform",
+    "gitCommit",
+    "stagedAtUtc",
+    "signingMode",
+    "updaterPubkey",
+    "artifacts",
+    "latestJsonTemplate"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
+    },
+    "channel": {
+      "type": "string",
+      "enum": ["staging", "private-alpha"]
+    },
+    "platform": {
+      "type": "string",
+      "const": "darwin-aarch64"
+    },
+    "gitCommit": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tag": {
+      "type": ["string", "null"]
+    },
+    "stagedAtUtc": {
+      "type": "string",
+      "minLength": 1
+    },
+    "signingMode": {
+      "type": "string",
+      "enum": ["configured-key", "rehearsal-ephemeral"]
+    },
+    "updaterPubkey": {
+      "type": "string",
+      "minLength": 1
+    },
+    "artifacts": {
+      "type": "object",
+      "required": ["archive", "signature", "sbom"],
+      "properties": {
+        "archive": {
+          "type": "object",
+          "required": ["path", "bytes", "sha256"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1 },
+            "bytes": { "type": "integer", "minimum": 1 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        },
+        "signature": {
+          "type": "object",
+          "required": ["path", "bytes", "sha256"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1 },
+            "bytes": { "type": "integer", "minimum": 1 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        },
+        "dmg": {
+          "type": ["object", "null"],
+          "required": ["path", "bytes", "sha256"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1 },
+            "bytes": { "type": "integer", "minimum": 1 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        },
+        "sbom": {
+          "type": "object",
+          "required": ["path", "bytes", "sha256"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1 },
+            "bytes": { "type": "integer", "minimum": 1 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        }
+      }
+    },
+    "latestJsonTemplate": {
+      "$ref": "latest.schema.json"
+    }
+  }
+}

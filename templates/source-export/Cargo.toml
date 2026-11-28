@@ -1,0 +1,9 @@
+[package]
+name = "antropic-exported-app"
+version = "0.1.0"
+edition = "2021"
+description = "Offline standalone developer source export verifier and metadata runner"
+
+[workspace]
+
+[dependencies]

@@ -1,0 +1,319 @@
+:root {
+  color-scheme: light;
+  --bg-page: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1f5f9;
+  --bg-footer: #eef2f7;
+  --border-color: #cbd5e1;
+  --border-strong: #64748b;
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --accent-primary: #0f4c81;
+  --accent-primary-hover: #0b3960;
+  --accent-text: #ffffff;
+  --focus-ring: #1d4ed8;
+  --status-info-bg: #eff6ff;
+  --status-info-border: #2563eb;
+  --status-info-text: #1e3a8a;
+  --status-err-bg: #fef2f2;
+  --status-err-border: #dc2626;
+  --status-err-text: #991b1b;
+  --conflict-bg: #fffbeb;
+  --conflict-border: #d97706;
+  --conflict-text: #78350f;
+  --ai-bg: #f0fdf4;
+  --ai-border: #15803d;
+  --ai-text: #14532d;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-page);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.review-app {
+  max-width: 1200px;
+  height: 100vh;
+  max-height: 100vh;
+  margin: 0 auto;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.review-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex: 0 0 auto;
+}
+
+.review-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.review-subtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.review-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  flex: 0 0 auto;
+}
+
+.review-toolbar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.review-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.review-select,
+.review-input {
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 4px 8px;
+  min-height: 30px;
+  max-width: 100%;
+}
+
+.review-input {
+  width: 100%;
+  min-width: 120px;
+}
+
+.review-btn {
+  font: inherit;
+  font-weight: 600;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 5px 10px;
+  min-height: 30px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.review-btn:hover:not(:disabled) {
+  background: var(--bg-subtle);
+}
+
+.review-btn-primary {
+  color: var(--accent-text);
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+}
+
+.review-btn-primary:hover:not(:disabled) {
+  background: var(--accent-primary-hover);
+}
+
+.review-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.review-status-banner {
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--status-info-border);
+  background: var(--status-info-bg);
+  color: var(--status-info-text);
+  font-size: 13px;
+  font-weight: 500;
+  flex: 0 0 auto;
+}
+
+.review-status-banner.is-error {
+  border-color: var(--status-err-border);
+  background: var(--status-err-bg);
+  color: var(--status-err-text);
+}
+
+.review-conflict-banner {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--conflict-border);
+  background: var(--conflict-bg);
+  color: var(--conflict-text);
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.review-ai-banner {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--ai-border);
+  background: var(--ai-bg);
+  color: var(--ai-text);
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.review-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.review-table-scroll {
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow-y: auto;
+  overflow-x: auto;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
+.review-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: auto;
+}
+
+.review-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  text-align: left;
+  font-weight: 700;
+  font-size: 13px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-strong);
+  white-space: nowrap;
+}
+
+.review-table-body td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-color);
+  vertical-align: middle;
+}
+
+.review-table-body tr.is-dirty {
+  background: #fefce8;
+}
+
+.review-empty-cell {
+  text-align: center;
+  color: var(--text-secondary);
+  padding: 20px 10px;
+}
+
+.review-amount-cell {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.review-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.review-revision-badge {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.review-table-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--bg-footer);
+  border-top: 2px solid var(--border-strong);
+}
+
+.review-table-footer td {
+  padding: 8px 10px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.review-footer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.review-footer-total {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.review-footer-bucket {
+  display: inline-block;
+  padding: 2px 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+}
+
+.review-checkbox {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}

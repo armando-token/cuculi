@@ -1,0 +1,8 @@
+﻿id,category,amount,currency,status,note
+E1,Parts,12.34,USD,new,"Quoted ""alias"" and, comma"
+E2,Labor,45.67,USD,approved,"Line one
+Line two
+Café Müller"
+E3,Shipping,8.90,USD,hold,"Acme, Inc. — ""urgent""
+Dock #4"
+E4,Parts,3.00,USD,new,

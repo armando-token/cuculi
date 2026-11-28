@@ -1,0 +1,41 @@
+{
+  "specVersion": 1,
+  "archetype": "review-table",
+  "entity": "records",
+  "fields": [
+    { "id": "category", "type": "text" },
+    { "id": "amountMinor", "type": "money", "currency": "USD", "scale": 2 },
+    { "id": "status", "type": "enum", "values": ["new", "approved", "hold"] },
+    { "id": "note", "type": "text", "editable": true }
+  ],
+  "views": [
+    {
+      "id": "ledger",
+      "component": "ReviewTable",
+      "columns": ["category", "amountMinor", "status", "note"],
+      "filter": {
+        "field": "category",
+        "operator": "equals",
+        "optional": true
+      },
+      "footer": {
+        "aggregate": "sum",
+        "field": "amountMinor",
+        "scope": "filtered"
+      }
+    }
+  ],
+  "actions": [
+    {
+      "id": "save-review",
+      "kind": "update",
+      "fields": ["status", "note"]
+    },
+    {
+      "id": "anomaly-hint",
+      "kind": "ai.suggest",
+      "purpose": "review-anomaly",
+      "fields": ["category", "amountMinor", "note"]
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+id,category,amount,currency,status,note
+F1,Parts,-15.75,USD,new,Vendor credit note
+F2,Parts,10.00,USD,new,=CMD|'/C calc'!A0
+F3,Labor,20.00,USD,new,+1+1
+F4,Parts,5.00,USD,new,-1+1
+F5,Labor,8.00,USD,new,@SUM(A1)
+F6,Parts,1.00,USD,new,	=1+1

@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schemaVersion": 1,
+  "description": "Reviewed macOS entitlements policy for Antropic_Apps (@antropic/desktop) hardened host, sandboxed guest profile, and per-app launcher.",
+  "globalForbiddenKeys": [
+    "com.apple.security.get-task-allow",
+    "com.apple.security.cs.allow-jit",
+    "com.apple.security.cs.allow-unsigned-executable-memory",
+    "com.apple.security.cs.disable-library-validation",
+    "com.apple.security.cs.disable-executable-page-protection",
+    "com.apple.security.cs.allow-dyld-environment-variables",
+    "com.apple.security.network.server",
+    "com.apple.security.files.all",
+    "com.apple.security.files.downloads.read-write",
+    "com.apple.security.files.home.read-write",
+    "com.apple.security.temporary-exception.files.absolute-path.read-only",
+    "com.apple.security.temporary-exception.files.absolute-path.read-write",
+    "com.apple.security.temporary-exception.mach-lookup.global-name",
+    "com.apple.security.temporary-exception.sbpl"
+  ],
+  "profiles": {
+    "host": {
+      "plist": "release/entitlements/host-hardened.entitlements.plist",
+      "sourcePlist": "apps/desktop/src-tauri/Entitlements.plist",
+      "hardenedRuntimeRequired": true,
+      "allowedKeys": [
+        "com.apple.security.network.client",
+        "com.apple.security.files.user-selected.read-write"
+      ],
+      "requiredKeys": [
+        "com.apple.security.network.client",
+        "com.apple.security.files.user-selected.read-write"
+      ],
+      "forbiddenKeys": [
+        "com.apple.security.app-sandbox",
+        "com.apple.security.get-task-allow",
+        "com.apple.security.cs.allow-jit",
+        "com.apple.security.cs.allow-unsigned-executable-memory",
+        "com.apple.security.cs.disable-library-validation",
+        "com.apple.security.cs.disable-executable-page-protection",
+        "com.apple.security.cs.allow-dyld-environment-variables",
+        "com.apple.security.network.server",
+        "com.apple.security.files.all",
+        "com.apple.security.files.downloads.read-write",
+        "com.apple.security.files.home.read-write",
+        "com.apple.security.temporary-exception.*"
+      ],
+      "notes": "Host omits com.apple.security.app-sandbox so Studio.app honors ANTROPIC_DATA_ROOT and per-app launcher registration; guest windows are isolated via disjoint Tauri capabilities, per-app origins, nonzero WKWebsiteDataStore IDs, and WKContentRuleList network denial."
+    },
+    "guest": {
+      "plist": "release/entitlements/guest-sandbox.entitlements.plist",
+      "hardenedRuntimeRequired": true,
+      "allowedKeys": [
+        "com.apple.security.app-sandbox",
+        "com.apple.security.files.user-selected.read-write"
+      ],
+      "requiredKeys": [
+        "com.apple.security.app-sandbox",
+        "com.apple.security.files.user-selected.read-write"
+      ],
+      "forbiddenKeys": [
+        "com.apple.security.network.client",
+        "com.apple.security.network.server",
+        "com.apple.security.get-task-allow",
+        "com.apple.security.cs.allow-jit",
+        "com.apple.security.cs.allow-unsigned-executable-memory",
+        "com.apple.security.cs.disable-library-validation",
+        "com.apple.security.cs.allow-dyld-environment-variables",
+        "com.apple.security.files.all",
+        "com.apple.security.files.downloads.read-write",
+        "com.apple.security.files.home.read-write",
+        "com.apple.security.temporary-exception.*"
+      ],
+      "notes": "Sandboxed guest helper entitlement profile: zero network entitlements, zero get-task-allow, zero unrestricted filesystem access."
+    },
+    "launcher": {
+      "plist": "release/entitlements/launcher.entitlements.plist",
+      "hardenedRuntimeRequired": true,
+      "allowedKeys": [],
+      "requiredKeys": [],
+      "forbiddenKeys": [
+        "com.apple.security.app-sandbox",
+        "com.apple.security.network.client",
+        "com.apple.security.network.server",
+        "com.apple.security.get-task-allow",
+        "com.apple.security.cs.allow-jit",
+        "com.apple.security.cs.allow-unsigned-executable-memory",
+        "com.apple.security.cs.disable-library-validation",
+        "com.apple.security.cs.allow-dyld-environment-variables",
+        "com.apple.security.files.all",
+        "com.apple.security.files.user-selected.read-write",
+        "com.apple.security.temporary-exception.*"
+      ],
+      "notes": "Minimal hardened-runtime empty dictionary for antropic-launcher; accepts only UUID installId and resolves host bundle identity strictly."
+    }
+  }
+}

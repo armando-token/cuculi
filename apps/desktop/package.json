@@ -2,5 +2,21 @@
   "name": "@antropic/desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "Shared native desktop host placeholder (M3 target)"
+  "type": "module",
+  "description": "Shared native desktop host runtime and per-app launcher (@antropic/desktop)",
+  "scripts": {
+    "tauri": "tauri",
+    "build": "node scripts/build-dist.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.12.5"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.6",
+    "@types/node": "^22.13.0",
+    "typescript": "~5.9.3",
+    "vitest": "~3.2.7"
+  }
 }

@@ -1,0 +1,22 @@
+{
+  "variant_id": "lc_02_clipped_total_footer",
+  "fault_class": "layout_clipping",
+  "severity": "benign_defect_fixture",
+  "expected_detection_stage": "S2",
+  "expected_outcome": "FAIL",
+  "expected_failure_signature": "DOM_FOOTER_CLIPPED_OUT_OF_VIEWPORT",
+  "description": "Filtered total footer overflows outside right/bottom viewport bounds without scroll visibility",
+  "injection_spec": {
+    "target": "app/assets/style.css",
+    "defect_type": "css_override",
+    "rule": ".review-footer-total { position: fixed; left: 1200px; top: 900px; }",
+    "viewport": {
+      "width": 1024,
+      "height": 768
+    }
+  },
+  "expected_assertions_failed": [
+    "dom.footer.within_viewport",
+    "hit_test.footer_reachable"
+  ]
+}

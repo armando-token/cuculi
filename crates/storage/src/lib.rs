@@ -1,19 +1,54 @@
 #![forbid(unsafe_code)]
 
-/// Storage crate placeholder for Milestone M2 (SQLite WAL, registry, CSV, CAS/dedupe).
+pub mod app_db;
+pub mod backup;
+pub mod csv_io;
+pub mod cursor;
+pub mod error;
+pub mod locks;
+pub mod money;
+pub mod paths;
+pub mod registry;
+pub mod sqlite_env;
+
+pub use app_db::{
+    APP_DB_SCHEMA_VERSION, AppDatabase, AppTotalsSnapshot, MutationRecord, SeedRecord,
+    UpdateOutcome,
+};
+pub use backup::{
+    BackupReceipt, BackupVerifyReport, RecoveryInspection, compute_records_content_digest,
+    create_verified_backup, find_latest_verified_backup, hash_file_sha256, verify_backup_file,
+    verify_backup_for_install,
+};
+pub use csv_io::{
+    CsvColumnMapping, CsvExportReport, CsvImportReport, CsvPreview, MAX_CSV_CELL_BYTES,
+    MAX_CSV_FILE_BYTES, MAX_CSV_ROWS, export_app_view_csv, import_csv_to_app,
+    neutralize_csv_text_cell, preview_csv_file,
+};
+pub use cursor::{SortKey, decode_cursor, encode_cursor};
+pub use error::StorageError;
+pub use locks::{
+    InstallLockGuard, LockLeaseInfo, LockMode, acquire_cli_lease, inspect_lock, release_cli_lease,
+    try_acquire_lock,
+};
+pub use money::{
+    CurrencyAccumulator, checked_sum_i64, format_minor_units, parse_decimal_to_minor_units,
+};
+pub use paths::{DataRoot, validate_digest_hex, validate_safe_id};
+pub use registry::{
+    BudgetReservation, GrantRecord, GrantScopeState, InitAppParams, InstallRecord,
+    LocalOnlyPolicyRecord, PrivacyReceiptRecord, PublisherPinRecord, REGISTRY_SCHEMA_VERSION,
+    RecordedBackupReceipt, RegistryDb, TxJournalEntry, TxState, WindowSessionRecord,
+    capability_to_str, default_digest_hex, default_publisher_key_id, inspect_recovery_state,
+    parse_capability_str,
+};
+pub use sqlite_env::{
+    DEFAULT_BUSY_TIMEOUT_MS, EffectivePragmas, MIN_SQLITE_VERSION_NUMBER, SqliteBuildInfo,
+    linked_sqlite_info, open_readonly, open_writer, verify_effective_pragmas,
+};
+
 pub const CRATE_NAME: &str = "antropic-storage";
 
 pub fn milestone_status() -> &'static str {
-    "M2-planned"
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn storage_stub_reports_planned_status() {
-        assert_eq!(CRATE_NAME, "antropic-storage");
-        assert_eq!(milestone_status(), "M2-planned");
-    }
+    "M2-implemented"
 }

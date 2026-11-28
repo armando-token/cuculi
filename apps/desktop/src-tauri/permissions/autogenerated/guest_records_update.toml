@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-guest-records-update"
+description = "Enables the guest_records_update command without any pre-configured scope."
+commands.allow = ["guest_records_update"]
+
+[[permission]]
+identifier = "deny-guest-records-update"
+description = "Denies the guest_records_update command without any pre-configured scope."
+commands.deny = ["guest_records_update"]

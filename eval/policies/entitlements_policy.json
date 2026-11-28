@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "policy_id": "antropic-alpha-entitlements-v1",
+  "description": "macOS Hardened Runtime entitlements and sealed production binary audit rules (TC01).",
+  "release_policy_path": "release/entitlements/policy.json",
+  "entitlements_plist": "apps/desktop/src-tauri/Entitlements.plist",
+  "bundle_identifier": "com.antropic.apps.studio",
+  "required_arch": "arm64",
+  "min_macos": "14.0",
+  "allowed_entitlements": [
+    "com.apple.security.network.client",
+    "com.apple.security.files.user-selected.read-write"
+  ],
+  "required_entitlements": [
+    "com.apple.security.network.client",
+    "com.apple.security.files.user-selected.read-write"
+  ],
+  "forbidden_entitlements": [
+    "com.apple.security.get-task-allow",
+    "com.apple.security.app-sandbox",
+    "com.apple.security.files.all",
+    "com.apple.security.network.server",
+    "com.apple.security.files.downloads.read-write",
+    "com.apple.security.files.home.read-write",
+    "com.apple.security.cs.allow-jit",
+    "com.apple.security.cs.allow-unsigned-executable-memory",
+    "com.apple.security.cs.disable-library-validation",
+    "com.apple.security.cs.disable-executable-page-protection",
+    "com.apple.security.cs.allow-dyld-environment-variables",
+    "com.apple.security.temporary-exception.files.absolute-path.read-only",
+    "com.apple.security.temporary-exception.files.absolute-path.read-write",
+    "com.apple.security.temporary-exception.mach-lookup.global-name",
+    "com.apple.security.temporary-exception.sbpl",
+    "com.apple.security.temporary-exception.*"
+  ],
+  "forbidden_entitlement_prefixes": [
+    "com.apple.security.temporary-exception."
+  ],
+  "cargo_default_features_must_be_empty": true,
+  "sealed_release_feature_forbidden": "e2e"
+}

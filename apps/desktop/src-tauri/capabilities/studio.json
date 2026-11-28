@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "studio",
+  "description": "Trusted Studio management window capability",
+  "windows": ["studio", "studio-*"],
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "allow-studio-get-status",
+    "allow-studio-install-package",
+    "allow-guest-records-list",
+    "allow-guest-records-update",
+    "allow-guest-files-import-table",
+    "allow-guest-files-export-view",
+    "allow-guest-ai-suggest",
+    "allow-guest-lifecycle-ready",
+    "allow-guest-view-pref-set"
+  ]
+}

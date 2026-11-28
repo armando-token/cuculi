@@ -1,0 +1,194 @@
+import { describe, expect, it } from "vitest";
+import { isLoopbackEndpoint, normalizeEndpointUrl } from "../src/bridge.js";
+import {
+  computePageTotals,
+  decodeUtf8Strict,
+  exportRowsToSafeCsv,
+  generateSyntheticSampleRows,
+  mapRecordsToReviewRowsWithWarnings,
+  neutralizeCsvFormula,
+  parseDecimalToMinorUnits,
+  parseSpreadsheetContent,
+  sanitizeAppName,
+} from "../src/csv.js";
+import {
+  LOCAL_MODEL_CATALOG,
+  SPEC_V1_0,
+  SPEC_V1_1,
+  buildSanitizedBuilderPayload,
+  computeSemanticDiff,
+  getLocalModelMemoryWarning,
+  redactHostPaths,
+} from "../src/specs.js";
+
+describe("@antropic/studio unit tests", () => {
+  it("parses RFC-4180 CSV with UTF-8 BOM, CRLF, escaped quotes, and multiline cells", () => {
+    const raw =
+      "\uFEFFid,category,amount,currency,status,note\r\n" +
+      'E1,Parts,12.34,USD,new,"Quoted ""alias"" and, comma"\r\n' +
+      'E2,Labor,-15.75,USD,approved,"Line one\nLine two\nCafé Müller"\r\n';
+
+    const parsed = parseSpreadsheetContent(raw, "auto");
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.delimiter).toBe("comma");
+    expect(parsed.mappedRows).toHaveLength(2);
+    expect(parsed.mappedRows[0]?.amountMinor).toBe("1234");
+    expect(parsed.mappedRows[0]?.note).toBe('Quoted "alias" and, comma');
+    expect(parsed.mappedRows[1]?.amountMinor).toBe("-1575");
+    expect(parsed.mappedRows[1]?.note).toContain("Café Müller");
+
+    const totals = computePageTotals(parsed.mappedRows, "");
+    expect(totals.filteredTotalMinor).toBe("-341");
+  });
+
+  it("parses TSV with custom headers and remaps columns accurately", () => {
+    const tsv =
+      "Dept\tCost\tState\tMemo\n" +
+      "Parts\t10.50\tnew\tBracket assembly\n" +
+      "Labor\t20.00\tapproved\tInstallation labor\n";
+    const parsed = parseSpreadsheetContent(tsv, "tab", {
+      Dept: "category",
+      Cost: "amountMinor",
+      State: "status",
+      Memo: "note",
+    });
+    expect(parsed.delimiter).toBe("tab");
+    expect(parsed.mappedRows[0]?.category).toBe("Parts");
+    expect(parsed.mappedRows[0]?.amountMinor).toBe("1050");
+    expect(parsed.mappedRows[0]?.note).toBe("Bracket assembly");
+  });
+
+  it("parses 500-row CSV rapidly and rejects invalid UTF-8 or duplicate headers", () => {
+    const lines = ["id,category,amount,currency,status,note"];
+    for (let i = 1; i <= 500; i++) {
+      lines.push(`S-${i},Parts,1.00,USD,new,Item ${i}`);
+    }
+    const parsed = parseSpreadsheetContent(lines.join("\n"), "comma");
+    expect(parsed.mappedRows).toHaveLength(500);
+    expect(computePageTotals(parsed.mappedRows).filteredTotalMinor).toBe("50000");
+
+    const dup = parseSpreadsheetContent("id,amount,amount\n1,10.00,10.00\n");
+    expect(dup.error).toMatch(/Duplicate column header/);
+
+    expect(() => decodeUtf8Strict(new Uint8Array([0xff, 0xfe]))).toThrow();
+  });
+
+  it("converts decimal amounts using BigInt without float drift", () => {
+    expect(parseDecimalToMinorUnits("10.50", 2)).toBe("1050");
+    expect(parseDecimalToMinorUnits("-15.75", 2)).toBe("-1575");
+    expect(parseDecimalToMinorUnits("0.00", 2)).toBe("0");
+    expect(() => parseDecimalToMinorUnits("10.555", 2)).toThrow();
+  });
+
+  it("neutralizes spreadsheet formula prefixes in exported CSV", () => {
+    expect(neutralizeCsvFormula("=CMD|'/C calc'!A0")).toBe("'=CMD|'/C calc'!A0");
+    expect(neutralizeCsvFormula("+SUM(1,2)")).toBe("'+SUM(1,2)");
+    expect(neutralizeCsvFormula("-1+1")).toBe("'-1+1");
+    expect(neutralizeCsvFormula("@SUM(A1)")).toBe("'@SUM(A1)");
+    expect(neutralizeCsvFormula("\t=1+1")).toBe("'\t=1+1");
+
+    const csv = exportRowsToSafeCsv([
+      {
+        id: "F2",
+        category: "Parts",
+        amountMinor: "1000",
+        currency: "USD",
+        status: "new",
+        note: "=CMD|calc",
+        revision: 0,
+      },
+    ]);
+    expect(csv).toContain("'=CMD|calc");
+  });
+
+  it("sanitizes path traversal and null bytes in app install names", () => {
+    const res = sanitizeAppName("../../evil\0name");
+    expect(res.rejectedTraversal).toBe(true);
+    expect(res.sanitized).not.toContain("..");
+    expect(res.sanitized).not.toContain("/");
+    expect(res.sanitized).not.toContain("\0");
+  });
+
+  it("never leaks canary row values or host paths into outgoing builder payload or synthetic preview", () => {
+    const raw =
+      "id,category,amount,currency,status,note\n" +
+      "CN1,Parts,14.50,USD,new,CANARY_ROW_ACME_991\n";
+    const parsed = parseSpreadsheetContent(raw, "comma");
+    const payload = buildSanitizedBuilderPayload(
+      "Review invoices from /Users/alice/private/caseDir/canary.csv",
+      parsed.inferredSchemas,
+    );
+    const json = JSON.stringify(payload);
+    expect(json).not.toContain("CANARY_ROW_ACME_991");
+    expect(json).not.toContain("/Users/alice/private");
+    expect(payload.realRowsIncluded).toBe(0);
+
+    const synth = generateSyntheticSampleRows(parsed.inferredSchemas);
+    expect(JSON.stringify(synth)).not.toContain("CANARY_ROW_ACME_991");
+  });
+
+  it("reports local model digests, measurement status, 8 GB warnings, and semantic diff", () => {
+    expect(LOCAL_MODEL_CATALOG["qwen2.5-coder:3b"].digest).toMatch(/^sha256:/);
+    expect(LOCAL_MODEL_CATALOG["qwen2.5-coder:3b"].measurement).toBe("measured");
+    expect(getLocalModelMemoryWarning("qwen2.5-coder:3b", "8gb")).toBeNull();
+    expect(getLocalModelMemoryWarning("qwen2.5-coder:9b-fp16", "8gb")).toMatch(/Memory warning/i);
+
+    const diff = computeSemanticDiff(SPEC_V1_0, SPEC_V1_1);
+    expect(diff.join(" ")).toContain("+1 filter: category");
+    expect(diff.join(" ")).toContain("ai.suggest");
+    expect(diff.join(" ")).toContain("file.export");
+  });
+
+  it("redacts POSIX and Windows host paths containing spaces", () => {
+    const posixGoal = "Import /Users/armando silva/my secret/file.csv now";
+    const redactedPosix = redactHostPaths(posixGoal);
+    expect(redactedPosix).toBe("Import <redacted-path> now");
+    expect(redactedPosix).not.toContain("armando");
+    expect(redactedPosix).not.toContain("my secret");
+    expect(redactedPosix).not.toContain("file.csv");
+
+    const multi = redactHostPaths("Compare /Users/alice smith/a.csv and /Users/bob jones/b.csv");
+    expect(multi).toBe("Compare <redacted-path> and <redacted-path>");
+
+    const win = redactHostPaths("Load C:\\Users\\Armando Silva\\My Docs\\report.csv please");
+    expect(win).toBe("Load <redacted-path> please");
+
+    const payload = buildSanitizedBuilderPayload(posixGoal, []);
+    expect(payload.goal).toBe("Import <redacted-path> now");
+  });
+
+  it("accumulates warnings for invalid decimal amounts and non-ISO-4217 currencies", () => {
+    const csv =
+      "id,category,amount,currency,status,note\n" +
+      "M1,Parts,10.555,USD,new,three decimal places\n" +
+      "M2,Labor,20.00,XYZ,new,unknown currency code\n" +
+      'M3,Parts,"1.234,56",EUR,new,locale comma decimal\n';
+    const parsed = parseSpreadsheetContent(csv, "comma");
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.warnings).toBeDefined();
+    expect(parsed.warnings).toHaveLength(3);
+    expect(parsed.warnings?.join(" ")).toContain("10.555");
+    expect(parsed.warnings?.join(" ")).toContain("XYZ");
+    expect(parsed.warnings?.join(" ")).toContain("1.234,56");
+
+    const mapped = mapRecordsToReviewRowsWithWarnings(
+      ["id", "category", "amount", "currency", "status", "note"],
+      [["M1", "Parts", "1.234,56", "ZZZ", "new", "bad"]],
+      { id: "id", category: "category", amount: "amountMinor", currency: "currency", status: "status", note: "note" },
+    );
+    expect(mapped.warnings).toHaveLength(2);
+    expect(mapped.rows[0]?.amountMinor).toBe("0");
+    expect(mapped.rows[0]?.currency).toBe("USD");
+  });
+
+  it("normalizes scheme-less loopback endpoints while rejecting non-loopback hosts", () => {
+    expect(normalizeEndpointUrl("127.0.0.1:11434")).toBe("http://127.0.0.1:11434");
+    expect(normalizeEndpointUrl("localhost:11434")).toBe("http://localhost:11434");
+    expect(normalizeEndpointUrl("[::1]:11434")).toBe("http://[::1]:11434");
+    expect(isLoopbackEndpoint("127.0.0.1:11434")).toBe(true);
+    expect(isLoopbackEndpoint("localhost:11434")).toBe(true);
+    expect(isLoopbackEndpoint("[::1]:11434")).toBe(true);
+    expect(isLoopbackEndpoint("https://openrouter.example.invalid/api/v1")).toBe(false);
+    expect(isLoopbackEndpoint("example.com:11434")).toBe(false);
+  });
+});

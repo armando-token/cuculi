@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "tariff_version": "2026-11-v1",
+  "effective_date": "2026-11-01",
+  "currency": "USD",
+  "unit": "micro_usd_per_1m_tokens",
+  "source_urls": {
+    "openai": "https://openai.com/api/pricing/",
+    "google": "https://ai.google.dev/gemini-api/docs/pricing",
+    "anthropic": "https://www.anthropic.com/pricing",
+    "local": "local://hardware-measured"
+  },
+  "tariffs": {
+    "gpt-4o-mini-mock": {
+      "provider": "openai",
+      "uncached_input_micro_usd_per_1m": 150000,
+      "cache_read_micro_usd_per_1m": 75000,
+      "cache_write_micro_usd_per_1m": 150000,
+      "output_micro_usd_per_1m": 600000,
+      "reasoning_micro_usd_per_1m": 600000,
+      "reasoning_billed_separately": false
+    },
+    "gpt-4o-mini": {
+      "provider": "openai",
+      "uncached_input_micro_usd_per_1m": 150000,
+      "cache_read_micro_usd_per_1m": 75000,
+      "cache_write_micro_usd_per_1m": 150000,
+      "output_micro_usd_per_1m": 600000,
+      "reasoning_micro_usd_per_1m": 600000,
+      "reasoning_billed_separately": false
+    },
+    "gemini-2.5-flash-mock": {
+      "provider": "google",
+      "uncached_input_micro_usd_per_1m": 150000,
+      "cache_read_micro_usd_per_1m": 75000,
+      "cache_write_micro_usd_per_1m": 150000,
+      "output_micro_usd_per_1m": 600000,
+      "reasoning_micro_usd_per_1m": 600000,
+      "reasoning_billed_separately": false
+    },
+    "gemini-2.5-flash": {
+      "provider": "google",
+      "uncached_input_micro_usd_per_1m": 150000,
+      "cache_read_micro_usd_per_1m": 75000,
+      "cache_write_micro_usd_per_1m": 150000,
+      "output_micro_usd_per_1m": 600000,
+      "reasoning_micro_usd_per_1m": 600000,
+      "reasoning_billed_separately": false
+    },
+    "gpt-4o": {
+      "provider": "openai",
+      "uncached_input_micro_usd_per_1m": 2500000,
+      "cache_read_micro_usd_per_1m": 1250000,
+      "cache_write_micro_usd_per_1m": 2500000,
+      "output_micro_usd_per_1m": 10000000,
+      "reasoning_micro_usd_per_1m": 10000000,
+      "reasoning_billed_separately": false
+    },
+    "gpt-6.2-sol": {
+      "provider": "openai",
+      "uncached_input_micro_usd_per_1m": 2500000,
+      "cache_read_micro_usd_per_1m": 1250000,
+      "cache_write_micro_usd_per_1m": 2500000,
+      "output_micro_usd_per_1m": 10000000,
+      "reasoning_micro_usd_per_1m": 10000000,
+      "reasoning_billed_separately": false
+    },
+    "gemini-4-hydrogen": {
+      "provider": "google",
+      "uncached_input_micro_usd_per_1m": 2500000,
+      "cache_read_micro_usd_per_1m": 1250000,
+      "cache_write_micro_usd_per_1m": 2500000,
+      "output_micro_usd_per_1m": 10000000,
+      "reasoning_micro_usd_per_1m": 10000000,
+      "reasoning_billed_separately": false
+    },
+    "claude-sonnet-mock": {
+      "provider": "anthropic",
+      "uncached_input_micro_usd_per_1m": 3000000,
+      "cache_read_micro_usd_per_1m": 300000,
+      "cache_write_micro_usd_per_1m": 3750000,
+      "output_micro_usd_per_1m": 15000000,
+      "reasoning_micro_usd_per_1m": 15000000,
+      "reasoning_billed_separately": false
+    },
+    "claude-sonnet-5-5": {
+      "provider": "anthropic",
+      "uncached_input_micro_usd_per_1m": 3000000,
+      "cache_read_micro_usd_per_1m": 300000,
+      "cache_write_micro_usd_per_1m": 3750000,
+      "output_micro_usd_per_1m": 15000000,
+      "reasoning_micro_usd_per_1m": 15000000,
+      "reasoning_billed_separately": false
+    },
+    "claude-3-5-sonnet": {
+      "provider": "anthropic",
+      "uncached_input_micro_usd_per_1m": 3000000,
+      "cache_read_micro_usd_per_1m": 300000,
+      "cache_write_micro_usd_per_1m": 3750000,
+      "output_micro_usd_per_1m": 15000000,
+      "reasoning_micro_usd_per_1m": 15000000,
+      "reasoning_billed_separately": false
+    },
+    "qwen2.5-coder:3b": {
+      "provider": "ollama",
+      "uncached_input_micro_usd_per_1m": 0,
+      "cache_read_micro_usd_per_1m": 0,
+      "cache_write_micro_usd_per_1m": 0,
+      "output_micro_usd_per_1m": 0,
+      "reasoning_micro_usd_per_1m": 0,
+      "reasoning_billed_separately": false
+    },
+    "qwen2.5-coder:7b": {
+      "provider": "ollama",
+      "uncached_input_micro_usd_per_1m": 0,
+      "cache_read_micro_usd_per_1m": 0,
+      "cache_write_micro_usd_per_1m": 0,
+      "output_micro_usd_per_1m": 0,
+      "reasoning_micro_usd_per_1m": 0,
+      "reasoning_billed_separately": false
+    },
+    "mlx-community/qwen2.5-coder-3b": {
+      "provider": "mlx",
+      "uncached_input_micro_usd_per_1m": 0,
+      "cache_read_micro_usd_per_1m": 0,
+      "cache_write_micro_usd_per_1m": 0,
+      "output_micro_usd_per_1m": 0,
+      "reasoning_micro_usd_per_1m": 0,
+      "reasoning_billed_separately": false
+    }
+  }
+}

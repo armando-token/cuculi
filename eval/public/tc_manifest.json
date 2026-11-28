@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "description": "Public TC01-TC12 verification catalog for Antropic_Apps v0.1.",
+  "test_cases": [
+    {
+      "id": "TC01",
+      "title": "Release binary contains zero dev/test drivers and valid entitlements",
+      "stage": "TC01",
+      "sut": ["Studio.app", "antropic-desktop"],
+      "external_gates": []
+    },
+    {
+      "id": "TC02",
+      "title": "Policy, lockfile, capabilities, entitlements, and Sec 14 boundaries (S0 + S1)",
+      "stage": "S0",
+      "sut": ["antropic-pkg", "antropic-broker"],
+      "external_gates": []
+    },
+    {
+      "id": "TC03",
+      "title": "Guest capability, window-origin binding, and spoof-argument rejection",
+      "stage": "S3",
+      "sut": ["antropic-desktop", "antropic-installer", "antropic-broker"],
+      "external_gates": []
+    },
+    {
+      "id": "TC04",
+      "title": "Strict local-only privacy policy blocks cloud endpoints",
+      "stage": "S1",
+      "sut": ["antropic-router"],
+      "external_gates": []
+    },
+    {
+      "id": "TC05",
+      "title": "Golden CSV import, SQLite WAL pragmas, exact minor-unit totals, and offline reopen",
+      "stage": "S3",
+      "sut": ["antropic-installer", "antropic-broker", "antropic-desktop"],
+      "external_gates": []
+    },
+    {
+      "id": "TC06",
+      "title": "Formula-safe CSV export preserving negative money and grant-revoke enforcement",
+      "stage": "S4",
+      "sut": ["antropic-installer", "antropic-broker"],
+      "external_gates": []
+    },
+    {
+      "id": "TC07",
+      "title": "Transactional v1.0->v1.1 update, filtered 1575 total, post-update note & code-only rollback",
+      "stage": "S4",
+      "sut": ["antropic-installer", "antropic-broker"],
+      "external_gates": []
+    },
+    {
+      "id": "TC08",
+      "title": "Watchdog 2-crash/60s automatic fallback and digest blocking",
+      "stage": "S4",
+      "sut": ["antropic-installer"],
+      "external_gates": []
+    },
+    {
+      "id": "TC09",
+      "title": "Signed/notarized/stapled DMG Gatekeeper & clean-Mac quarantine launch",
+      "stage": "S5",
+      "sut": ["Studio.app"],
+      "external_gates": ["developer_id_cert", "notary_profile", "clean_quarantine_mac"]
+    },
+    {
+      "id": "TC10",
+      "title": "Canary-clean 0-row .deskpkg export and offline empty-store sharing",
+      "stage": "S4",
+      "sut": ["antropic-installer", "antropic-pkg", "antropic-broker"],
+      "external_gates": []
+    },
+    {
+      "id": "TC11",
+      "title": "RFC 8785 duplicate-key rejection & Ed25519 tampered signature rejection",
+      "stage": "S1",
+      "sut": ["antropic-pkg"],
+      "external_gates": []
+    },
+    {
+      "id": "TC12",
+      "title": "Sealed unseen holdout execution without builder/log leakage (Stage H)",
+      "stage": "H",
+      "sut": ["Studio.app", "antropic-installer", "antropic-broker"],
+      "external_gates": []
+    }
+  ]
+}

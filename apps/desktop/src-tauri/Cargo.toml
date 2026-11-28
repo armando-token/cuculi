@@ -4,5 +4,42 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "antropic-desktop"
+path = "src/main.rs"
+
+[[bin]]
+name = "antropic-launcher"
+path = "src/bin/antropic_launcher.rs"
+
+[features]
+default = []
+e2e = []
 
 [dependencies]
+antropic-contract = { path = "../../../crates/contract" }
+antropic-storage = { path = "../../../crates/storage" }
+antropic-broker = { path = "../../../crates/broker" }
+clap = { version = "4.6.7", features = ["derive"] }
+hex.workspace = true
+nix = { version = "0.32.0", default-features = false, features = ["fs", "signal"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tauri = { version = "2.12", features = ["custom-protocol"] }
+tauri-plugin-dialog = "2.8"
+thiserror.workspace = true
+time = { version = "0.3.55", features = ["formatting", "parsing"] }
+uuid.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSRunningApplication"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSDate", "NSError", "NSObject", "NSRunLoop", "NSSet", "NSString", "NSURL", "NSURLRequest", "NSURLResponse", "NSUUID"] }
+objc2-web-kit = { version = "0.3", features = ["WKContentRuleList", "WKContentRuleListStore", "WKDownload", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKUserContentController", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "block2", "objc2-app-kit"] }
+
+[build-dependencies]
+tauri-build = { version = "2.7", features = [] }

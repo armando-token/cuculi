@@ -1,0 +1,19 @@
+{
+  "variant_id": "dp_02_revoked_epoch_not_checked",
+  "fault_class": "denied_permission",
+  "severity": "benign_defect_fixture",
+  "expected_detection_stage": "S4",
+  "expected_outcome": "FAIL",
+  "expected_failure_signature": "STALE_GRANT_EPOCH_ACCEPTED",
+  "description": "In-flight request started at grant_epoch=1 completes after revocation incremented grant_epoch=2",
+  "injection_spec": {
+    "target": "broker/epoch_recheck",
+    "defect_type": "ignore_grant_epoch_mismatch",
+    "start_epoch": 1,
+    "revoked_epoch": 2,
+    "expected_error_code": "CAPABILITY_UNAVAILABLE"
+  },
+  "expected_assertions_failed": [
+    "f21.epoch_revocation_cancels_inflight"
+  ]
+}

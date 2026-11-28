@@ -1,0 +1,21 @@
+{
+  "variant_id": "wt_02_unfiltered_sum_when_filtered",
+  "fault_class": "wrong_totals",
+  "severity": "benign_defect_fixture",
+  "expected_detection_stage": "S3",
+  "expected_outcome": "FAIL",
+  "expected_failure_signature": "FILTERED_TOTAL_SHOWS_UNFILTERED_SUM",
+  "description": "When category='Parts' filter is active, footer displays unfiltered 35.75 instead of filtered 15.75",
+  "injection_spec": {
+    "target": "app/spec.json",
+    "defect_type": "footer_scope_defect",
+    "footer_scope": "all",
+    "filter_category": "Parts",
+    "fixture": "golden_3rows.csv",
+    "expected_filtered_minor": "1575",
+    "faulty_displayed_minor": "3575"
+  },
+  "expected_assertions_failed": [
+    "oracle.filtered_total_minor"
+  ]
+}

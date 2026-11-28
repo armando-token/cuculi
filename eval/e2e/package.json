@@ -1,0 +1,23 @@
+{
+  "name": "@antropic/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Opaque-box E2E test harness and suites (Tiers 1-4) for Antropic_Apps",
+  "scripts": {
+    "test:e2e": "./run_e2e.sh",
+    "test:e2e:list": "./run_e2e.sh --list",
+    "test:e2e:m1": "./run_e2e.sh --milestone M1",
+    "test:e2e:m2": "./run_e2e.sh --milestone M2",
+    "test:e2e:m3": "./run_e2e.sh --milestone M3",
+    "test:e2e:m4": "./run_e2e.sh --milestone M4",
+    "test:e2e:m5": "./run_e2e.sh --milestone M5",
+    "test:e2e:m6": "./run_e2e.sh --milestone M6"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.10.0",
+    "@playwright/test": "^1.50.0",
+    "playwright": "^1.50.0",
+    "webdriverio": "^9.0.0"
+  }
+}

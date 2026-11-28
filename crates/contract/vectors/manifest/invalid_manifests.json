@@ -35,6 +35,42 @@
     {
       "name": "envelope_listed_in_files",
       "rawJson": "{\"format\":1,\"appId\":\"4a8410cc-4132-47c7-8bbb-91a96b62863c\",\"name\":\"CSV Review\",\"version\":\"1.0.0\",\"hostRange\":\">=0.1.0 <0.2.0\",\"sdkMajor\":1,\"entry\":\"app/index.html\",\"publisherKeyId\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"data\":{\"family\":\"review\",\"minRead\":1,\"writeVersion\":1},\"capabilities\":[\"records.read\"],\"files\":[{\"path\":\"app/index.html\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"},{\"path\":\"manifest.json\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]}"
+    },
+    {
+      "name": "files_unlisted_app_svg",
+      "rawJson": "{\"format\":1,\"appId\":\"4a8410cc-4132-47c7-8bbb-91a96b62863c\",\"name\":\"CSV Review\",\"version\":\"1.0.0\",\"hostRange\":\">=0.1.0 <0.2.0\",\"sdkMajor\":1,\"entry\":\"app/index.html\",\"publisherKeyId\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"data\":{\"family\":\"review\",\"minRead\":1,\"writeVersion\":1},\"capabilities\":[\"records.read\"],\"files\":[{\"path\":\"app/icon.svg\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"},{\"path\":\"app/index.html\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]}"
+    },
+    {
+      "name": "files_wasm_under_app",
+      "rawJson": "{\"format\":1,\"appId\":\"4a8410cc-4132-47c7-8bbb-91a96b62863c\",\"name\":\"CSV Review\",\"version\":\"1.0.0\",\"hostRange\":\">=0.1.0 <0.2.0\",\"sdkMajor\":1,\"entry\":\"app/index.html\",\"publisherKeyId\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"data\":{\"family\":\"review\",\"minRead\":1,\"writeVersion\":1},\"capabilities\":[\"records.read\"],\"files\":[{\"path\":\"app/index.html\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"},{\"path\":\"app/mod.wasm\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]}"
+    },
+    {
+      "name": "files_arbitrary_root_file",
+      "rawJson": "{\"format\":1,\"appId\":\"4a8410cc-4132-47c7-8bbb-91a96b62863c\",\"name\":\"CSV Review\",\"version\":\"1.0.0\",\"hostRange\":\">=0.1.0 <0.2.0\",\"sdkMajor\":1,\"entry\":\"app/index.html\",\"publisherKeyId\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"data\":{\"family\":\"review\",\"minRead\":1,\"writeVersion\":1},\"capabilities\":[\"records.read\"],\"files\":[{\"path\":\"README.md\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"},{\"path\":\"app/index.html\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]}"
+    },
+    {
+      "name": "files_arbitrary_schema_file",
+      "rawJson": "{\"format\":1,\"appId\":\"4a8410cc-4132-47c7-8bbb-91a96b62863c\",\"name\":\"CSV Review\",\"version\":\"1.0.0\",\"hostRange\":\">=0.1.0 <0.2.0\",\"sdkMajor\":1,\"entry\":\"app/index.html\",\"publisherKeyId\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"data\":{\"family\":\"review\",\"minRead\":1,\"writeVersion\":1},\"capabilities\":[\"records.read\"],\"files\":[{\"path\":\"app/index.html\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"},{\"path\":\"schema/other.json\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]}"
+    },
+    {
+      "name": "files_disallowed_under_assets",
+      "rawJson": "{\"format\":1,\"appId\":\"4a8410cc-4132-47c7-8bbb-91a96b62863c\",\"name\":\"CSV Review\",\"version\":\"1.0.0\",\"hostRange\":\">=0.1.0 <0.2.0\",\"sdkMajor\":1,\"entry\":\"app/index.html\",\"publisherKeyId\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"data\":{\"family\":\"review\",\"minRead\":1,\"writeVersion\":1},\"capabilities\":[\"records.read\"],\"files\":[{\"path\":\"app/index.html\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"},{\"path\":\"assets/script.js\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]}"
+    },
+    {
+      "name": "hostRange_leading_zero_prerelease",
+      "rawJson": "{\"format\":1,\"appId\":\"4a8410cc-4132-47c7-8bbb-91a96b62863c\",\"name\":\"CSV Review\",\"version\":\"1.0.0\",\"hostRange\":\">=0.1.0-01\",\"sdkMajor\":1,\"entry\":\"app/index.html\",\"publisherKeyId\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"data\":{\"family\":\"review\",\"minRead\":1,\"writeVersion\":1},\"capabilities\":[\"records.read\"],\"files\":[{\"path\":\"app/index.html\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]}"
+    },
+    {
+      "name": "hostRange_numeric_after_wildcard",
+      "rawJson": "{\"format\":1,\"appId\":\"4a8410cc-4132-47c7-8bbb-91a96b62863c\",\"name\":\"CSV Review\",\"version\":\"1.0.0\",\"hostRange\":\"1.x.0\",\"sdkMajor\":1,\"entry\":\"app/index.html\",\"publisherKeyId\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"data\":{\"family\":\"review\",\"minRead\":1,\"writeVersion\":1},\"capabilities\":[\"records.read\"],\"files\":[{\"path\":\"app/index.html\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]}"
+    },
+    {
+      "name": "hostRange_pre_without_patch",
+      "rawJson": "{\"format\":1,\"appId\":\"4a8410cc-4132-47c7-8bbb-91a96b62863c\",\"name\":\"CSV Review\",\"version\":\"1.0.0\",\"hostRange\":\">=0.1-alpha\",\"sdkMajor\":1,\"entry\":\"app/index.html\",\"publisherKeyId\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"data\":{\"family\":\"review\",\"minRead\":1,\"writeVersion\":1},\"capabilities\":[\"records.read\"],\"files\":[{\"path\":\"app/index.html\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]}"
+    },
+    {
+      "name": "hostRange_bare_star",
+      "rawJson": "{\"format\":1,\"appId\":\"4a8410cc-4132-47c7-8bbb-91a96b62863c\",\"name\":\"CSV Review\",\"version\":\"1.0.0\",\"hostRange\":\"*\",\"sdkMajor\":1,\"entry\":\"app/index.html\",\"publisherKeyId\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"data\":{\"family\":\"review\",\"minRead\":1,\"writeVersion\":1},\"capabilities\":[\"records.read\"],\"files\":[{\"path\":\"app/index.html\",\"bytes\":10,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]}"
     }
   ]
 }
