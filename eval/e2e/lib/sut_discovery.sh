@@ -126,6 +126,15 @@ discover_all_sut() {
   fi
   export ANTROPIC_STUDIO_DIST
 
+  if [[ -z "${ANTROPIC_STUDIO_BROWSER_DIST:-}" ]]; then
+    if [[ -f "${CUCULI_ROOT}/apps/studio/dist-browser-fixture/index.html" ]]; then
+      ANTROPIC_STUDIO_BROWSER_DIST="${CUCULI_ROOT}/apps/studio/dist-browser-fixture"
+    else
+      ANTROPIC_STUDIO_BROWSER_DIST=""
+    fi
+  fi
+  export ANTROPIC_STUDIO_BROWSER_DIST
+
   if [[ -z "${ANTROPIC_TEMPLATE_CSV_DIR:-}" ]]; then
     ANTROPIC_TEMPLATE_CSV_DIR="$(_resolve_first_dir "${CUCULI_ROOT}/templates/csv-review" || true)"
   fi
@@ -193,6 +202,7 @@ _sut_var_for_name() {
     ANTROPIC_DESKTOP_RELEASE_APP|desktop_release|Studio.app) echo "ANTROPIC_DESKTOP_RELEASE_APP" ;;
     ANTROPIC_LAUNCHER_BIN|launcher|antropic-launcher) echo "ANTROPIC_LAUNCHER_BIN" ;;
     ANTROPIC_STUDIO_DIST|studio_dist) echo "ANTROPIC_STUDIO_DIST" ;;
+    ANTROPIC_STUDIO_BROWSER_DIST|studio_browser_dist) echo "ANTROPIC_STUDIO_BROWSER_DIST" ;;
     ANTROPIC_TEMPLATE_CSV_DIR|template_csv|csv-review) echo "ANTROPIC_TEMPLATE_CSV_DIR" ;;
     ANTROPIC_TEMPLATE_SRC_DIR|template_src|source-export) echo "ANTROPIC_TEMPLATE_SRC_DIR" ;;
     ANTROPIC_SDK_PKG|sdk_pkg) echo "ANTROPIC_SDK_PKG" ;;
@@ -215,6 +225,7 @@ _sut_expected_hint() {
     ANTROPIC_DESKTOP_RELEASE_APP) echo "${CUCULI_ROOT}/target/aarch64-apple-darwin/release/bundle/macos/Studio.app" ;;
     ANTROPIC_LAUNCHER_BIN) echo "${CUCULI_ROOT}/target/{release,debug}/antropic-launcher" ;;
     ANTROPIC_STUDIO_DIST) echo "${CUCULI_ROOT}/apps/studio/dist/index.html" ;;
+    ANTROPIC_STUDIO_BROWSER_DIST) echo "${CUCULI_ROOT}/apps/studio/dist-browser-fixture/index.html" ;;
     ANTROPIC_TEMPLATE_CSV_DIR) echo "${CUCULI_ROOT}/templates/csv-review" ;;
     ANTROPIC_TEMPLATE_SRC_DIR) echo "${CUCULI_ROOT}/templates/source-export" ;;
     ANTROPIC_SDK_PKG) echo "${CUCULI_ROOT}/packages/sdk/package.json" ;;
@@ -242,7 +253,7 @@ require_sut() {
           ok=1
         fi
         ;;
-      ANTROPIC_STUDIO_DIST)
+      ANTROPIC_STUDIO_DIST|ANTROPIC_STUDIO_BROWSER_DIST)
         if [[ -n "${val}" && -f "${val}/index.html" ]]; then
           ok=1
         fi

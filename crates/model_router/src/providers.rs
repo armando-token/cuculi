@@ -95,6 +95,53 @@ pub struct ProviderCallOutcome {
     pub attempts_made: u32,
 }
 
+pub fn normalize_provider_key(provider: &str) -> String {
+    let lower = provider.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "openai-compatible" | "openai_compatible" | "openai_compat" => "openai-compat".to_owned(),
+        _ => lower,
+    }
+}
+
+pub fn vault_service_for_provider(provider: &str) -> String {
+    format!("antropic.provider.{}", normalize_provider_key(provider))
+}
+
+pub fn keychain_account_for_scope(
+    scope: &str,
+    provider: &str,
+    destination_label: Option<&str>,
+) -> Result<String, RouterError> {
+    let norm_provider = normalize_provider_key(provider);
+    let norm_scope = scope.trim().to_ascii_lowercase();
+    let dest = destination_label.map(str::trim).unwrap_or("");
+    if norm_provider == "openai-compat" && norm_scope != "default" && dest.is_empty() {
+        return Err(RouterError::validation(
+            "custom openai-compatible provider requires non-empty destinationLabel",
+        ));
+    }
+    match norm_scope.as_str() {
+        "builder" => {
+            if norm_provider == "openai-compat" {
+                Ok(format!("builder:{dest}"))
+            } else {
+                Ok("builder".to_owned())
+            }
+        }
+        "inapp" | "in_app" | "in-app" => {
+            if norm_provider == "openai-compat" {
+                Ok(format!("in_app:{dest}"))
+            } else {
+                Ok("in_app".to_owned())
+            }
+        }
+        "default" => Ok("default".to_owned()),
+        other => Err(RouterError::validation(format!(
+            "invalid keychain scope '{other}' (expected builder|inapp)"
+        ))),
+    }
+}
+
 pub fn is_isolated_vault_active() -> bool {
     env::var_os("ANTROPIC_VAULT_FILE").is_some_and(|v| !v.is_empty())
         || env::var("ANTROPIC_KEYCHAIN_MODE")
@@ -104,13 +151,37 @@ pub fn is_isolated_vault_active() -> bool {
         || env::var("E2E_KEYCHAIN_ACTIVE").as_deref() == Ok("1")
 }
 
-pub fn lookup_provider_api_key(provider: &str) -> Option<String> {
-    if !is_isolated_vault_active() {
-        return None;
-    }
+pub fn lookup_provider_api_key_strict(
+    provider: &str,
+    account: &str,
+) -> Result<Option<String>, RouterError> {
+    let svc = vault_service_for_provider(provider);
     let vault = resolve_default_vault();
-    let svc = format!("antropic.provider.{}", provider.to_ascii_lowercase());
-    vault.get_secret(&svc, "default").ok().flatten()
+    vault.get_secret(&svc, account).map_err(RouterError::from)
+}
+
+pub fn lookup_provider_api_key(provider: &str) -> Option<String> {
+    lookup_provider_api_key_strict(provider, "default")
+        .ok()
+        .flatten()
+}
+
+fn lookup_provider_api_key_for_call(
+    provider: &str,
+    account: &str,
+) -> Result<Option<String>, RouterError> {
+    let norm = normalize_provider_key(provider);
+    if is_local_provider(&norm) {
+        match lookup_provider_api_key_strict(&norm, account) {
+            Ok(opt) => Ok(opt),
+            Err(err) if err.code() == crate::error::RouterErrorCode::CapabilityUnavailable => {
+                Ok(None)
+            }
+            Err(err) => Err(err),
+        }
+    } else {
+        lookup_provider_api_key_strict(&norm, account)
+    }
 }
 
 pub fn build_no_proxy_client(timeout_ms: u64) -> Result<Client, RouterError> {
@@ -169,17 +240,18 @@ pub fn check_local_only_endpoint(
     provider: &str,
     endpoint: &str,
 ) -> Result<(), RouterError> {
+    let norm_provider = normalize_provider_key(provider);
     let (enabled, engines) = load_local_only_state(data_root, scope)?;
     if !enabled {
         return Ok(());
     }
-    if is_cloud_provider(provider) {
+    if is_cloud_provider(&norm_provider) {
         return Err(RouterError::local_only_unverified(format!(
             "strict local-only policy blocks cloud provider '{provider}'"
         )));
     }
     let norm_ep = normalize_url_base(endpoint);
-    if provider.eq_ignore_ascii_case("openai-compat") {
+    if norm_provider == "openai-compat" {
         let is_verified = engines
             .iter()
             .any(|e| normalize_url_base(&e.endpoint) == norm_ep);
@@ -188,7 +260,7 @@ pub fn check_local_only_endpoint(
                 "endpoint '{endpoint}' is unverified under strict local-only policy"
             )));
         }
-    } else if is_local_provider(provider) {
+    } else if is_local_provider(&norm_provider) {
         let parsed = Url::parse(endpoint).map_err(|e| {
             RouterError::local_only_unverified(format!(
                 "invalid local endpoint URL '{endpoint}' under strict local-only policy: {e}"
@@ -227,20 +299,36 @@ pub async fn discover_models(
     provider: &str,
     endpoint: &str,
 ) -> Result<Value, RouterError> {
-    check_local_only_endpoint(data_root, None, provider, endpoint)?;
+    discover_models_for_account(data_root, provider, endpoint, "default", None).await
+}
+
+pub async fn discover_models_for_account(
+    data_root: &DataRoot,
+    provider: &str,
+    endpoint: &str,
+    account: &str,
+    pending_secret: Option<&str>,
+) -> Result<Value, RouterError> {
+    let norm_provider = normalize_provider_key(provider);
+    check_local_only_endpoint(data_root, None, &norm_provider, endpoint)?;
     let client = build_no_proxy_client(15_000)?;
     let base = normalize_url_base(endpoint);
-    let url = if provider.eq_ignore_ascii_case("ollama") {
+    let url = if norm_provider == "ollama" {
         format!("{base}/api/tags")
-    } else if provider.eq_ignore_ascii_case("google") {
+    } else if norm_provider == "google" {
         format!("{base}/v1beta/models")
     } else {
         format!("{base}/v1/models")
     };
 
+    let api_key = match pending_secret.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(secret) => Some(secret.to_owned()),
+        None => lookup_provider_api_key_for_call(&norm_provider, account)?,
+    };
+
     let mut req = client.get(&url);
-    if let Some(key) = lookup_provider_api_key(provider) {
-        req = apply_auth_header(req, provider, &key);
+    if let Some(key) = api_key {
+        req = apply_auth_header(req, &norm_provider, &key);
     }
 
     let resp = req.send().await.map_err(|e| {
@@ -279,7 +367,7 @@ pub async fn discover_models(
     Ok(json!({
         "ok": true,
         "status": "probed",
-        "provider": provider,
+        "provider": norm_provider,
         "endpoint": endpoint,
         "models": models,
     }))
@@ -290,7 +378,20 @@ pub async fn probe_endpoint(
     provider: &str,
     endpoint: &str,
 ) -> Result<Value, RouterError> {
-    let disc = discover_models(data_root, provider, endpoint).await?;
+    probe_endpoint_for_account(data_root, provider, endpoint, "default", None).await
+}
+
+pub async fn probe_endpoint_for_account(
+    data_root: &DataRoot,
+    provider: &str,
+    endpoint: &str,
+    account: &str,
+    pending_secret: Option<&str>,
+) -> Result<Value, RouterError> {
+    let norm_provider = normalize_provider_key(provider);
+    let disc =
+        discover_models_for_account(data_root, &norm_provider, endpoint, account, pending_secret)
+            .await?;
     let model = disc
         .get("models")
         .and_then(Value::as_array)
@@ -300,13 +401,18 @@ pub async fn probe_endpoint(
                 .or_else(|| m.get("name"))
                 .and_then(Value::as_str)
         })
-        .unwrap_or_else(|| default_model_for_provider(provider))
+        .unwrap_or_else(|| default_model_for_provider(&norm_provider))
         .to_owned();
 
+    let api_key = match pending_secret.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(secret) => Some(secret.to_owned()),
+        None => lookup_provider_api_key_for_call(&norm_provider, account)?,
+    };
+
     let client = build_no_proxy_client(15_000)?;
-    let _outcome = dispatch_inference_request(
+    let _outcome = dispatch_inference_request_with_key(
         &client,
-        provider,
+        &norm_provider,
         endpoint,
         &model,
         "probe capabilities",
@@ -314,13 +420,14 @@ pub async fn probe_endpoint(
         None,
         10_000,
         1,
+        api_key,
     )
     .await?;
 
     Ok(json!({
         "ok": true,
         "qualified": true,
-        "provider": provider,
+        "provider": norm_provider,
         "endpoint": endpoint,
         "model": model,
         "capabilities": {
@@ -495,12 +602,41 @@ pub async fn dispatch_inference_request(
     deadline_ms: u64,
     max_attempts: u32,
 ) -> Result<ProviderCallOutcome, RouterError> {
+    let norm_provider = normalize_provider_key(provider);
+    let api_key = lookup_provider_api_key_for_call(&norm_provider, "default")?;
+    dispatch_inference_request_with_key(
+        client,
+        &norm_provider,
+        endpoint,
+        model,
+        prompt,
+        stream,
+        cancel_after_ms,
+        deadline_ms,
+        max_attempts,
+        api_key,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn dispatch_inference_request_with_key(
+    client: &Client,
+    provider: &str,
+    endpoint: &str,
+    model: &str,
+    prompt: &str,
+    stream: bool,
+    cancel_after_ms: Option<u64>,
+    deadline_ms: u64,
+    max_attempts: u32,
+    api_key: Option<String>,
+) -> Result<ProviderCallOutcome, RouterError> {
     let url = inference_endpoint_url(provider, endpoint, model);
     let body_json = build_provider_request_body(provider, model, prompt, stream);
     let start = Instant::now();
     let request_deadline = start + Duration::from_millis(deadline_ms.max(1));
     let max_attempts = max_attempts.max(1);
-    let api_key = lookup_provider_api_key(provider);
 
     for attempt in 1..=max_attempts {
         let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);

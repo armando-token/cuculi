@@ -1517,3 +1517,161 @@ fn regression_generate_strict_local_blocks_openai_compat_pre_connect_and_allows_
         assert_eq!(available_micro_usd(&dr, app_id).unwrap(), 0);
     });
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_keychain_persistence_redaction_and_locked_fail_closed() {
+    use antropic_model_router::{
+        keychain_delete_scoped, keychain_set_scoped, keychain_status_scoped,
+        lookup_provider_api_key_strict, normalize_provider_key,
+    };
+
+    if let Ok(phase) = std::env::var("ANTROPIC_ROUTER_KC_PHASE") {
+        match phase.as_str() {
+            "set" => {
+                assert_eq!(normalize_provider_key("openai-compatible"), "openai-compat");
+                let st_builder =
+                    keychain_set_scoped("openai", "builder", None, "sk-CANARY-BUILDER-901")
+                        .unwrap();
+                assert!(st_builder.configured);
+                assert_eq!(st_builder.backend, "macos-keychain");
+                assert_eq!(st_builder.account, "builder");
+
+                let st_inapp =
+                    keychain_set_scoped("openai", "inapp", None, "sk-CANARY-INAPP-902").unwrap();
+                assert!(st_inapp.configured);
+                assert_eq!(st_inapp.account, "in_app");
+
+                let st_compat = keychain_set_scoped(
+                    "openai-compatible",
+                    "builder",
+                    Some("relay-eu"),
+                    "sk-CANARY-COMPAT-903",
+                )
+                .unwrap();
+                assert_eq!(st_compat.provider, "openai-compat");
+                assert_eq!(st_compat.account, "builder:relay-eu");
+            }
+            "verify_restart" => {
+                assert_eq!(
+                    lookup_provider_api_key_strict("openai", "builder")
+                        .unwrap()
+                        .as_deref(),
+                    Some("sk-CANARY-BUILDER-901")
+                );
+                assert_eq!(
+                    lookup_provider_api_key_strict("openai", "in_app")
+                        .unwrap()
+                        .as_deref(),
+                    Some("sk-CANARY-INAPP-902")
+                );
+                assert_eq!(
+                    lookup_provider_api_key_strict("openai-compatible", "builder:relay-eu")
+                        .unwrap()
+                        .as_deref(),
+                    Some("sk-CANARY-COMPAT-903")
+                );
+                assert!(
+                    !keychain_status_scoped("openai-compat", "builder", Some("relay-other"))
+                        .unwrap()
+                        .configured
+                );
+
+                let scrubbed = scrub_diagnostic_text(
+                    "builder=sk-CANARY-BUILDER-901 inapp=sk-CANARY-INAPP-902 compat=sk-CANARY-COMPAT-903",
+                );
+                assert!(!scrubbed.contains("sk-CANARY-BUILDER-901"));
+                assert!(!scrubbed.contains("sk-CANARY-INAPP-902"));
+                assert!(!scrubbed.contains("sk-CANARY-COMPAT-903"));
+            }
+            "verify_locked" => {
+                let err_lookup = lookup_provider_api_key_strict("openai", "builder")
+                    .expect_err("locked keychain must fail closed on lookup");
+                assert_eq!(err_lookup.code(), RouterErrorCode::CapabilityUnavailable);
+                assert_eq!(err_lookup.0.reason.as_deref(), Some("USER_DENIED"));
+
+                let err_set = keychain_set_scoped("openai", "builder", None, "sk-SHOULD-FAIL")
+                    .expect_err("locked keychain must fail closed on set");
+                assert_eq!(err_set.code(), RouterErrorCode::CapabilityUnavailable);
+                assert_eq!(err_set.0.reason.as_deref(), Some("USER_DENIED"));
+
+                let err_del = keychain_delete_scoped("openai", "builder", None)
+                    .expect_err("locked keychain must fail closed on delete");
+                assert_eq!(err_del.code(), RouterErrorCode::CapabilityUnavailable);
+                assert_eq!(err_del.0.reason.as_deref(), Some("USER_DENIED"));
+            }
+            other => panic!("unknown test phase: {other}"),
+        }
+        return;
+    }
+
+    let td = TempTestDir::new("macos_kc_f09");
+    let home = td.path.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let kc_path = td.path.join("ephemeral_f09.keychain-db");
+
+    struct KcCleanup(PathBuf);
+    impl Drop for KcCleanup {
+        fn drop(&mut self) {
+            let _ = Command::new("/usr/bin/security")
+                .args(["delete-keychain"])
+                .arg(&self.0)
+                .status();
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = KcCleanup(kc_path.clone());
+
+    let create = Command::new("/usr/bin/security")
+        .args(["create-keychain", "-p", "ephemeral-pw"])
+        .arg(&kc_path)
+        .output()
+        .unwrap();
+    assert!(create.status.success());
+    let unlock = Command::new("/usr/bin/security")
+        .args(["unlock-keychain", "-p", "ephemeral-pw"])
+        .arg(&kc_path)
+        .output()
+        .unwrap();
+    assert!(unlock.status.success());
+
+    let exe = std::env::current_exe().unwrap();
+    let run_phase = |phase: &str| {
+        let out = Command::new(&exe)
+            .args([
+                "--exact",
+                "macos_keychain_persistence_redaction_and_locked_fail_closed",
+                "--nocapture",
+            ])
+            .env("ANTROPIC_ROUTER_KC_PHASE", phase)
+            .env("HOME", &home)
+            .env("ANTROPIC_KEYCHAIN_MODE", "macos")
+            .env("ANTROPIC_KEYCHAIN_PATH", &kc_path)
+            .env_remove("ANTROPIC_VAULT_FILE")
+            .env_remove("E2E_KEYCHAIN_ACTIVE")
+            .env_remove("E2E_KEYCHAIN_PATH")
+            .env_remove("ANTROPIC_KEYCHAIN_LOCKED")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "phase '{phase}' failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_phase("set");
+    run_phase("verify_restart");
+    assert!(!home.join(".antropic/keychain_vault.json").exists());
+
+    let lock = Command::new("/usr/bin/security")
+        .args(["lock-keychain"])
+        .arg(&kc_path)
+        .output()
+        .unwrap();
+    assert!(lock.status.success());
+
+    run_phase("verify_locked");
+    assert!(!home.join(".antropic/keychain_vault.json").exists());
+}

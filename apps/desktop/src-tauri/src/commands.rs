@@ -1,16 +1,46 @@
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
-use antropic_broker::{AiSuggestOptions, BrokerError, WindowRole, parse_guest_payload};
+use antropic_broker::{
+    AiSuggestOptions, BrokerError, WindowRole, is_allowed_studio_origin, parse_guest_payload,
+    resolve_default_vault,
+};
 use antropic_contract::{
     AiRoute, AiSuggestRequest, DesktopHostErrorReason, FilesExportViewRequest,
     FilesExportViewResult, FilesImportTableResult, Page, RecordsListRequest, RecordsUpdateRequest,
-    Row,
+    Row, parse_minor_units, sha256_hex,
+};
+use antropic_installer::{InstallRequest, InstallerError};
+use antropic_model_router::error::RouterErrorCode;
+use antropic_model_router::{
+    RouterError, keychain_account_for_scope, keychain_delete_scoped, keychain_set_scoped,
+    keychain_status_scoped, load_local_only_state, lookup_provider_api_key_strict,
+    normalize_provider_key, policy_set_local_only, probe_endpoint_for_account,
+};
+use antropic_storage::{
+    AppDatabase, REGISTRY_SCHEMA_VERSION, SeedRecord, StorageError, StudioOpBeginOutcome,
+    capability_to_str, validate_safe_id,
 };
 use serde_json::{Value, json};
 use tauri_plugin_dialog::DialogExt;
+use uuid::Uuid;
 
 use crate::isolation::canonical_origin_from_url;
+use crate::launcher::sanitize_app_display_name;
 use crate::state::{HostState, WindowBinding, format_broker_error_json};
+use crate::studio_dto::{
+    InstalledAppRecordDto, KeychainScope, KeychainVaultStatusDto, LegacyLauncherEntryDto,
+    PrivacyReceiptDto, StudioBootstrapDto, StudioBootstrapRequest, StudioCancelOperationRequest,
+    StudioCancelOperationResult, StudioCommandErrorDto, StudioErrorCategory, StudioGrantDto,
+    StudioInstallPackageRequest, StudioInstallPackageResult, StudioKeychainDeleteRequest,
+    StudioKeychainMutationResult, StudioKeychainSetRequest, StudioKeychainStatusRequest,
+    StudioListInstalledRecordsRequest, StudioListInstalledRecordsResult, StudioOpStatus,
+    StudioProbeEndpointRequest, StudioProbeEndpointResult, StudioSetLocalOnlyRequest,
+    StudioSetLocalOnlyResult, VersionHistoryEntryDto,
+};
 
 fn resolve_and_verify_caller(
     window: &tauri::WebviewWindow,
@@ -55,6 +85,92 @@ fn resolve_and_verify_caller(
     }
 
     Ok((binding, actual_origin))
+}
+
+fn resolve_studio_caller(
+    window: &tauri::WebviewWindow,
+    state: &HostState,
+) -> Result<(WindowBinding, String), String> {
+    let (binding, actual_origin) = resolve_and_verify_caller(window, state)?;
+    if binding.role != WindowRole::Studio
+        || (binding.label != "studio" && !binding.label.starts_with("studio-"))
+    {
+        return Err(format_studio_error_json(
+            "CAPABILITY_UNAVAILABLE",
+            StudioErrorCategory::Policy,
+            false,
+            Some("USER_DENIED"),
+            &format!(
+                "{} window '{}' cannot invoke studio command",
+                binding.role.as_str(),
+                binding.label
+            ),
+        ));
+    }
+    if !is_allowed_studio_origin(&actual_origin) || actual_origin != binding.origin {
+        return Err(format_studio_error_json(
+            "CAPABILITY_UNAVAILABLE",
+            StudioErrorCategory::Policy,
+            false,
+            Some("USER_DENIED"),
+            &format!(
+                "studio origin mismatch for window '{}': expected '{}', got '{actual_origin}'",
+                binding.label, binding.origin
+            ),
+        ));
+    }
+    Ok((binding, actual_origin))
+}
+
+fn format_studio_error_dto(
+    code: &str,
+    category: StudioErrorCategory,
+    retryable: bool,
+    reason: Option<&str>,
+    message: &str,
+) -> StudioCommandErrorDto {
+    StudioCommandErrorDto {
+        code: code.to_owned(),
+        category,
+        retryable,
+        request_id: format!("req-{}", Uuid::new_v4()),
+        reason: reason.map(str::to_owned),
+        current_revision: None,
+        message: message.to_owned(),
+    }
+}
+
+fn format_studio_error_json(
+    code: &str,
+    category: StudioErrorCategory,
+    retryable: bool,
+    reason: Option<&str>,
+    message: &str,
+) -> String {
+    let dto = format_studio_error_dto(code, category, retryable, reason, message);
+    serde_json::to_string(&dto).unwrap_or_else(|_| {
+        r#"{"code":"STORAGE_ERROR","category":"Storage","retryable":false,"requestId":"req-fallback","message":"serialization error"}"#.to_owned()
+    })
+}
+
+fn authenticate_studio_admin(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    cmd_name: &str,
+) -> Result<(), String> {
+    state
+        .broker
+        .invoke_as_window(
+            &binding.label,
+            "",
+            cmd_name,
+            None,
+            Some(actual_origin),
+            None,
+        )
+        .map(|_| ())
+        .map_err(|e| format_broker_error_json(&e))
 }
 
 #[tauri::command]
@@ -292,77 +408,1761 @@ pub fn guest_view_pref_set(
         .map_err(|e| format_broker_error_json(&BrokerError::from(e)))
 }
 
-#[tauri::command]
-pub fn studio_get_status(
-    window: tauri::WebviewWindow,
-    state: tauri::State<'_, Arc<HostState>>,
-) -> Result<Value, String> {
-    let (binding, actual_origin) = resolve_and_verify_caller(&window, &state)?;
-    if binding.role != WindowRole::Studio {
-        return Err(format_broker_error_json(
-            &BrokerError::capability_unavailable(
-                DesktopHostErrorReason::UserDenied,
-                format!(
-                    "{} window '{}' cannot invoke studio_get_status",
-                    binding.role.as_str(),
-                    binding.label
-                ),
-            ),
+fn normalize_probe_endpoint(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if !trimmed.contains("://") {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("127.0.0.1")
+            || lower.starts_with("localhost")
+            || lower.starts_with("[::1]")
+        {
+            return format!("http://{trimmed}");
+        }
+    }
+    trimmed.to_owned()
+}
+
+fn is_loopback_url(url_str: &str) -> bool {
+    let Ok(parsed) = tauri::Url::parse(url_str) else {
+        return false;
+    };
+    matches!(
+        parsed.host_str(),
+        Some("127.0.0.1") | Some("localhost") | Some("[::1]") | Some("::1")
+    )
+}
+
+fn is_local_provider_name(norm_provider: &str) -> bool {
+    matches!(norm_provider, "ollama" | "mlx")
+}
+
+fn map_router_err_to_studio_json(err: &RouterError) -> String {
+    let reason = err.0.reason.as_deref();
+    let category = match err.code() {
+        RouterErrorCode::CapabilityUnavailable => {
+            if reason == Some("USER_DENIED") {
+                StudioErrorCategory::Keychain
+            } else {
+                StudioErrorCategory::Policy
+            }
+        }
+        RouterErrorCode::LocalOnlyBlocked => StudioErrorCategory::Policy,
+        RouterErrorCode::SettingsRepair | RouterErrorCode::ProviderError => {
+            StudioErrorCategory::NetworkProvider
+        }
+        RouterErrorCode::CasConflict => StudioErrorCategory::Conflict,
+        RouterErrorCode::StorageError => StudioErrorCategory::Storage,
+        _ => StudioErrorCategory::Compatibility,
+    };
+    format_studio_error_json(
+        err.code().as_str(),
+        category,
+        err.0.retryable,
+        reason,
+        &err.0.message,
+    )
+}
+
+fn map_installer_err_to_studio_dto(err: &InstallerError) -> StudioCommandErrorDto {
+    let msg = err.to_string();
+    let lower = msg.to_ascii_lowercase();
+    let (code, category, retryable, reason) = match err {
+        InstallerError::DiskSpaceInsufficient(_)
+        | InstallerError::StorageCeilingConflict(_)
+        | InstallerError::Storage(StorageError::DiskFull(_)) => (
+            err.code(),
+            StudioErrorCategory::DiskCapacity,
+            err.retryable(),
+            Some("DISK_FULL"),
+        ),
+        InstallerError::KeychainLocked(_) => (
+            err.code(),
+            StudioErrorCategory::Keychain,
+            false,
+            Some("USER_DENIED"),
+        ),
+        InstallerError::PublisherKeyMismatch(_)
+        | InstallerError::KeyRotationInvalid(_)
+        | InstallerError::DigestBlocked(_)
+        | InstallerError::UserRejected(_)
+        | InstallerError::ApprovalRequired(_) => (
+            err.code(),
+            StudioErrorCategory::Signing,
+            false,
+            Some("USER_DENIED"),
+        ),
+        InstallerError::Contract(_) | InstallerError::InvalidPackage(_) => {
+            if lower.contains("signature")
+                || lower.contains("key")
+                || lower.contains("crypto")
+                || lower.contains("digest")
+            {
+                (
+                    err.code(),
+                    StudioErrorCategory::Signing,
+                    false,
+                    Some("INVALID_DATA"),
+                )
+            } else {
+                (
+                    err.code(),
+                    StudioErrorCategory::Compatibility,
+                    false,
+                    Some("INVALID_DATA"),
+                )
+            }
+        }
+        InstallerError::CasConflict(_)
+        | InstallerError::LockHeld(_)
+        | InstallerError::SessionActive(_)
+        | InstallerError::Storage(StorageError::LockHeld(_)) => {
+            (err.code(), StudioErrorCategory::Conflict, true, None)
+        }
+        InstallerError::HostCompatibility(_)
+        | InstallerError::CompatibilityFailed(_)
+        | InstallerError::ProbationFailed(_)
+        | InstallerError::ReadOnlyRecovery(_)
+        | InstallerError::InvalidInput(_)
+        | InstallerError::CanaryLeakDetected(_)
+        | InstallerError::PausedAtState(_)
+        | InstallerError::NotFound(_) => (
+            err.code(),
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+        ),
+        InstallerError::Storage(_) | InstallerError::Sqlite(_) | InstallerError::Io(_) => (
+            err.code(),
+            StudioErrorCategory::Storage,
+            err.retryable(),
+            None,
+        ),
+        InstallerError::Broker(b) => {
+            let host_err = b.to_desktop_host_error("req-broker");
+            let cat = if host_err.reason == Some(DesktopHostErrorReason::UserDenied) {
+                StudioErrorCategory::Signing
+            } else {
+                StudioErrorCategory::Storage
+            };
+            return StudioCommandErrorDto {
+                code: format!("{:?}", host_err.code).to_ascii_uppercase(),
+                category: cat,
+                retryable: host_err.retryable,
+                request_id: host_err.request_id,
+                reason: host_err.reason.map(|r| format!("{r:?}")),
+                current_revision: host_err.current_revision,
+                message: msg,
+            };
+        }
+    };
+    format_studio_error_dto(code, category, retryable, reason, &msg)
+}
+
+fn extract_plist_string_value(xml: &str, key: &str) -> Option<String> {
+    let marker = format!("<key>{key}</key>");
+    let idx = xml.find(&marker)?;
+    let tail = &xml[idx + marker.len()..];
+    let start_tag = "<string>";
+    let end_tag = "</string>";
+    let s_idx = tail.find(start_tag)? + start_tag.len();
+    let rest = &tail[s_idx..];
+    let e_idx = rest.find(end_tag)?;
+    let val = rest[..e_idx].trim();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val.to_owned())
+    }
+}
+
+fn scan_legacy_launchers(known_install_ids: &[String]) -> Vec<LegacyLauncherEntryDto> {
+    let Some(home) = std::env::var_os("HOME") else {
+        return Vec::new();
+    };
+    let apps_dir = PathBuf::from(home).join("Applications");
+    let Ok(entries) = fs::read_dir(&apps_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("app") || !path.is_dir() {
+            continue;
+        }
+        let plist_path = path.join("Contents/Info.plist");
+        let Ok(plist_xml) = fs::read_to_string(&plist_path) else {
+            continue;
+        };
+        let bundle_id = extract_plist_string_value(&plist_xml, "CFBundleIdentifier");
+        let plist_install_id = extract_plist_string_value(&plist_xml, "AntropicInstallId");
+        let is_antropic = bundle_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("com.antropic.app."))
+            || plist_install_id.is_some();
+        if !is_antropic {
+            continue;
+        }
+        let registered = plist_install_id
+            .as_ref()
+            .is_some_and(|iid| known_install_ids.iter().any(|k| k == iid));
+        if !registered {
+            let bundle_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Unknown.app")
+                .to_owned();
+            out.push(LegacyLauncherEntryDto {
+                bundle_name,
+                bundle_path: path.display().to_string(),
+                plist_install_id,
+                diagnostic: "Launcher bundle on disk has no active registration in registry.sqlite (read-only diagnostic; not auto-imported).".to_owned(),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.bundle_name.cmp(&b.bundle_name));
+    out
+}
+
+fn find_launcher_path_for_install(install_id: &str, display_name: &str) -> String {
+    let safe_name = sanitize_app_display_name(display_name);
+    let default_path = format!("~/Applications/{safe_name}.app");
+    let Some(home) = std::env::var_os("HOME") else {
+        return default_path;
+    };
+    let apps_dir = PathBuf::from(&home).join("Applications");
+    let Ok(entries) = fs::read_dir(&apps_dir) else {
+        return default_path;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("app") || !path.is_dir() {
+            continue;
+        }
+        let plist_path = path.join("Contents/Info.plist");
+        if let Ok(xml) = fs::read_to_string(&plist_path)
+            && extract_plist_string_value(&xml, "AntropicInstallId").as_deref() == Some(install_id)
+        {
+            return path.display().to_string();
+        }
+    }
+    default_path
+}
+
+fn build_keychain_status_dto(
+    builder_provider: Option<&str>,
+    in_app_provider: Option<&str>,
+    destination_label: Option<&str>,
+) -> KeychainVaultStatusDto {
+    let vault = resolve_default_vault();
+    let backend = vault.backend_name().to_owned();
+    let b_prov = normalize_provider_key(builder_provider.unwrap_or("openai"));
+    let dest = destination_label.map(str::trim).filter(|s| !s.is_empty());
+
+    let mut unlocked = true;
+    let mut error_category = None;
+    let mut status_message = None;
+
+    let (builder_configured, builder_account_key) = if b_prov == "openai-compat" && dest.is_none() {
+        (false, None)
+    } else {
+        let key_label = if b_prov == "openai-compat" {
+            format!("{b_prov}:{}", dest.unwrap_or(""))
+        } else {
+            b_prov.clone()
+        };
+        match keychain_status_scoped(&b_prov, "builder", dest) {
+            Ok(st) => (st.configured, Some(key_label)),
+            Err(err) if err.code() == RouterErrorCode::CapabilityUnavailable => {
+                unlocked = false;
+                error_category = Some(StudioErrorCategory::Keychain);
+                status_message = Some(err.0.message);
+                (false, Some(key_label))
+            }
+            Err(err) => {
+                error_category = Some(StudioErrorCategory::Keychain);
+                status_message = Some(err.0.message);
+                (false, Some(key_label))
+            }
+        }
+    };
+
+    let (in_app_configured, in_app_account_key) = match in_app_provider.map(normalize_provider_key)
+    {
+        Some(ref p) if !p.is_empty() && p != "off" => {
+            if p == "openai-compat" && dest.is_none() {
+                (false, None)
+            } else {
+                match keychain_status_scoped(p, "inapp", dest) {
+                    Ok(st) => (st.configured, Some(p.clone())),
+                    Err(err) if err.code() == RouterErrorCode::CapabilityUnavailable => {
+                        unlocked = false;
+                        if error_category.is_none() {
+                            error_category = Some(StudioErrorCategory::Keychain);
+                            status_message = Some(err.0.message);
+                        }
+                        (false, Some(p.clone()))
+                    }
+                    Err(_) => (false, Some(p.clone())),
+                }
+            }
+        }
+        _ => (false, None),
+    };
+
+    KeychainVaultStatusDto {
+        backend,
+        unlocked,
+        builder_configured,
+        builder_account_key,
+        in_app_configured,
+        in_app_account_key,
+        error_category,
+        status_message,
+    }
+}
+
+fn build_installed_app_dto(
+    state: &HostState,
+    rec: &antropic_storage::InstallRecord,
+) -> InstalledAppRecordDto {
+    let record_count = AppDatabase::open(&state.data_root, &rec.install_id)
+        .and_then(|db| db.compute_totals_snapshot())
+        .map(|s| s.row_count)
+        .unwrap_or(0);
+    let pinned_digests = state
+        .broker
+        .registry()
+        .list_pinned_digests(&rec.install_id)
+        .unwrap_or_default();
+    let active_digest = rec.active_digest.clone().unwrap_or_default();
+    let pinned = !active_digest.is_empty() && pinned_digests.iter().any(|d| d == &active_digest);
+    let backup_timestamp = state
+        .broker
+        .registry()
+        .list_backup_receipts(&rec.install_id)
+        .ok()
+        .and_then(|list| list.into_iter().next())
+        .map(|b| b.created_at)
+        .unwrap_or_default();
+
+    InstalledAppRecordDto {
+        install_id: rec.install_id.clone(),
+        display_name: rec.display_name.clone(),
+        sanitized_name: sanitize_app_display_name(&rec.display_name),
+        launcher_path: find_launcher_path_for_install(&rec.install_id, &rec.display_name),
+        version: rec
+            .active_version
+            .clone()
+            .unwrap_or_else(|| "1.0.0".to_owned()),
+        active_digest,
+        capabilities: rec
+            .capabilities
+            .iter()
+            .map(|c| capability_to_str(*c).to_owned())
+            .collect(),
+        installed_at: rec.created_at.clone(),
+        pinned,
+        record_count,
+        backup_timestamp,
+        spec_json: rec.spec_json.clone(),
+        install_state: rec.install_state.clone(),
+    }
+}
+
+pub(crate) fn studio_bootstrap_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioBootstrapRequest,
+) -> Result<StudioBootstrapDto, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_get_bootstrap")?;
+
+    let (strict_local_only, _) = load_local_only_state(&state.data_root, None)
+        .map_err(|e| map_router_err_to_studio_json(&e))?;
+
+    let raw_installs = state
+        .broker
+        .registry()
+        .list_all_installs()
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+
+    let active_records: Vec<_> = raw_installs
+        .into_iter()
+        .filter(|r| {
+            r.install_state != "UNINSTALLED"
+                && r.install_state != "INSTALLING"
+                && r.active_digest.is_some()
+        })
+        .collect();
+
+    let installed_apps: Vec<InstalledAppRecordDto> = active_records
+        .iter()
+        .map(|rec| build_installed_app_dto(state, rec))
+        .collect();
+
+    let known_ids: Vec<String> = installed_apps
+        .iter()
+        .map(|a| a.install_id.clone())
+        .collect();
+    let legacy_launch_entries = scan_legacy_launchers(&known_ids);
+
+    let active_installed_id = req
+        .active_install_id
+        .as_deref()
+        .filter(|id| installed_apps.iter().any(|a| a.install_id == *id))
+        .map(str::to_owned)
+        .or_else(|| installed_apps.first().map(|a| a.install_id.clone()));
+
+    let mut active_install_history = Vec::new();
+    let mut grants = Vec::new();
+    if let Some(ref active_id) = active_installed_id {
+        let active_app = installed_apps.iter().find(|a| &a.install_id == active_id);
+        let pinned_digests = state
+            .broker
+            .registry()
+            .list_pinned_digests(active_id)
+            .unwrap_or_default();
+        let backups = state
+            .broker
+            .registry()
+            .list_backup_receipts(active_id)
+            .unwrap_or_default();
+        let latest_backup_ts = backups
+            .first()
+            .map(|b| b.created_at.clone())
+            .unwrap_or_default();
+        let row_count = active_app.map(|a| a.record_count).unwrap_or(0);
+
+        if let Ok(txs) = state
+            .installer
+            .registry()
+            .list_tx_journal_for_install(active_id)
+        {
+            let mut seen_digests = std::collections::HashSet::new();
+            for tx in txs {
+                if !seen_digests.insert(tx.new_digest.clone()) {
+                    continue;
+                }
+                let is_active = active_app.is_some_and(|a| a.active_digest == tx.new_digest);
+                let version = if is_active {
+                    active_app
+                        .map(|a| a.version.clone())
+                        .unwrap_or_else(|| "1.0.0".to_owned())
+                } else {
+                    "prior".to_owned()
+                };
+                active_install_history.push(VersionHistoryEntryDto {
+                    version,
+                    digest: tx.new_digest.clone(),
+                    record_count: row_count,
+                    backup_timestamp: latest_backup_ts.clone(),
+                    note: format!("Transaction {} ({})", tx.txn_id, tx.state.as_str()),
+                    pinned: pinned_digests.iter().any(|d| d == &tx.new_digest),
+                });
+            }
+        }
+        if active_install_history.is_empty()
+            && let Some(app) = active_app
+        {
+            active_install_history.push(VersionHistoryEntryDto {
+                version: app.version.clone(),
+                digest: app.active_digest.clone(),
+                record_count: app.record_count,
+                backup_timestamp: app.backup_timestamp.clone(),
+                note: "Active installed revision".to_owned(),
+                pinned: app.pinned,
+            });
+        }
+
+        if let Ok(raw_grants) = state.broker.registry().list_grants(active_id) {
+            grants = raw_grants
+                .into_iter()
+                .map(|g| StudioGrantDto {
+                    install_id: g.install_id,
+                    digest: g.digest,
+                    capability: g.capability,
+                    constrained_scope: g.constrained_scope,
+                    state: g.state.as_str().to_owned(),
+                    grant_epoch: g.grant_epoch,
+                    updated_at: g.updated_at,
+                })
+                .collect();
+        }
+    }
+
+    let recent_receipts = state
+        .broker
+        .registry()
+        .list_privacy_receipts(25)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| PrivacyReceiptDto {
+            receipt_id: r.receipt_id,
+            timestamp: r.created_at,
+            purpose: r.purpose,
+            destination: r.destination,
+            payload_digest: r.payload_digest,
+            estimated_tokens: 0,
+            estimated_cost_usd: "$0.0000".to_owned(),
+            expiry: r.expires_at,
+            outcome: match r.decision.as_str() {
+                "send_once" => "APPROVED",
+                "use_local" => "LOCAL_ONLY",
+                "cancel" => "CANCELED",
+                _ => "BLOCKED",
+            }
+            .to_owned(),
+        })
+        .collect();
+
+    let keychain = build_keychain_status_dto(
+        req.builder_provider.as_deref(),
+        req.in_app_provider.as_deref(),
+        req.destination_label.as_deref(),
+    );
+
+    Ok(StudioBootstrapDto {
+        ok: true,
+        schema_version: REGISTRY_SCHEMA_VERSION,
+        data_root: state.data_root.root().display().to_string(),
+        offline: state.offline,
+        strict_local_only,
+        active_installed_id,
+        installed_apps,
+        active_install_history,
+        grants,
+        recent_receipts,
+        keychain,
+        legacy_launch_entries,
+    })
+}
+
+pub(crate) fn studio_keychain_set_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioKeychainSetRequest,
+) -> Result<StudioKeychainMutationResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_keychain_set")?;
+    let norm_provider = normalize_provider_key(&req.provider);
+    let trimmed_secret = req.secret.trim();
+    if trimmed_secret.is_empty() && norm_provider != "ollama" {
+        return Err(format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Keychain,
+            false,
+            Some("INVALID_DATA"),
+            "Unavailable — enter a Builder API key before saving.",
         ));
     }
+    if norm_provider == "ollama" && trimmed_secret.is_empty() {
+        let kc =
+            build_keychain_status_dto(Some(&norm_provider), None, req.destination_label.as_deref());
+        return Ok(StudioKeychainMutationResult {
+            ok: true,
+            status: StudioOpStatus::Succeeded,
+            keychain: kc,
+            error: None,
+        });
+    }
+
+    let scoped = keychain_set_scoped(
+        &norm_provider,
+        req.scope.as_str(),
+        req.destination_label.as_deref(),
+        trimmed_secret,
+    )
+    .map_err(|e| map_router_err_to_studio_json(&e))?;
+
+    let _ = state.broker.diag_log(
+        "studio-keychain",
+        "key_entry",
+        None,
+        json!({
+            "action": "set",
+            "provider": scoped.provider,
+            "scope": scoped.scope,
+            "backend": scoped.backend,
+        }),
+        &[],
+    );
+
+    let kc = build_keychain_status_dto(
+        if req.scope == KeychainScope::Builder {
+            Some(&norm_provider)
+        } else {
+            None
+        },
+        if req.scope == KeychainScope::Inapp {
+            Some(&norm_provider)
+        } else {
+            None
+        },
+        req.destination_label.as_deref(),
+    );
+
+    Ok(StudioKeychainMutationResult {
+        ok: true,
+        status: StudioOpStatus::Succeeded,
+        keychain: kc,
+        error: None,
+    })
+}
+
+pub(crate) fn studio_keychain_delete_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioKeychainDeleteRequest,
+) -> Result<StudioKeychainMutationResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_keychain_delete")?;
+    let norm_provider = normalize_provider_key(&req.provider);
+    let scoped = keychain_delete_scoped(
+        &norm_provider,
+        req.scope.as_str(),
+        req.destination_label.as_deref(),
+    )
+    .map_err(|e| map_router_err_to_studio_json(&e))?;
+
+    let _ = state.broker.diag_log(
+        "studio-keychain",
+        "key_entry",
+        None,
+        json!({
+            "action": "delete",
+            "provider": scoped.provider,
+            "scope": scoped.scope,
+            "backend": scoped.backend,
+        }),
+        &[],
+    );
+
+    let kc = build_keychain_status_dto(
+        if req.scope == KeychainScope::Builder {
+            Some(&norm_provider)
+        } else {
+            None
+        },
+        if req.scope == KeychainScope::Inapp {
+            Some(&norm_provider)
+        } else {
+            None
+        },
+        req.destination_label.as_deref(),
+    );
+
+    Ok(StudioKeychainMutationResult {
+        ok: true,
+        status: StudioOpStatus::Succeeded,
+        keychain: kc,
+        error: None,
+    })
+}
+
+pub(crate) fn studio_keychain_status_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioKeychainStatusRequest,
+) -> Result<StudioKeychainMutationResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_keychain_status")?;
+    let norm_provider = normalize_provider_key(&req.provider);
+    let _ = keychain_status_scoped(
+        &norm_provider,
+        req.scope.as_str(),
+        req.destination_label.as_deref(),
+    )
+    .map_err(|e| map_router_err_to_studio_json(&e))?;
+
+    let kc = build_keychain_status_dto(
+        if req.scope == KeychainScope::Builder {
+            Some(&norm_provider)
+        } else {
+            None
+        },
+        if req.scope == KeychainScope::Inapp {
+            Some(&norm_provider)
+        } else {
+            None
+        },
+        req.destination_label.as_deref(),
+    );
+
+    Ok(StudioKeychainMutationResult {
+        ok: true,
+        status: StudioOpStatus::Succeeded,
+        keychain: kc,
+        error: None,
+    })
+}
+
+pub(crate) fn studio_list_installed_records_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioListInstalledRecordsRequest,
+) -> Result<StudioListInstalledRecordsResult, String> {
+    authenticate_studio_admin(
+        state,
+        binding,
+        actual_origin,
+        "studio_list_installed_records",
+    )?;
+    validate_safe_id(&req.install_id, "install_id")
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+
+    let install = state
+        .installer
+        .get_install(&req.install_id)
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?
+        .ok_or_else(|| {
+            format_studio_error_json(
+                "NOT_FOUND",
+                StudioErrorCategory::Storage,
+                false,
+                Some("INVALID_DATA"),
+                &format!("install '{}' is not registered", req.install_id),
+            )
+        })?;
+
+    if install.install_state == "UNINSTALLED" {
+        return Err(format_studio_error_json(
+            "CAPABILITY_UNAVAILABLE",
+            StudioErrorCategory::Policy,
+            false,
+            Some("CAPABILITY_REVOKED"),
+            &format!("install '{}' is uninstalled", req.install_id),
+        ));
+    }
+
+    let app_db = state
+        .broker
+        .open_app_db(&req.install_id)
+        .map_err(|e| format_broker_error_json(&e))?;
+    let limit = req.limit.clamp(1, 500);
+    let page = app_db
+        .records_list(&RecordsListRequest {
+            category: req.category.clone(),
+            cursor: req.cursor.clone(),
+            limit,
+        })
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+    let snap = app_db
+        .compute_totals_snapshot()
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+
+    Ok(StudioListInstalledRecordsResult {
+        ok: true,
+        install_id: req.install_id.clone(),
+        active_digest: install.active_digest.unwrap_or_default(),
+        rows: page.rows,
+        next: page.next,
+        total_row_count: snap.row_count,
+        filtered_total_minor: page.filtered_total_minor,
+        filtered_totals_by_currency: page.filtered_totals_by_currency,
+        error: None,
+    })
+}
+
+pub(crate) fn studio_cancel_operation_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioCancelOperationRequest,
+) -> Result<StudioCancelOperationResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_cancel_operation")?;
+    let op_id = req.operation_id.trim();
+    if op_id.is_empty() {
+        return Err(format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Canceled,
+            false,
+            Some("INVALID_DATA"),
+            "operationId must be non-empty",
+        ));
+    }
+    let _ = state.cancel_studio_op(&binding.label, op_id);
     let _ = state
         .broker
-        .invoke_as_window(
-            &binding.label,
-            "",
-            "studio_get_status",
-            None,
-            Some(&actual_origin),
-            None,
-        )
-        .map_err(|e| format_broker_error_json(&e))?;
+        .registry()
+        .cancel_studio_op(&binding.label, op_id)
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
 
-    Ok(json!({
-        "ok": true,
-        "role": "studio",
-        "offline": state.offline,
-        "dataRoot": state.data_root.root(),
-    }))
+    Ok(StudioCancelOperationResult {
+        ok: true,
+        operation_id: op_id.to_owned(),
+        status: StudioOpStatus::Canceled,
+    })
+}
+
+pub(crate) fn studio_set_local_only_policy_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioSetLocalOnlyRequest,
+) -> Result<StudioSetLocalOnlyResult, String> {
+    authenticate_studio_admin(
+        state,
+        binding,
+        actual_origin,
+        "studio_set_local_only_policy",
+    )?;
+    let _ = policy_set_local_only(&state.data_root, req.enabled, None, None, None, None)
+        .map_err(|e| map_router_err_to_studio_json(&e))?;
+    Ok(StudioSetLocalOnlyResult {
+        ok: true,
+        strict_local_only: req.enabled,
+    })
+}
+
+pub(crate) fn studio_install_package_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioInstallPackageRequest,
+) -> Result<StudioInstallPackageResult, String> {
+    studio_install_package_with_apps_dir(state, binding, actual_origin, req, None)
+}
+
+fn studio_install_package_with_apps_dir(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioInstallPackageRequest,
+    applications_dir_override: Option<&std::path::Path>,
+) -> Result<StudioInstallPackageResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_install_package")?;
+
+    let op_id = req.operation_id.trim();
+    if op_id.is_empty() {
+        return Err(format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            "operationId is required for studio_install_package",
+        ));
+    }
+
+    let mut hash_req = req.clone();
+    hash_req.operation_id = String::new();
+    hash_req.request_hash = String::new();
+    let canonical_payload = serde_json::to_vec(&hash_req).unwrap_or_default();
+    let request_hash = if req.request_hash.trim().is_empty() {
+        sha256_hex(&canonical_payload)
+    } else {
+        req.request_hash.trim().to_owned()
+    };
+
+    match state
+        .broker
+        .registry()
+        .begin_or_replay_studio_op(&binding.label, op_id, "install_package", &request_hash)
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?
+    {
+        StudioOpBeginOutcome::Accepted => {}
+        StudioOpBeginOutcome::Conflict { .. } => {
+            return Err(format_studio_error_json(
+                "OPERATION_CONFLICT",
+                StudioErrorCategory::Conflict,
+                false,
+                None,
+                &format!("operationId '{op_id}' was reused with a different request payload"),
+            ));
+        }
+        StudioOpBeginOutcome::Replay(existing) => {
+            if existing.status == "succeeded"
+                && let Some(ref res_json) = existing.result_json
+                && let Ok(parsed) = serde_json::from_str::<StudioInstallPackageResult>(res_json)
+            {
+                return Ok(parsed);
+            }
+            if existing.status == "canceled" {
+                return Err(format_studio_error_json(
+                    "CANCELED",
+                    StudioErrorCategory::Canceled,
+                    false,
+                    Some("USER_DENIED"),
+                    "operation was canceled",
+                ));
+            }
+            if existing.status == "running" || existing.status == "accepted" {
+                return Err(format_studio_error_json(
+                    "OPERATION_CONFLICT",
+                    StudioErrorCategory::Conflict,
+                    true,
+                    None,
+                    &format!("operation '{op_id}' is already in progress"),
+                ));
+            }
+            if let Some(err_json) = existing.error_json {
+                return Err(err_json);
+            }
+            return Err(format_studio_error_json(
+                "COMPATIBILITY_REJECTED",
+                StudioErrorCategory::Compatibility,
+                false,
+                Some("INVALID_DATA"),
+                "prior operation with same operationId failed",
+            ));
+        }
+    }
+
+    let pkg_path_str = req
+        .package_path
+        .as_deref()
+        .or(req.candidate_path.as_deref())
+        .map(str::trim)
+        .unwrap_or("");
+    if pkg_path_str.is_empty() {
+        let err_json = format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            "Verified .deskpkg candidate packagePath is required before installing.",
+        );
+        let _ = state.broker.registry().complete_studio_op(
+            &binding.label,
+            op_id,
+            "failed",
+            None,
+            None,
+            Some(&err_json),
+        );
+        return Err(err_json);
+    }
+
+    let pkg_path = PathBuf::from(pkg_path_str);
+    if let Some(ref exp_digest) = req.expected_candidate_digest {
+        let trimmed_exp = exp_digest
+            .trim()
+            .strip_prefix("sha256:")
+            .unwrap_or(exp_digest.trim());
+        if !trimmed_exp.is_empty() {
+            match state.installer.inspect_import(&pkg_path) {
+                Ok(report) if report.release_digest == trimmed_exp => {}
+                Ok(report) => {
+                    let err_json = format_studio_error_json(
+                        "SIGNING_REJECTED",
+                        StudioErrorCategory::Signing,
+                        false,
+                        Some("INVALID_DATA"),
+                        &format!(
+                            "Digest mismatch: candidate digest {} != expected {}",
+                            report.release_digest, trimmed_exp
+                        ),
+                    );
+                    let _ = state.broker.registry().complete_studio_op(
+                        &binding.label,
+                        op_id,
+                        "blocked",
+                        None,
+                        None,
+                        Some(&err_json),
+                    );
+                    return Err(err_json);
+                }
+                Err(err) => {
+                    let dto = map_installer_err_to_studio_dto(&err);
+                    let err_json = serde_json::to_string(&dto).unwrap_or_default();
+                    let _ = state.broker.registry().complete_studio_op(
+                        &binding.label,
+                        op_id,
+                        "failed",
+                        None,
+                        None,
+                        Some(&err_json),
+                    );
+                    return Err(err_json);
+                }
+            }
+        }
+    }
+
+    let install_req = InstallRequest {
+        package_path: pkg_path,
+        install_id: req.install_id.clone(),
+        display_name: req.display_name.clone(),
+        applications_dir: applications_dir_override.map(std::path::Path::to_path_buf),
+        verdict_path: req.verdict_path.as_deref().map(PathBuf::from),
+        capabilities_csv: None,
+        approve: req.approve.unwrap_or(true),
+        reject: false,
+        non_interactive: true,
+        fork: false,
+        rotation_proof_path: None,
+        confirm_rotation: false,
+        rebind_retained_data: false,
+        offline: state.offline,
+        host_version: None,
+        host_bin: None,
+        launcher_bin: None,
+        simulate_free_bytes: None,
+        pause_at_state: None,
+    };
+
+    let outcome = match state.installer.install(&install_req) {
+        Ok(o) => o,
+        Err(err) => {
+            let dto = map_installer_err_to_studio_dto(&err);
+            let status_str = if matches!(
+                dto.category,
+                StudioErrorCategory::Signing | StudioErrorCategory::Compatibility
+            ) {
+                "blocked"
+            } else {
+                "failed"
+            };
+            let err_json = serde_json::to_string(&dto).unwrap_or_default();
+            let _ = state.broker.registry().complete_studio_op(
+                &binding.label,
+                op_id,
+                status_str,
+                None,
+                None,
+                Some(&err_json),
+            );
+            return Err(err_json);
+        }
+    };
+
+    if let Some(ref initial_rows) = req.import_initial_rows
+        && !initial_rows.is_empty()
+    {
+        let mut seed_rows = Vec::with_capacity(initial_rows.len());
+        for r in initial_rows {
+            let amount_minor = parse_minor_units(&r.amount_minor).map_err(|e| {
+                format_studio_error_json(
+                    "VALIDATION_ERROR",
+                    StudioErrorCategory::Compatibility,
+                    false,
+                    Some("INVALID_DATA"),
+                    &format!("invalid initial row amountMinor '{}': {e}", r.amount_minor),
+                )
+            })?;
+            seed_rows.push(SeedRecord {
+                id: r.id.clone(),
+                external_id: None,
+                category: r.category.clone(),
+                amount_minor,
+                currency: r.currency.clone(),
+                status: r.status,
+                note: r.note.clone(),
+                source_fields_json: "{}".to_owned(),
+            });
+        }
+        let app_db = state
+            .broker
+            .open_app_db(&outcome.install_id)
+            .map_err(|e| format_broker_error_json(&e))?;
+        app_db
+            .seed_records(&seed_rows)
+            .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+    }
+
+    let persisted = state
+        .installer
+        .get_install(&outcome.install_id)
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?
+        .ok_or_else(|| {
+            format_studio_error_json(
+                "STORAGE_ERROR",
+                StudioErrorCategory::Storage,
+                false,
+                None,
+                &format!(
+                    "install '{}' failed post-commit registry verification",
+                    outcome.install_id
+                ),
+            )
+        })?;
+
+    let installed_app = build_installed_app_dto(state, &persisted);
+    let result = StudioInstallPackageResult {
+        ok: true,
+        status: StudioOpStatus::Succeeded,
+        operation_id: op_id.to_owned(),
+        request_hash,
+        launcher_repair_pending: outcome.launcher_bundle_path.is_none(),
+        installed_app: Some(installed_app),
+        error: None,
+    };
+    let result_json = serde_json::to_string(&result).unwrap_or_default();
+    let _ = state.broker.registry().complete_studio_op(
+        &binding.label,
+        op_id,
+        "succeeded",
+        Some(&outcome.install_id),
+        Some(&result_json),
+        None,
+    );
+
+    Ok(result)
 }
 
 #[tauri::command]
-pub fn studio_install_package(
+pub async fn studio_get_status(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<HostState>>,
-    package_path: String,
 ) -> Result<Value, String> {
-    let (binding, actual_origin) = resolve_and_verify_caller(&window, &state)?;
-    if binding.role != WindowRole::Studio {
-        return Err(format_broker_error_json(
-            &BrokerError::capability_unavailable(
-                DesktopHostErrorReason::UserDenied,
-                format!(
-                    "{} window '{}' cannot invoke studio_install_package",
-                    binding.role.as_str(),
-                    binding.label
-                ),
-            ),
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        authenticate_studio_admin(&state_bg, &binding, &actual_origin, "studio_get_status")?;
+        let install_count = state_bg
+            .broker
+            .registry()
+            .list_all_installs()
+            .map(|v| {
+                v.into_iter()
+                    .filter(|r| r.install_state != "UNINSTALLED" && r.active_digest.is_some())
+                    .count()
+            })
+            .unwrap_or(0);
+        let (local_only, _) =
+            load_local_only_state(&state_bg.data_root, None).unwrap_or((false, vec![]));
+        let keychain_backend = resolve_default_vault().backend_name().to_owned();
+        Ok(json!({
+            "ok": true,
+            "role": "studio",
+            "offline": state_bg.offline,
+            "dataRoot": state_bg.data_root.root(),
+            "installCount": install_count,
+            "localOnly": local_only,
+            "keychainBackend": keychain_backend,
+        }))
+    })
+    .await
+    .map_err(|e| format!("studio_get_status task panicked: {e}"))?
+}
+
+#[tauri::command]
+pub async fn studio_get_bootstrap(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: Option<StudioBootstrapRequest>,
+) -> Result<StudioBootstrapDto, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    let req = request.unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        studio_bootstrap_core(&state_bg, &binding, &actual_origin, &req)
+    })
+    .await
+    .map_err(|e| format!("studio_get_bootstrap task panicked: {e}"))?
+}
+
+#[tauri::command]
+pub async fn studio_keychain_set(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioKeychainSetRequest,
+) -> Result<StudioKeychainMutationResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_keychain_set_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_keychain_set task panicked: {e}"))?
+}
+
+#[tauri::command]
+pub async fn studio_keychain_delete(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioKeychainDeleteRequest,
+) -> Result<StudioKeychainMutationResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_keychain_delete_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_keychain_delete task panicked: {e}"))?
+}
+
+#[tauri::command]
+pub async fn studio_keychain_status(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioKeychainStatusRequest,
+) -> Result<StudioKeychainMutationResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_keychain_status_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_keychain_status task panicked: {e}"))?
+}
+
+#[tauri::command]
+pub async fn studio_probe_endpoint(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioProbeEndpointRequest,
+) -> Result<StudioProbeEndpointResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+
+    let norm_provider = normalize_provider_key(&request.provider);
+    let scope = request.scope.unwrap_or(KeychainScope::Builder);
+    let dest = request.destination_label.clone();
+    let op_id = request.operation_id.trim().to_owned();
+    if op_id.is_empty() {
+        return Err(format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::NetworkProvider,
+            false,
+            Some("INVALID_DATA"),
+            "operationId is required for studio_probe_endpoint",
         ));
     }
-    let _ = state
-        .broker
-        .invoke_as_window(
-            &binding.label,
-            "",
-            "studio_install_package",
-            None,
-            Some(&actual_origin),
-            None,
-        )
-        .map_err(|e| format_broker_error_json(&e))?;
 
-    Ok(json!({
-        "ok": true,
-        "queuedPackage": package_path,
-    }))
+    let cancel_flag = state.register_studio_cancel_flag(&binding.label, &op_id);
+    struct CancelCleanup {
+        state: Arc<HostState>,
+        label: String,
+        op_id: String,
+    }
+    impl Drop for CancelCleanup {
+        fn drop(&mut self) {
+            self.state
+                .remove_studio_cancel_flag(&self.label, &self.op_id);
+        }
+    }
+    let _cleanup = CancelCleanup {
+        state: Arc::clone(&state_bg),
+        label: binding.label.clone(),
+        op_id: op_id.clone(),
+    };
+
+    let endpoint_norm = normalize_probe_endpoint(&request.endpoint);
+    let pending_secret = request
+        .pending_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let req_strict_local = request.strict_local_only;
+    let caller_label = binding.label.clone();
+
+    let (account, host_local_only) = tokio::task::spawn_blocking({
+        let state_bg = Arc::clone(&state_bg);
+        let binding = binding.clone();
+        let actual_origin = actual_origin.clone();
+        let norm_provider = norm_provider.clone();
+        let dest = dest.clone();
+        let endpoint_norm = endpoint_norm.clone();
+        let pending_secret = pending_secret.clone();
+        move || -> Result<(String, bool), String> {
+            authenticate_studio_admin(
+                &state_bg,
+                &binding,
+                &actual_origin,
+                "studio_probe_endpoint",
+            )?;
+            let account =
+                keychain_account_for_scope(scope.as_str(), &norm_provider, dest.as_deref())
+                    .map_err(|e| map_router_err_to_studio_json(&e))?;
+            let (host_local, _) = load_local_only_state(&state_bg.data_root, None)
+                .map_err(|e| map_router_err_to_studio_json(&e))?;
+
+            if (req_strict_local || host_local) && !is_local_provider_name(&norm_provider) {
+                if norm_provider == "openai-compat" && !endpoint_norm.is_empty() {
+                    antropic_model_router::providers::check_local_only_endpoint(
+                        &state_bg.data_root,
+                        None,
+                        &norm_provider,
+                        &endpoint_norm,
+                    )
+                    .map_err(|e| map_router_err_to_studio_json(&e))?;
+                } else {
+                    return Err(format_studio_error_json(
+                        "LOCAL_ONLY_BLOCKED",
+                        StudioErrorCategory::Policy,
+                        false,
+                        Some("OFFLINE"),
+                        "Blocked by local-only policy — cloud Builder probe disabled.",
+                    ));
+                }
+            }
+
+            if pending_secret.is_none() && !is_local_provider_name(&norm_provider) {
+                let found = lookup_provider_api_key_strict(&norm_provider, &account)
+                    .map_err(|e| map_router_err_to_studio_json(&e))?;
+                if found.is_none() {
+                    return Err(format_studio_error_json(
+                        "SETTINGS_REPAIR",
+                        StudioErrorCategory::Keychain,
+                        false,
+                        Some("AUTH_FAILED"),
+                        "Unavailable — repair settings (missing Builder API key).",
+                    ));
+                }
+            }
+            Ok((account, host_local))
+        }
+    })
+    .await
+    .map_err(|e| format!("studio_probe_endpoint preflight panicked: {e}"))??;
+
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Err(format_studio_error_json(
+            "CANCELED",
+            StudioErrorCategory::Canceled,
+            false,
+            None,
+            "Builder probe canceled.",
+        ));
+    }
+
+    if endpoint_norm.is_empty() {
+        let _ = host_local_only;
+        return Ok(StudioProbeEndpointResult {
+            ok: true,
+            status: StudioOpStatus::Succeeded,
+            status_text: "Configured (local profile ready — no remote endpoint specified)."
+                .to_owned(),
+            http_status: None,
+            error: None,
+        });
+    }
+
+    if state_bg.offline && !is_loopback_url(&endpoint_norm) {
+        return Err(format_studio_error_json(
+            "CAPABILITY_UNAVAILABLE",
+            StudioErrorCategory::Policy,
+            false,
+            Some("OFFLINE"),
+            "Host is offline — non-loopback Builder endpoint probe blocked.",
+        ));
+    }
+
+    let data_root_clone = state_bg.data_root.clone();
+    let probe_handle = tokio::spawn(async move {
+        probe_endpoint_for_account(
+            &data_root_clone,
+            &norm_provider,
+            &endpoint_norm,
+            &account,
+            pending_secret.as_deref(),
+        )
+        .await
+    });
+
+    while !probe_handle.is_finished() {
+        if cancel_flag.load(Ordering::SeqCst) {
+            probe_handle.abort();
+            return Err(format_studio_error_json(
+                "CANCELED",
+                StudioErrorCategory::Canceled,
+                false,
+                None,
+                &format!("Builder probe canceled for caller '{caller_label}'."),
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let probe_res = probe_handle
+        .await
+        .map_err(|e| format!("studio_probe_endpoint task failed: {e}"))?;
+
+    match probe_res {
+        Ok(_) => Ok(StudioProbeEndpointResult {
+            ok: true,
+            status: StudioOpStatus::Succeeded,
+            status_text: "Connected — Builder endpoint probe succeeded.".to_owned(),
+            http_status: Some(200),
+            error: None,
+        }),
+        Err(err) => Err(map_router_err_to_studio_json(&err)),
+    }
+}
+
+#[tauri::command]
+pub async fn studio_list_installed_records(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioListInstalledRecordsRequest,
+) -> Result<StudioListInstalledRecordsResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_list_installed_records_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_list_installed_records task panicked: {e}"))?
+}
+
+#[tauri::command]
+pub async fn studio_cancel_operation(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioCancelOperationRequest,
+) -> Result<StudioCancelOperationResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_cancel_operation_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_cancel_operation task panicked: {e}"))?
+}
+
+#[tauri::command]
+pub async fn studio_set_local_only_policy(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioSetLocalOnlyRequest,
+) -> Result<StudioSetLocalOnlyResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_set_local_only_policy_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_set_local_only_policy task panicked: {e}"))?
+}
+
+#[tauri::command]
+pub async fn studio_install_package(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioInstallPackageRequest,
+) -> Result<StudioInstallPackageResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_install_package_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_install_package task panicked: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::GuestAssetSource;
+    use crate::isolation::HostMode;
+    use antropic_contract::Status;
+    use std::path::Path;
+
+    struct TmpRoot(PathBuf);
+    impl TmpRoot {
+        fn new(name: &str) -> Self {
+            let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("target")
+                .join("test_tmp")
+                .join(format!("desktop_cmd_{name}_{}", Uuid::new_v4()));
+            fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TmpRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn studio_binding_for(state: &HostState, label: &str, origin: &str) -> WindowBinding {
+        state
+            .broker
+            .open_window_session(label, Some(WindowRole::Studio), None, Some(origin))
+            .unwrap();
+        WindowBinding {
+            label: label.to_owned(),
+            role: WindowRole::Studio,
+            install_id: String::new(),
+            origin: origin.to_owned(),
+            webkit_store_id: [0x01; 16],
+            webkit_store_u64: 1,
+            asset_source: Arc::new(GuestAssetSource::EmbeddedFallback {
+                title: "Studio".to_owned(),
+                spec_json: crate::assets::DEFAULT_SPEC_JSON.to_owned(),
+            }),
+            preview_db: None,
+        }
+    }
+
+    #[test]
+    fn studio_requests_reject_unknown_fields() {
+        assert!(serde_json::from_str::<StudioBootstrapRequest>(r#"{"unknown":true}"#).is_err());
+        assert!(
+            serde_json::from_str::<StudioKeychainSetRequest>(
+                r#"{"scope":"builder","provider":"openai","secret":"x","extra":1}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<StudioInstallPackageRequest>(
+                r#"{"operationId":"op1","bogus":123}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<StudioListInstalledRecordsRequest>(
+                r#"{"installId":"id","limit":10,"sql":"DROP TABLE records"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<StudioCancelOperationRequest>(
+                r#"{"operationId":"op1","extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<StudioSetLocalOnlyRequest>(r#"{"enabled":true,"extra":1}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn studio_install_rejects_missing_or_invalid_package_without_side_effects() {
+        let tmp = TmpRoot::new("reject_pkg");
+        let dr_path = tmp.0.join("data_root");
+        let apps_dir = tmp.0.join("Applications");
+        fs::create_dir_all(&apps_dir).unwrap();
+
+        let state = HostState::open(Some(&dr_path), HostMode::Studio, false).unwrap();
+        let binding = studio_binding_for(&state, "studio", "tauri://localhost");
+
+        let err = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-bad-1".to_owned(),
+                request_hash: String::new(),
+                package_path: Some(tmp.0.join("missing.deskpkg").display().to_string()),
+                display_name: Some("BadApp".to_owned()),
+                install_id: None,
+                candidate_id: None,
+                candidate_path: None,
+                expected_candidate_digest: None,
+                verdict_path: None,
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .expect_err("missing .deskpkg must fail closed");
+
+        let parsed: StudioCommandErrorDto = serde_json::from_str(&err).unwrap();
+        assert_eq!(parsed.category, StudioErrorCategory::Compatibility);
+        assert!(
+            state
+                .broker
+                .registry()
+                .list_all_installs()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(fs::read_dir(&apps_dir).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn studio_install_idempotent_replay_conflict_bootstrap_and_records_readback() {
+        let tmp = TmpRoot::new("real_install");
+        let dr_path = tmp.0.join("data_root");
+        let apps_dir = tmp.0.join("Applications");
+        fs::create_dir_all(&apps_dir).unwrap();
+
+        let pkg_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../templates/csv-review/dist/csv-review-1.0.0.deskpkg")
+            .canonicalize()
+            .unwrap();
+
+        let state = HostState::open(Some(&dr_path), HostMode::Studio, false).unwrap();
+        let binding = studio_binding_for(&state, "studio", "tauri://localhost");
+
+        // Fresh bootstrap starts empty (0 fake installs)
+        let boot0 = studio_bootstrap_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioBootstrapRequest::default(),
+        )
+        .unwrap();
+        assert!(boot0.installed_apps.is_empty());
+        assert_eq!(boot0.schema_version, REGISTRY_SCHEMA_VERSION);
+
+        let req = StudioInstallPackageRequest {
+            operation_id: "op-install-1".to_owned(),
+            request_hash: String::new(),
+            package_path: Some(pkg_path.display().to_string()),
+            display_name: Some("Verified CSV App".to_owned()),
+            install_id: None,
+            candidate_id: None,
+            candidate_path: None,
+            expected_candidate_digest: None,
+            verdict_path: None,
+            update_mode: false,
+            expected_base_digest: None,
+            import_initial_rows: Some(vec![Row {
+                id: "R1".to_owned(),
+                category: "Parts".to_owned(),
+                amount_minor: "1250".to_owned(),
+                currency: "USD".to_owned(),
+                status: Status::New,
+                note: "Verified row".to_owned(),
+                revision: 0,
+            }]),
+            import_batch_id: Some("batch-1".to_owned()),
+            approve: Some(true),
+        };
+
+        let res1 = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &req,
+            Some(&apps_dir),
+        )
+        .unwrap();
+        assert!(res1.ok);
+        let app = res1.installed_app.clone().unwrap();
+        assert_eq!(app.record_count, 1);
+
+        // Idempotent replay with same operationId & same request returns same install
+        let res2 = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &req,
+            Some(&apps_dir),
+        )
+        .unwrap();
+        assert_eq!(
+            res2.installed_app.as_ref().unwrap().install_id,
+            app.install_id
+        );
+        assert_eq!(
+            state.broker.registry().list_all_installs().unwrap().len(),
+            1
+        );
+
+        // Conflicting reuse of same operationId with different displayName returns Conflict
+        let mut conflict_req = req.clone();
+        conflict_req.display_name = Some("Different App".to_owned());
+        let conflict_err = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &conflict_req,
+            Some(&apps_dir),
+        )
+        .expect_err("reusing operationId with different request must conflict");
+        let parsed_conflict: StudioCommandErrorDto = serde_json::from_str(&conflict_err).unwrap();
+        assert_eq!(parsed_conflict.category, StudioErrorCategory::Conflict);
+
+        // Bootstrap and list_installed_records read back persisted install & row
+        let boot1 = studio_bootstrap_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioBootstrapRequest::default(),
+        )
+        .unwrap();
+        assert_eq!(boot1.installed_apps.len(), 1);
+        assert_eq!(boot1.installed_apps[0].install_id, app.install_id);
+        assert_eq!(boot1.installed_apps[0].record_count, 1);
+
+        let page = studio_list_installed_records_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioListInstalledRecordsRequest {
+                install_id: app.install_id.clone(),
+                category: None,
+                cursor: None,
+                limit: 50,
+            },
+        )
+        .unwrap();
+        assert_eq!(page.total_row_count, 1);
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.filtered_total_minor, "1250");
+
+        // Local-only policy persists in registry.sqlite and reflects in bootstrap
+        let pol = studio_set_local_only_policy_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioSetLocalOnlyRequest { enabled: true },
+        )
+        .unwrap();
+        assert!(pol.strict_local_only);
+        let boot2 = studio_bootstrap_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioBootstrapRequest::default(),
+        )
+        .unwrap();
+        assert!(boot2.strict_local_only);
+
+        // Cancel operation flags active operation
+        let flag = state.register_studio_cancel_flag("studio", "op-cancel-1");
+        let cancel_res = studio_cancel_operation_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioCancelOperationRequest {
+                operation_id: "op-cancel-1".to_owned(),
+            },
+        )
+        .unwrap();
+        assert_eq!(cancel_res.status, StudioOpStatus::Canceled);
+        assert!(flag.load(Ordering::SeqCst));
+
+        // Guest window cannot invoke studio_bootstrap_core
+        let guest_iid = "11111111-1111-4111-8111-111111111111";
+        let guest_origin = format!("antropic-app://{guest_iid}.localhost");
+        state
+            .broker
+            .open_window_session(
+                "guest-test",
+                Some(WindowRole::Guest),
+                Some(guest_iid),
+                Some(&guest_origin),
+            )
+            .unwrap();
+        let guest_binding = WindowBinding {
+            label: "guest-test".to_owned(),
+            role: WindowRole::Guest,
+            install_id: guest_iid.to_owned(),
+            origin: guest_origin.clone(),
+            webkit_store_id: [0x02; 16],
+            webkit_store_u64: 2,
+            asset_source: Arc::new(GuestAssetSource::EmbeddedFallback {
+                title: "Guest".to_owned(),
+                spec_json: crate::assets::DEFAULT_SPEC_JSON.to_owned(),
+            }),
+            preview_db: None,
+        };
+        assert!(
+            studio_bootstrap_core(
+                &state,
+                &guest_binding,
+                &guest_origin,
+                &StudioBootstrapRequest::default(),
+            )
+            .is_err()
+        );
+    }
 }

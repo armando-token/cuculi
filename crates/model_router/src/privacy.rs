@@ -17,7 +17,8 @@ use crate::budget::{
 use crate::error::RouterError;
 use crate::providers::{
     VerifiedLocalEngine, build_no_proxy_client, check_local_only_endpoint,
-    dispatch_inference_request, is_isolated_vault_active, load_local_only_state,
+    dispatch_inference_request, keychain_account_for_scope, load_local_only_state,
+    normalize_provider_key, vault_service_for_provider,
 };
 use crate::tariffs::{
     default_model_for_provider, is_local_provider, lookup_tariff, price_from_tariff,
@@ -538,11 +539,7 @@ fn scrub_token_prefix(text: &str, prefix: &str, replacement: &str) -> String {
 }
 
 pub fn scrub_diagnostic_text(raw: &str) -> String {
-    let extra_secrets = if is_isolated_vault_active() {
-        resolve_default_vault().list_active_secrets_for_redaction()
-    } else {
-        Vec::new()
-    };
+    let extra_secrets = resolve_default_vault().list_active_secrets_for_redaction();
 
     let mut s = Redactor::scrub_text(raw, &extra_secrets);
     s = scrub_path_prefix(&s, "/Users/", "[HOST_PATH]/");
@@ -593,13 +590,78 @@ pub async fn updater_check(data_root: &DataRoot, endpoint: &str) -> Result<Value
     }))
 }
 
-pub fn keychain_set(provider: &str, secret: &str) -> Result<Value, RouterError> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeychainScopedStatus {
+    pub provider: String,
+    pub scope: String,
+    pub account: String,
+    pub backend: String,
+    pub configured: bool,
+}
+
+pub fn keychain_set_scoped(
+    provider: &str,
+    scope: &str,
+    destination_label: Option<&str>,
+    secret: &str,
+) -> Result<KeychainScopedStatus, RouterError> {
+    let norm_provider = normalize_provider_key(provider);
+    let account = keychain_account_for_scope(scope, &norm_provider, destination_label)?;
+    let svc = vault_service_for_provider(&norm_provider);
     let vault = resolve_default_vault();
-    let svc = format!("antropic.provider.{}", provider.to_ascii_lowercase());
-    vault.set_secret(&svc, "default", secret)?;
+    vault.set_secret(&svc, &account, secret)?;
+    Ok(KeychainScopedStatus {
+        provider: norm_provider,
+        scope: scope.trim().to_ascii_lowercase(),
+        account,
+        backend: vault.backend_name().to_owned(),
+        configured: true,
+    })
+}
+
+pub fn keychain_delete_scoped(
+    provider: &str,
+    scope: &str,
+    destination_label: Option<&str>,
+) -> Result<KeychainScopedStatus, RouterError> {
+    let norm_provider = normalize_provider_key(provider);
+    let account = keychain_account_for_scope(scope, &norm_provider, destination_label)?;
+    let svc = vault_service_for_provider(&norm_provider);
+    let vault = resolve_default_vault();
+    vault.delete_secret(&svc, &account)?;
+    Ok(KeychainScopedStatus {
+        provider: norm_provider,
+        scope: scope.trim().to_ascii_lowercase(),
+        account,
+        backend: vault.backend_name().to_owned(),
+        configured: false,
+    })
+}
+
+pub fn keychain_status_scoped(
+    provider: &str,
+    scope: &str,
+    destination_label: Option<&str>,
+) -> Result<KeychainScopedStatus, RouterError> {
+    let norm_provider = normalize_provider_key(provider);
+    let account = keychain_account_for_scope(scope, &norm_provider, destination_label)?;
+    let svc = vault_service_for_provider(&norm_provider);
+    let vault = resolve_default_vault();
+    let configured = vault.get_secret(&svc, &account)?.is_some();
+    Ok(KeychainScopedStatus {
+        provider: norm_provider,
+        scope: scope.trim().to_ascii_lowercase(),
+        account,
+        backend: vault.backend_name().to_owned(),
+        configured,
+    })
+}
+
+pub fn keychain_set(provider: &str, secret: &str) -> Result<Value, RouterError> {
+    let _ = keychain_set_scoped(provider, "default", None, secret)?;
     Ok(json!({
         "ok": true,
-        "provider": provider,
+        "provider": normalize_provider_key(provider),
         "stored": true,
     }))
 }

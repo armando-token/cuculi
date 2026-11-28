@@ -104,6 +104,16 @@ pub fn canonical_studio_origin() -> &'static str {
     "antropic-studio://localhost"
 }
 
+pub fn is_allowed_studio_origin(origin: &str) -> bool {
+    matches!(
+        origin.trim(),
+        "antropic-studio://localhost"
+            | "tauri://localhost"
+            | "https://tauri.localhost"
+            | "http://tauri.localhost"
+    )
+}
+
 pub fn open_window(
     registry: &RegistryDb,
     window_label: &str,
@@ -278,15 +288,15 @@ fn validate_window_origin(origin: &str, guest_mode: bool) -> Result<(), BrokerEr
             "window origin cannot be empty, 'null', or '*'",
         ));
     }
-    if trimmed.starts_with("file://")
-        || trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
-    {
-        return Err(BrokerError::invalid_data(format!(
-            "untrusted origin scheme '{trimmed}'"
-        )));
-    }
     if guest_mode {
+        if trimmed.starts_with("file://")
+            || trimmed.starts_with("http://")
+            || trimmed.starts_with("https://")
+        {
+            return Err(BrokerError::invalid_data(format!(
+                "untrusted origin scheme '{trimmed}'"
+            )));
+        }
         let valid_scheme = trimmed
             .strip_prefix("antropic-app://")
             .or_else(|| trimmed.strip_prefix("app://"));
@@ -298,6 +308,10 @@ fn validate_window_origin(origin: &str, guest_mode: bool) -> Result<(), BrokerEr
                 )));
             }
         }
+    } else if !is_allowed_studio_origin(trimmed) {
+        return Err(BrokerError::invalid_data(format!(
+            "untrusted studio origin '{trimmed}'"
+        )));
     }
     Ok(())
 }

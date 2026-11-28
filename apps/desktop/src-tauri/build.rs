@@ -9,6 +9,14 @@ fn main() {
             "guest_lifecycle_ready",
             "guest_view_pref_set",
             "studio_get_status",
+            "studio_get_bootstrap",
+            "studio_keychain_set",
+            "studio_keychain_delete",
+            "studio_keychain_status",
+            "studio_probe_endpoint",
+            "studio_list_installed_records",
+            "studio_cancel_operation",
+            "studio_set_local_only_policy",
             "studio_install_package",
         ]));
     tauri_build::try_build(attrs).expect("failed to run tauri-build");

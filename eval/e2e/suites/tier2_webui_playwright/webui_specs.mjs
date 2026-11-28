@@ -1129,7 +1129,10 @@ async function main() {
     e2eRoot: process.env.E2E_ROOT || path.resolve(new URL('../../', import.meta.url).pathname),
     caseDir: process.env.E2E_CASE_DIR || process.cwd(),
     dataRoot: process.env.ANTROPIC_DATA_ROOT || path.join(process.cwd(), 'data_root'),
-    studioDist: process.env.ANTROPIC_STUDIO_DIST || '',
+    studioDist:
+      process.env.ANTROPIC_STUDIO_BROWSER_DIST ||
+      process.env.ANTROPIC_STUDIO_DIST ||
+      '',
     routerCli: process.env.ANTROPIC_ROUTER_CLI || '',
     brokerCli: process.env.ANTROPIC_BROKER_CLI || '',
     installerCli: process.env.ANTROPIC_INSTALLER_CLI || '',

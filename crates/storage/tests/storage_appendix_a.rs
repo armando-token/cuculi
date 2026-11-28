@@ -429,3 +429,167 @@ fn budget_ledger_daily_token_seed_enforces_100k_cap() {
         .expect_err("exceeding 100,000 seeded+used+estimated tokens must fail");
     assert!(matches!(over_err, StorageError::InvalidData(_)));
 }
+
+#[test]
+fn registry_v1_migrates_to_v2_preserving_existing_rows() {
+    let td = TestDir::new("v1_to_v2_migration");
+    let data_root = DataRoot::resolve(Some(td.path())).unwrap();
+    data_root.ensure_layout().unwrap();
+    let db_path = data_root.registry_db_path();
+
+    let install_id = Uuid::new_v4().hyphenated().to_string();
+    let digest = default_digest_hex();
+    let pub_id = default_publisher_key_id();
+
+    {
+        let con = Connection::open(&db_path).unwrap();
+        con.execute_batch(
+            "
+            CREATE TABLE installs (
+                install_id TEXT PRIMARY KEY,
+                app_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                publisher_key_id TEXT NOT NULL,
+                active_digest TEXT,
+                previous_digest TEXT,
+                active_version TEXT,
+                data_family TEXT NOT NULL,
+                schema_min_read INTEGER NOT NULL DEFAULT 1,
+                schema_write_version INTEGER NOT NULL DEFAULT 1,
+                origin TEXT NOT NULL UNIQUE,
+                webkit_store_id INTEGER NOT NULL UNIQUE CHECK (webkit_store_id > 0),
+                install_state TEXT NOT NULL DEFAULT 'ACTIVE',
+                capabilities_json TEXT NOT NULL DEFAULT '[]',
+                spec_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                uninstalled_at TEXT
+            ) STRICT;
+            CREATE TABLE validation_receipts (
+                receipt_id TEXT PRIMARY KEY,
+                digest TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL
+            ) STRICT;
+            CREATE TABLE session_leases (
+                lease_id TEXT PRIMARY KEY,
+                install_id TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                pid INTEGER NOT NULL,
+                expires_at_ms INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            ) STRICT;
+            CREATE TABLE repair_jobs (
+                job_id TEXT PRIMARY KEY,
+                work_class TEXT NOT NULL,
+                base_digest TEXT,
+                attempts_used INTEGER NOT NULL DEFAULT 0,
+                settled_micro_usd INTEGER NOT NULL DEFAULT 0,
+                consent_revoked INTEGER NOT NULL DEFAULT 0,
+                last_failure_sig TEXT,
+                status TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            ) STRICT;
+            PRAGMA user_version = 1;
+            ",
+        )
+        .unwrap();
+
+        con.execute(
+            "INSERT INTO installs (
+                install_id, app_id, display_name, publisher_key_id, active_digest,
+                active_version, data_family, origin, webkit_store_id, install_state,
+                capabilities_json, created_at, updated_at
+             ) VALUES (?1, ?1, 'Seeded v1 App', ?2, ?3, '1.0.0', 'records', ?4, 1, 'ACTIVE', '[]', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')",
+            rusqlite::params![
+                install_id,
+                pub_id,
+                digest,
+                format!("antropic-app://{install_id}.localhost")
+            ],
+        )
+        .unwrap();
+
+        con.execute(
+            "INSERT INTO validation_receipts (receipt_id, digest, created_at) VALUES ('rcpt-v1', ?1, '2026-11-01T00:00:00Z')",
+            rusqlite::params![digest],
+        )
+        .unwrap();
+
+        con.execute(
+            "INSERT INTO session_leases (lease_id, install_id, digest, pid, expires_at_ms, created_at) VALUES ('lease-v1', ?1, ?2, 42, 9999999999999, '2026-11-01T00:00:00Z')",
+            rusqlite::params![install_id, digest],
+        )
+        .unwrap();
+
+        con.execute(
+            "INSERT INTO repair_jobs (job_id, work_class, base_digest, attempts_used, settled_micro_usd, consent_revoked, status, updated_at) VALUES ('job-v1', 'template-edit', ?1, 1, 250, 0, 'OPEN', '2026-11-01T00:00:00Z')",
+            rusqlite::params![digest],
+        )
+        .unwrap();
+    }
+
+    let registry = RegistryDb::open(&data_root).expect("v1 registry must migrate cleanly to v2");
+    let rec = registry
+        .get_install(&install_id)
+        .unwrap()
+        .expect("seeded install row must be preserved");
+    assert_eq!(rec.display_name, "Seeded v1 App");
+    assert_eq!(rec.active_digest.as_deref(), Some(digest.as_str()));
+
+    let receipts = registry.list_validation_receipts(10).unwrap();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].receipt_id, "rcpt-v1");
+
+    let con = Connection::open(&db_path).unwrap();
+    let ver: u32 = con
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ver, antropic_storage::REGISTRY_SCHEMA_VERSION);
+    assert_eq!(ver, 2);
+
+    let lease_count: i64 = con
+        .query_row(
+            "SELECT COUNT(*) FROM session_leases WHERE lease_id = 'lease-v1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(lease_count, 1);
+
+    let repair_count: i64 = con
+        .query_row(
+            "SELECT COUNT(*) FROM repair_jobs WHERE job_id = 'job-v1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(repair_count, 1);
+
+    let studio_ops_exists: i64 = con
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'studio_operations'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(studio_ops_exists, 1);
+}
+
+#[test]
+fn registry_forward_schema_version_fails_closed() {
+    let td = TestDir::new("forward_schema_version");
+    let data_root = DataRoot::resolve(Some(td.path())).unwrap();
+    data_root.ensure_layout().unwrap();
+    let db_path = data_root.registry_db_path();
+
+    {
+        let con = Connection::open(&db_path).unwrap();
+        con.execute_batch("PRAGMA user_version = 99;").unwrap();
+    }
+
+    let err = match RegistryDb::open(&data_root) {
+        Ok(_) => panic!("forward schema version > 2 must fail closed"),
+        Err(e) => e,
+    };
+    assert!(matches!(err, StorageError::InvalidData(_)));
+}

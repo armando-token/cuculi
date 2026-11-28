@@ -48,6 +48,10 @@ pub struct InstallerService {
 impl InstallerService {
     pub fn open(root: &Path) -> Result<Self, InstallerError> {
         let data_root = DataRoot::from_path(root)?;
+        Self::from_data_root(data_root)
+    }
+
+    pub fn from_data_root(data_root: DataRoot) -> Result<Self, InstallerError> {
         let registry = InstallerRegistry::open(&data_root)?;
         Ok(Self {
             data_root,

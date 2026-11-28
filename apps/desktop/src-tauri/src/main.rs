@@ -122,6 +122,14 @@ fn main() {
             antropic_desktop::commands::guest_lifecycle_ready,
             antropic_desktop::commands::guest_view_pref_set,
             antropic_desktop::commands::studio_get_status,
+            antropic_desktop::commands::studio_get_bootstrap,
+            antropic_desktop::commands::studio_keychain_set,
+            antropic_desktop::commands::studio_keychain_delete,
+            antropic_desktop::commands::studio_keychain_status,
+            antropic_desktop::commands::studio_probe_endpoint,
+            antropic_desktop::commands::studio_list_installed_records,
+            antropic_desktop::commands::studio_cancel_operation,
+            antropic_desktop::commands::studio_set_local_only_policy,
             antropic_desktop::commands::studio_install_package,
         ])
         .setup(move |app| {

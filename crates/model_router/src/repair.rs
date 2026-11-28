@@ -44,23 +44,6 @@ pub struct RepairLoopOptions {
     pub distinct_failures: bool,
 }
 
-pub fn ensure_repair_jobs_table(conn: &rusqlite::Connection) -> Result<(), RouterError> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS repair_jobs (
-            job_id TEXT PRIMARY KEY,
-            work_class TEXT NOT NULL,
-            base_digest TEXT,
-            attempts_used INTEGER NOT NULL DEFAULT 0 CHECK (attempts_used >= 0),
-            settled_micro_usd INTEGER NOT NULL DEFAULT 0 CHECK (settled_micro_usd >= 0),
-            consent_revoked INTEGER NOT NULL DEFAULT 0 CHECK (consent_revoked IN (0, 1)),
-            last_failure_sig TEXT,
-            status TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        ) STRICT;",
-    )?;
-    Ok(())
-}
-
 fn load_repair_job(
     conn: &rusqlite::Connection,
     job_id: &str,
@@ -127,7 +110,6 @@ pub fn repair_init(
 ) -> Result<Value, RouterError> {
     let reg = ensure_registry(data_root)?;
     let conn = open_writer(reg.db_path())?;
-    ensure_repair_jobs_table(&conn)?;
     let wc = work_class.unwrap_or("template-edit").to_owned();
     let job = RepairJobRow {
         job_id: job_id.to_owned(),
@@ -157,7 +139,6 @@ pub fn repair_record_attempt(
     }
     let reg = ensure_registry(data_root)?;
     let conn = open_writer(reg.db_path())?;
-    ensure_repair_jobs_table(&conn)?;
     let mut job = load_repair_job(&conn, job_id)?
         .ok_or_else(|| RouterError::validation(format!("repair job '{job_id}' does not exist")))?;
     job.attempts_used = job.attempts_used.saturating_add(1);
@@ -174,7 +155,6 @@ pub fn repair_record_attempt(
 pub fn revoke_ai_consent(data_root: &DataRoot, job_id: &str) -> Result<Value, RouterError> {
     let reg = ensure_registry(data_root)?;
     let conn = open_writer(reg.db_path())?;
-    ensure_repair_jobs_table(&conn)?;
     let mut job = load_repair_job(&conn, job_id)?.unwrap_or_else(|| RepairJobRow {
         job_id: job_id.to_owned(),
         work_class: "standard-template".to_owned(),
@@ -203,7 +183,6 @@ pub fn rebase_repair_job(
 ) -> Result<Value, RouterError> {
     let reg = ensure_registry(data_root)?;
     let conn = open_writer(reg.db_path())?;
-    ensure_repair_jobs_table(&conn)?;
     let mut job = load_repair_job(&conn, job_id)?
         .ok_or_else(|| RouterError::validation(format!("repair job '{job_id}' does not exist")))?;
     job.base_digest = Some(active_base_digest.to_owned());
@@ -223,7 +202,6 @@ pub async fn run_repair_loop(
 ) -> Result<Value, RouterError> {
     let reg = ensure_registry(data_root)?;
     let conn = open_writer(reg.db_path())?;
-    ensure_repair_jobs_table(&conn)?;
 
     let job_id = opts
         .job_id

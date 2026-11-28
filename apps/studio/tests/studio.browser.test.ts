@@ -12,6 +12,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const STUDIO_DIR = path.resolve(__dirname, "..");
 const DIST_DIR = path.join(STUDIO_DIR, "dist");
+const DIST_BROWSER_FIXTURE_DIR = path.join(STUDIO_DIR, "dist-browser-fixture");
 
 function findCachedChromiumExecutable(): string | null {
   if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
@@ -317,9 +318,14 @@ describe("@antropic/studio bundle safety", () => {
       stdio: "pipe",
       env: { ...process.env, NODE_ENV: "production" },
     });
+    execFileSync("npx", ["vite", "build", "--mode", "browser-fixture"], {
+      cwd: STUDIO_DIR,
+      stdio: "pipe",
+      env: { ...process.env, NODE_ENV: "production" },
+    });
   });
 
-  it("builds deterministic dist files with zero external URLs, eval, new Function, or __TAURI__", () => {
+  it("builds deterministic dist files with zero external URLs, eval, new Function, __TAURI__, or browser-fixture code", () => {
     const html = fs.readFileSync(path.join(DIST_DIR, "index.html"), "utf8");
     const js = fs.readFileSync(path.join(DIST_DIR, "assets", "index.js"), "utf8");
     const css = fs.readFileSync(path.join(DIST_DIR, "assets", "style.css"), "utf8");
@@ -332,17 +338,28 @@ describe("@antropic/studio bundle safety", () => {
       .replace(/https:\/\/react\.dev\/errors\//g, "");
     expect(jsUserUrlsStripped).not.toMatch(/https?:\/\//i);
     expect(js).not.toContain("__TAURI__");
+    expect(js).not.toContain("BrowserFixtureBridge");
+    expect(js).not.toContain("11111111-1111-4111-8111-111111111111");
+    expect(js).not.toContain("golden-v1-0-0-digest");
     expect(js).not.toMatch(/\beval\s*\(/);
     expect(js).not.toMatch(/new\s+Function\s*\(/);
     expect(css).toContain(".studio-shell");
     expect(css).toContain(".review-table-footer");
+
+    const fixtureJs = fs.readFileSync(
+      path.join(DIST_BROWSER_FIXTURE_DIR, "assets", "index.js"),
+      "utf8",
+    );
+    expect(fixtureJs).toContain("11111111-1111-4111-8111-111111111111");
   });
 });
 
 describeBrowser("@antropic/studio 8-screen Chromium E2E & axe-core", () => {
   let browser: Browser;
   let server: http.Server;
+  let prodServer: http.Server;
   let url: string;
+  let prodUrl: string;
   let serverPort: number;
 
   beforeAll(async () => {
@@ -351,10 +368,20 @@ describeBrowser("@antropic/studio 8-screen Chromium E2E & axe-core", () => {
       stdio: "pipe",
       env: { ...process.env, NODE_ENV: "production" },
     });
-    const started = await startStaticDistServer(DIST_DIR);
+    execFileSync("npx", ["vite", "build", "--mode", "browser-fixture"], {
+      cwd: STUDIO_DIR,
+      stdio: "pipe",
+      env: { ...process.env, NODE_ENV: "production" },
+    });
+    const started = await startStaticDistServer(DIST_BROWSER_FIXTURE_DIR);
     server = started.server;
     url = started.url;
     serverPort = started.port;
+
+    const startedProd = await startStaticDistServer(DIST_DIR);
+    prodServer = startedProd.server;
+    prodUrl = startedProd.url;
+
     browser = await chromium.launch({
       headless: true,
       executablePath: CHROMIUM_EXE!,
@@ -366,7 +393,37 @@ describeBrowser("@antropic/studio 8-screen Chromium E2E & axe-core", () => {
     if (server) {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+    if (prodServer) {
+      await new Promise<void>((resolve) => prodServer.close(() => resolve()));
+    }
   });
+
+  it("renders Native Bridge Unavailable in production dist without __TAURI_INTERNALS__ and allows Sample Data only", async () => {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+    const page = await context.newPage();
+    await page.goto(prodUrl, { waitUntil: "networkidle" });
+
+    await page.locator('[data-testid="native-bridge-unavailable"]').waitFor();
+    const bodyText = await page.locator("body").innerText();
+    expect(bodyText).toContain("Native Bridge Unavailable");
+    expect(bodyText).not.toContain("Supplier CSV Review");
+    expect(bodyText).not.toContain("11111111-1111-4111-8111-111111111111");
+    expect(await page.locator('[data-testid="nav-install"]').count()).toBe(0);
+
+    const axe = await new AxeBuilder({ page }).analyze();
+    const serious = axe.violations.filter(
+      (v) => v.impact === "critical" || v.impact === "serious",
+    );
+    expect(serious).toEqual([]);
+
+    await page.click('[data-testid="try-sample-app"]');
+    await page.locator('[data-testid="review-table"]').waitFor();
+    const sampleBody = await page.locator("body").innerText();
+    expect(sampleBody).toContain("Sample Data");
+    expect(sampleBody).toContain("$35.75");
+
+    await context.close();
+  }, 30000);
 
   it("renders all 8 screens with zero clipping, zero occlusion, keyboard Tab, and 0 critical/serious axe violations", async () => {
     const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
@@ -800,4 +857,57 @@ describeBrowser("@antropic/studio 8-screen Chromium E2E & axe-core", () => {
     await context.close();
     await new Promise<void>((resolve) => mock200.server.close(() => resolve()));
   }, 45000);
+
+  it("enforces duplicate-click suppression and cancels in-flight probe cleanly", async () => {
+    let resolveSlow: (() => void) | null = null;
+    const slowServer = http.createServer((req, res) => {
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, {
+          "access-control-allow-origin": "*",
+          "access-control-allow-headers": "content-type,authorization",
+          "access-control-allow-methods": "GET,POST,OPTIONS",
+        });
+        res.end();
+        return;
+      }
+      resolveSlow = () => {
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "access-control-allow-origin": "*",
+        });
+        res.end(JSON.stringify({ ok: true }));
+      };
+    });
+    const slowPort = await new Promise<number>((resolve) => {
+      slowServer.listen(0, "127.0.0.1", () => {
+        const addr = slowServer.address();
+        if (!addr || typeof addr === "string") throw new Error("slowServer bind failed");
+        resolve(addr.port);
+      });
+    });
+
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+    const page = await context.newPage();
+    await page.goto(url, { waitUntil: "networkidle" });
+
+    await page.selectOption('[data-testid="builder-provider-select"]', "openai");
+    await page.fill('[data-testid="builder-endpoint-input"]', `http://127.0.0.1:${slowPort}`);
+    await page.fill('[data-testid="builder-api-key-input"]', "sk-SLOW-PROBE-1");
+    await page.click('[data-testid="save-builder-key-btn"]');
+    await page.click('[data-testid="probe-builder-btn"]');
+
+    await page.locator('[data-testid="cancel-op-btn"]').waitFor();
+    expect(await page.locator('[data-testid="probe-builder-btn"]').isDisabled()).toBe(true);
+    expect(await page.locator('[data-testid="save-builder-key-btn"]').isDisabled()).toBe(true);
+
+    await page.click('[data-testid="cancel-op-btn"]');
+    await page.waitForFunction(() =>
+      /\[Canceled\]/i.test(document.body?.innerText ?? ""),
+    );
+    expect(await page.locator('[data-testid="probe-builder-btn"]').isEnabled()).toBe(true);
+
+    if (resolveSlow) (resolveSlow as () => void)();
+    await context.close();
+    await new Promise<void>((resolve) => slowServer.close(() => resolve()));
+  }, 30000);
 });

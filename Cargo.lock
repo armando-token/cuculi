@@ -137,6 +137,8 @@ version = "0.1.0"
 dependencies = [
  "antropic-broker",
  "antropic-contract",
+ "antropic-installer",
+ "antropic-model-router",
  "antropic-storage",
  "block2",
  "clap",
@@ -154,6 +156,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "thiserror 2.0.21",
  "time",
+ "tokio",
  "uuid",
 ]
 

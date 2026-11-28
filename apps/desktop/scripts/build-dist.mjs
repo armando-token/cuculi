@@ -12,6 +12,10 @@ if (fs.existsSync(path.join(studioDistDir, "index.html"))) {
   fs.cpSync(studioDistDir, distDir, { recursive: true });
   console.log(`Mirrored @antropic/studio dist into ${distDir}`);
 } else {
+  if (process.env.NODE_ENV === "production" || process.env.ANTROPIC_REQUIRE_STUDIO_DIST === "1") {
+    console.error(`ERROR: missing @antropic/studio build at ${studioDistDir}; run pnpm --filter @antropic/studio build first.`);
+    process.exit(1);
+  }
   fs.mkdirSync(distDir, { recursive: true });
   const html = `<!doctype html>
 <html lang="en">
@@ -21,14 +25,14 @@ if (fs.existsSync(path.join(studioDistDir, "index.html"))) {
     <title>Antropic Studio</title>
   </head>
   <body>
-    <main id="studio-root" data-testid="studio-shell">
-      <h1>Antropic Studio</h1>
-      <p>Trusted Studio runtime ready (M3 host shell).</p>
+    <main id="studio-root" data-testid="native-bridge-unavailable" role="alert">
+      <h1>Native Bridge Unavailable</h1>
+      <p>Studio frontend dist was not built; run pnpm --filter @antropic/studio build.</p>
     </main>
   </body>
 </html>
 `;
 
   fs.writeFileSync(indexPath, html, "utf8");
-  console.log(`Built Studio fallback dist at ${indexPath}`);
+  console.log(`Built Studio unavailable shell at ${indexPath}`);
 }

@@ -1,7 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { AppSpecV1 } from "@antropic/app-spec";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { validateAppSpec, type AppSpecV1 } from "@antropic/app-spec";
 import type { Row } from "@antropic/sdk";
-import { createStudioBridge } from "./bridge.js";
+import {
+  AsyncGuardTracker,
+  formatStudioCategoryBanner,
+  type OpSlot,
+  type PendingOpState,
+} from "./asyncGuards.js";
+import { createStudioBridge, createUuidLike, parseStudioErrorPayload } from "./bridge.js";
 import { ReviewTableHost } from "./components/ReviewTableHost.js";
 import {
   buildInferredSchemas,
@@ -29,9 +35,12 @@ import type {
   HardwareProfile,
   InAppProvider,
   InstalledAppRecord,
+  LegacyLauncherEntryDto,
   LocalModelTag,
   PrivacyReceiptEntry,
   ScreenId,
+  StudioErrorCategory,
+  StudioGrantDto,
   StudioPersistentState,
   TargetColumnRole,
   VersionHistoryEntry,
@@ -71,21 +80,25 @@ function parseInitialUrlParams(): {
 
 export function App() {
   const bridge = useMemo(() => createStudioBridge(), []);
+  const bridgeUnavailable = bridge.mode === "tauri" && !bridge.isAvailable;
   const urlFlags = useMemo(() => parseInitialUrlParams(), []);
+  const guardsRef = useRef<AsyncGuardTracker>(new AsyncGuardTracker());
+  const [pendingOps, setPendingOps] = useState<Partial<Record<OpSlot, PendingOpState>>>({});
 
   const [persistent, setPersistent] = useState<StudioPersistentState>(() =>
     bridge.loadPersistentState(),
   );
 
-  const updatePersistent = (
-    updater: (prev: StudioPersistentState) => StudioPersistentState,
-  ) => {
-    setPersistent((prev) => {
-      const next = updater(prev);
-      bridge.savePersistentState(next);
-      return next;
-    });
-  };
+  const updatePersistent = useCallback(
+    (updater: (prev: StudioPersistentState) => StudioPersistentState) => {
+      setPersistent((prev) => {
+        const next = updater(prev);
+        bridge.savePersistentState(next);
+        return next;
+      });
+    },
+    [bridge],
+  );
 
   // Screen 1 state (secrets live ONLY in transient input before submit, then cleared immediately)
   const [builderKeyInput, setBuilderKeyInput] = useState<string>("");
@@ -114,44 +127,37 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Screen 3 Draft Preview (isolated ephemeral copy)
-  const [draftSpec, setDraftSpec] = useState<AppSpecV1>(() => SPEC_V1_1);
-  const [draftPreviewRows, setDraftPreviewRows] = useState<Row[]>(() => createGolden3Rows());
+  const [draftSpec, setDraftSpec] = useState<AppSpecV1>(() =>
+    bridge.mode === "browser-fixture" ? SPEC_V1_1 : SPEC_V1_0,
+  );
+  const [draftPreviewRows, setDraftPreviewRows] = useState<Row[]>(() =>
+    bridge.mode === "browser-fixture" ? createGolden3Rows() : [],
+  );
   const [draftPreviewStatus, setDraftPreviewStatus] = useState<string>(
     "Isolated ephemeral draft preview ready — installed app.sqlite is untouched.",
   );
 
-  // Screen 4 Install & Screen 5 Installed App
+  // Screen 4 Install & Screen 5 Installed App (hydrated from native host / bridge)
   const [installNameInput, setInstallNameInput] = useState<string>("Supplier CSV Review");
   const [installStatus, setInstallStatus] = useState<{
     kind: "info" | "error";
-    category?: string;
+    category?: StudioErrorCategory | "Disk Capacity";
     message: string;
   } | null>(null);
-  const [installedApps, setInstalledApps] = useState<InstalledAppRecord[]>([
-    {
-      installId: "11111111-1111-4111-8111-111111111111",
-      displayName: "Supplier CSV Review",
-      sanitizedName: "Supplier CSV Review",
-      launcherPath: "~/Applications/Supplier CSV Review.app",
-      version: "1.0.0",
-      activeDigest: "sha256:golden-v1-0-0-digest",
-      capabilities: ["records.read", "records.write", "file.import"],
-      installedAt: "2026-11-28T12:00:00Z",
-      pinned: false,
-      recordCount: 40,
-      backupTimestamp: "2026-11-28T12:05:00Z",
-    },
-  ]);
-  const [activeInstalledId, setActiveInstalledId] = useState<string>(
-    "11111111-1111-4111-8111-111111111111",
-  );
+  const [installedApps, setInstalledApps] = useState<InstalledAppRecord[]>([]);
+  const [activeInstalledId, setActiveInstalledId] = useState<string>("");
+  const activeInstalledIdRef = useRef<string>("");
+  activeInstalledIdRef.current = activeInstalledId;
   const [hasFreshInstall, setHasFreshInstall] = useState<boolean>(false);
-  const [installedRows, setInstalledRows] = useState<Row[]>(() => createGolden3Rows());
+  const [installedRows, setInstalledRows] = useState<Row[]>([]);
+  const [installedTotalCount, setInstalledTotalCount] = useState<number>(0);
+  const [legacyLaunchEntries, setLegacyLaunchEntries] = useState<LegacyLauncherEntryDto[]>([]);
+  const [grants, setGrants] = useState<StudioGrantDto[]>([]);
   const [aiOfflineSimulated, setAiOfflineSimulated] = useState<boolean>(false);
   const [simulateConflictNext, setSimulateConflictNext] = useState<boolean>(false);
 
   // Screen 6 AI & Privacy Receipts
-  const [selectedAiRowId, setSelectedAiRowId] = useState<string>("A1");
+  const [selectedAiRowId, setSelectedAiRowId] = useState<string>("");
   const [aiDispatchStatus, setAiDispatchStatus] = useState<string>(
     "Select a row and choose Send once, Use local, or Cancel.",
   );
@@ -163,26 +169,9 @@ export function App() {
   const [nlEditPrompt, setNlEditPrompt] = useState<string>(
     "Add category filter and filtered totals scope",
   );
-  const [versionHistory, setVersionHistory] = useState<VersionHistoryEntry[]>([
-    {
-      version: "1.0",
-      digest: "sha256:golden-v1-0-0-digest",
-      recordCount: 40,
-      backupTimestamp: "2026-11-28T12:05:00Z",
-      note: "Initial signed v1.0 release",
-      pinned: false,
-    },
-    {
-      version: "1.1",
-      digest: "sha256:golden-v1-1-0-digest",
-      recordCount: 40,
-      backupTimestamp: "2026-11-28T13:10:00Z",
-      note: "Added category filter & anomaly hint",
-      pinned: false,
-    },
-  ]);
+  const [versionHistory, setVersionHistory] = useState<VersionHistoryEntry[]>([]);
   const [recoveryStatus, setRecoveryStatus] = useState<string>(
-    "Backup verified. Rollback keeps all live records intact.",
+    "Ready. Rollback keeps all live records intact.",
   );
   const [keepDataOnUninstall, setKeepDataOnUninstall] = useState<boolean>(true);
 
@@ -190,6 +179,136 @@ export function App() {
   const [exportStatus, setExportStatus] = useState<string>(
     "Choose an export format: App Package (.deskpkg), Records (CSV), or Developer Source.",
   );
+
+  const beginSlot = useCallback((slot: OpSlot, cancelable: boolean): { seq: number; operationId: string } | null => {
+    const seq = guardsRef.current.tryAcquire(slot);
+    if (seq === null) return null;
+    const operationId = createUuidLike();
+    setPendingOps((prev) => ({
+      ...prev,
+      [slot]: { operationId, cancelable },
+    }));
+    return { seq, operationId };
+  }, []);
+
+  const endSlot = useCallback((slot: OpSlot) => {
+    guardsRef.current.release(slot);
+    setPendingOps((prev) => {
+      if (!(slot in prev)) return prev;
+      const next = { ...prev };
+      delete next[slot];
+      return next;
+    });
+  }, []);
+
+  const refreshInstalledRecords = useCallback(
+    async (installId: string) => {
+      if (!installId || !bridge.isAvailable) {
+        setInstalledRows([]);
+        setInstalledTotalCount(0);
+        return;
+      }
+      const startInstallEpoch = guardsRef.current.installEpoch;
+      try {
+        const res = await bridge.listInstalledRecords({ installId, limit: 500 });
+        if (
+          guardsRef.current.installEpoch !== startInstallEpoch ||
+          (activeInstalledIdRef.current && activeInstalledIdRef.current !== installId)
+        ) {
+          return;
+        }
+        if (res.ok) {
+          setInstalledRows(res.rows);
+          setInstalledTotalCount(res.totalRowCount);
+          if (res.rows.length > 0) {
+            setSelectedAiRowId((prev) =>
+              res.rows.some((r) => r.id === prev) ? prev : res.rows[0]!.id,
+            );
+          } else {
+            setSelectedAiRowId("");
+          }
+        }
+      } catch {
+        // Keep empty state on read failure without synthesizing fake rows.
+      }
+    },
+    [bridge],
+  );
+
+  const hydrateFromHost = useCallback(
+    async (preferredInstallId?: string) => {
+      if (!bridge.isAvailable) return;
+      const startSeq = guardsRef.current.tryAcquire("bootstrap");
+      if (startSeq === null) return;
+      try {
+        const dto = await bridge.getBootstrap({
+          activeInstallId: preferredInstallId || activeInstalledIdRef.current || undefined,
+          builderProvider: persistent.builderProvider,
+          inAppProvider: persistent.inAppProvider,
+          destinationLabel: persistent.destinationLabel,
+        });
+        if (guardsRef.current.isStale({ slot: "bootstrap", startSeq })) return;
+
+        setInstalledApps(dto.installedApps);
+        const resolvedId =
+          dto.activeInstalledId ?? dto.installedApps[0]?.installId ?? "";
+        activeInstalledIdRef.current = resolvedId;
+        setActiveInstalledId(resolvedId);
+        setVersionHistory(dto.activeInstallHistory);
+        setGrants(dto.grants);
+        setLegacyLaunchEntries(dto.legacyLaunchEntries);
+        if (dto.recentReceipts.length > 0) {
+          setReceiptAuditLog(dto.recentReceipts);
+        }
+        updatePersistent((prev) =>
+          prev.strictLocalOnly === dto.strictLocalOnly
+            ? prev
+            : { ...prev, strictLocalOnly: dto.strictLocalOnly },
+        );
+
+        if (!dto.keychain.unlocked && dto.keychain.statusMessage) {
+          setBuilderStatus(
+            formatStudioCategoryBanner("Keychain", dto.keychain.statusMessage),
+          );
+          setBuilderStatusErr(true);
+        } else if (dto.keychain.builderConfigured) {
+          setBuilderStatus(
+            `Configured (${dto.keychain.backend} — masked)`,
+          );
+          setBuilderStatusErr(false);
+        }
+
+        if (resolvedId) {
+          await refreshInstalledRecords(resolvedId);
+        } else {
+          setInstalledRows([]);
+          setInstalledTotalCount(0);
+        }
+      } catch (err) {
+        const parsed = parseStudioErrorPayload(err);
+        setBuilderStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+        setBuilderStatusErr(true);
+      } finally {
+        guardsRef.current.release("bootstrap");
+      }
+    },
+    [
+      bridge,
+      persistent.builderProvider,
+      persistent.destinationLabel,
+      persistent.inAppProvider,
+      refreshInstalledRecords,
+      updatePersistent,
+    ],
+  );
+
+  useEffect(() => {
+    if (bridge.isAvailable) {
+      void hydrateFromHost();
+    }
+    // Mount bootstrap only; subsequent updates refresh explicitly via hydrateFromHost.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bridge.isAvailable]);
 
   const activeScreen = persistent.activeScreen;
   const activeLocalModel = LOCAL_MODEL_CATALOG[persistent.localModel];
@@ -210,8 +329,20 @@ export function App() {
     [persistent.spreadsheetDraftMeta.goalPrompt, persistent.spreadsheetDraftMeta.inferredSchemas],
   );
 
-  const activeInstalledApp =
-    installedApps.find((a) => a.installId === activeInstalledId) ?? installedApps[0]!;
+  const activeInstalledApp: InstalledAppRecord | null =
+    installedApps.find((a) => a.installId === activeInstalledId) ??
+    installedApps[0] ??
+    null;
+
+  const activeInstalledSpec = useMemo<AppSpecV1>(() => {
+    const raw = activeInstalledApp?.specJson;
+    if (!raw) return SPEC_V1_0;
+    try {
+      return validateAppSpec(JSON.parse(raw));
+    } catch {
+      return SPEC_V1_0;
+    }
+  }, [activeInstalledApp?.specJson]);
 
   useEffect(() => {
     let cancelled = false;
@@ -231,69 +362,176 @@ export function App() {
 
   // Determine whether an embedded mountReviewTable (<main> + <h1>) is active on screen
   const hasEmbeddedReviewTable =
-    (activeScreen === "welcome" && showSampleApp) ||
-    (activeScreen === "create-spreadsheet" && spreadsheetPreviewRows.length > 0) ||
-    activeScreen === "draft-preview" ||
-    activeScreen === "installed-app";
+    (bridgeUnavailable && showSampleApp) ||
+    (!bridgeUnavailable &&
+      ((activeScreen === "welcome" && showSampleApp) ||
+        (activeScreen === "create-spreadsheet" && spreadsheetPreviewRows.length > 0) ||
+        activeScreen === "draft-preview" ||
+        (activeScreen === "installed-app" && activeInstalledApp !== null)));
 
   const navigateTo = (screen: ScreenId) => {
     updatePersistent((prev) => ({ ...prev, activeScreen: screen }));
   };
 
-  // --- Screen 1 Handlers ---
-  const handleSaveBuilderKey = () => {
-    const res = bridge.saveBuilderKey(
-      builderKeyInput,
-      persistent.builderProvider,
-      persistent.destinationLabel,
-    );
-    setBuilderKeyInput("");
-    setBuilderStatus(res.statusText);
-    setBuilderStatusErr(!res.ok);
+  const handleCancelPendingOp = async (slot: OpSlot) => {
+    const active = pendingOps[slot];
+    if (!active) return;
+    guardsRef.current.markCanceled(active.operationId);
+    try {
+      await bridge.cancelOperation(active.operationId);
+    } catch {
+      // Cancellation marks local stale-response guard regardless of transport outcome.
+    } finally {
+      endSlot(slot);
+      const cancelMsg = formatStudioCategoryBanner("Canceled", "Operation canceled by user.");
+      if (slot === "probe") {
+        setBuilderStatus(cancelMsg);
+        setBuilderStatusErr(false);
+      } else if (slot === "generate") {
+        setSpreadsheetStatus(cancelMsg);
+      } else if (slot === "install") {
+        setInstallStatus({ kind: "info", category: "Canceled", message: cancelMsg });
+      } else if (slot === "aiSuggest") {
+        setAiDispatchStatus(cancelMsg);
+      }
+    }
   };
 
-  const handleDeleteBuilderKey = () => {
-    const res = bridge.deleteBuilderKey();
+  // --- Screen 1 Handlers ---
+  const handleSaveBuilderKey = async () => {
+    const slot = beginSlot("keychain", false);
+    if (!slot) return;
+    const secret = builderKeyInput;
     setBuilderKeyInput("");
-    setBuilderStatus(res.statusText);
-    setBuilderStatusErr(true);
+    try {
+      const res = await bridge.saveBuilderKey(
+        secret,
+        persistent.builderProvider,
+        persistent.destinationLabel,
+      );
+      if (guardsRef.current.isStale({ slot: "keychain", startSeq: slot.seq })) return;
+      setBuilderStatus(
+        res.ok ? res.statusText : formatStudioCategoryBanner(res.category, res.statusText),
+      );
+      setBuilderStatusErr(!res.ok);
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setBuilderStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+      setBuilderStatusErr(true);
+    } finally {
+      endSlot("keychain");
+    }
+  };
+
+  const handleDeleteBuilderKey = async () => {
+    const slot = beginSlot("keychain", false);
+    if (!slot) return;
+    setBuilderKeyInput("");
+    try {
+      const res = await bridge.deleteBuilderKey(
+        persistent.builderProvider,
+        persistent.destinationLabel,
+      );
+      if (guardsRef.current.isStale({ slot: "keychain", startSeq: slot.seq })) return;
+      setBuilderStatus(
+        res.ok ? res.statusText : formatStudioCategoryBanner(res.category, res.statusText),
+      );
+      setBuilderStatusErr(true);
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setBuilderStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+      setBuilderStatusErr(true);
+    } finally {
+      endSlot("keychain");
+    }
   };
 
   const handleProbeBuilder = async () => {
+    const slot = beginSlot("probe", true);
+    if (!slot) return;
     const pending = builderKeyInput;
     setBuilderKeyInput("");
-    const res = await bridge.probeBuilder({
-      provider: persistent.builderProvider,
-      endpoint: persistent.builderEndpoint,
-      strictLocalOnly: persistent.strictLocalOnly,
-      destinationLabel: persistent.destinationLabel,
-      pendingSecret: pending,
-    });
-    setBuilderStatus(res.statusText);
-    setBuilderStatusErr(!res.ok);
-  };
-
-  const handleToggleStrictLocalOnly = () => {
-    updatePersistent((prev) => {
-      const nextVal = !prev.strictLocalOnly;
+    try {
+      const res = await bridge.probeBuilder({
+        operationId: slot.operationId,
+        provider: persistent.builderProvider,
+        endpoint: persistent.builderEndpoint,
+        strictLocalOnly: persistent.strictLocalOnly,
+        destinationLabel: persistent.destinationLabel,
+        pendingSecret: pending,
+      });
+      if (
+        guardsRef.current.isStale({
+          slot: "probe",
+          startSeq: slot.seq,
+          operationId: slot.operationId,
+        })
+      ) {
+        return;
+      }
       setBuilderStatus(
-        nextVal
-          ? "Blocked by local-only policy — Cloud Builder disabled; offline sample & local models enabled."
-          : "Local-only policy disabled — configured provider routes permitted.",
+        res.ok ? res.statusText : formatStudioCategoryBanner(res.category, res.statusText),
       );
-      setBuilderStatusErr(false);
-      return { ...prev, strictLocalOnly: nextVal };
-    });
+      setBuilderStatusErr(!res.ok);
+    } catch (err) {
+      if (guardsRef.current.isCanceled(slot.operationId)) return;
+      const parsed = parseStudioErrorPayload(err);
+      setBuilderStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+      setBuilderStatusErr(true);
+    } finally {
+      endSlot("probe");
+    }
   };
 
-  const handleSaveInAppKey = () => {
-    const res = bridge.saveInAppKey(inAppKeyInput);
+  const handleToggleStrictLocalOnly = async () => {
+    const slot = beginSlot("keychain", false);
+    if (!slot) return;
+    const nextVal = !persistent.strictLocalOnly;
+    updatePersistent((prev) => ({ ...prev, strictLocalOnly: nextVal }));
+    setBuilderStatus(
+      nextVal
+        ? "Blocked by local-only policy — Cloud Builder disabled; offline sample & local models enabled."
+        : "Local-only policy disabled — configured provider routes permitted.",
+    );
+    setBuilderStatusErr(false);
+    try {
+      const res = await bridge.setLocalOnlyPolicy(nextVal);
+      if (!res.ok && res.error) {
+        updatePersistent((prev) => ({ ...prev, strictLocalOnly: !nextVal }));
+        setBuilderStatus(formatStudioCategoryBanner(res.error.category, res.error.message));
+        setBuilderStatusErr(true);
+      }
+    } finally {
+      endSlot("keychain");
+    }
+  };
+
+  const handleSaveInAppKey = async () => {
+    const slot = beginSlot("keychain", false);
+    if (!slot) return;
+    const secret = inAppKeyInput;
     setInAppKeyInput("");
-    setInAppMessage(res.statusText);
+    try {
+      const res = await bridge.saveInAppKey(
+        secret,
+        persistent.inAppProvider,
+        persistent.destinationLabel,
+      );
+      if (guardsRef.current.isStale({ slot: "keychain", startSeq: slot.seq })) return;
+      setInAppMessage(
+        res.ok ? res.statusText : formatStudioCategoryBanner(res.category, res.statusText),
+      );
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setInAppMessage(formatStudioCategoryBanner(parsed.category, parsed.message));
+    } finally {
+      endSlot("keychain");
+    }
   };
 
   // --- Screen 2 Handlers ---
   const clearSpreadsheetPreviewState = () => {
+    guardsRef.current.bumpDraftEpoch();
     setRawCsvText("");
     setRawCsvRows([]);
     setSpreadsheetPreviewRows([]);
@@ -359,8 +597,10 @@ export function App() {
   const handleFileUpload = async (ev: React.ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
     if (!file) return;
+    const startEpoch = guardsRef.current.bumpDraftEpoch();
     try {
       const buf = await file.arrayBuffer();
+      if (guardsRef.current.draftEpoch !== startEpoch) return;
       const text = decodeUtf8Strict(new Uint8Array(buf));
       setRawCsvText(text);
       applyParsedSpreadsheet(text, persistent.spreadsheetDraftMeta.delimiter, file.name);
@@ -374,6 +614,7 @@ export function App() {
   };
 
   const handleDelimiterChange = (nextDelim: DelimiterOption) => {
+    guardsRef.current.bumpDraftEpoch();
     if (rawCsvText) {
       applyParsedSpreadsheet(
         rawCsvText,
@@ -392,6 +633,7 @@ export function App() {
   };
 
   const handleColumnRoleChange = (header: string, nextRole: TargetColumnRole) => {
+    guardsRef.current.bumpDraftEpoch();
     const nextMappings = {
       ...persistent.spreadsheetDraftMeta.columnMappings,
       [header]: nextRole,
@@ -420,6 +662,7 @@ export function App() {
   };
 
   const handleGenerateSyntheticPreview = () => {
+    guardsRef.current.bumpDraftEpoch();
     const synth = generateSyntheticSampleRows(
       persistent.spreadsheetDraftMeta.inferredSchemas,
     );
@@ -444,40 +687,70 @@ export function App() {
   };
 
   const handleOpenPrivacyReceiptModal = async () => {
+    const startDraftEpoch = guardsRef.current.draftEpoch;
     const digest = `sha256:${await sha256TextHex(JSON.stringify(sanitizedPayload))}`;
+    if (guardsRef.current.draftEpoch !== startDraftEpoch) return;
     setModalReceiptDigest(digest);
     setShowPrivacyModal(true);
   };
 
   const handleApproveReceipt = async () => {
+    const slot = beginSlot("generate", true);
+    if (!slot) return;
+    const startDraftEpoch = guardsRef.current.draftEpoch;
     const destination =
       persistent.destinationLabel.trim() ||
       persistent.builderEndpoint.trim() ||
       persistent.builderProvider;
-    const res = await bridge.dispatchGenerateAppSpec({
-      provider: persistent.builderProvider,
-      endpoint: persistent.builderEndpoint,
-      strictLocalOnly: persistent.strictLocalOnly,
-      payload: sanitizedPayload,
-      receiptId: `rcpt-build-${Date.now().toString(36)}`,
-      destination,
-    });
-    setDraftSpec(res.spec);
-    setReceiptAuditLog((prev) => [res.receipt, ...prev]);
-    setShowPrivacyModal(false);
-    setSpreadsheetStatus(res.message);
+    try {
+      const res = await bridge.dispatchGenerateAppSpec({
+        operationId: slot.operationId,
+        provider: persistent.builderProvider,
+        endpoint: persistent.builderEndpoint,
+        strictLocalOnly: persistent.strictLocalOnly,
+        payload: sanitizedPayload,
+        receiptId: `rcpt-build-${Date.now().toString(36)}`,
+        destination,
+      });
+      if (
+        guardsRef.current.isStale({
+          slot: "generate",
+          startSeq: slot.seq,
+          operationId: slot.operationId,
+          startDraftEpoch,
+        })
+      ) {
+        return;
+      }
+      setDraftSpec(res.spec);
+      setReceiptAuditLog((prev) => [res.receipt, ...prev]);
+      setShowPrivacyModal(false);
+      setSpreadsheetError(false);
+      setSpreadsheetStatus(res.message);
+    } catch (err) {
+      if (guardsRef.current.isCanceled(slot.operationId)) return;
+      const parsed = parseStudioErrorPayload(err);
+      setShowPrivacyModal(false);
+      setSpreadsheetError(true);
+      setSpreadsheetStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+    } finally {
+      endSlot("generate");
+    }
   };
 
   // --- Screen 3 Handlers ---
   const handleRebuildAppSpec = () => {
-    setDraftSpec(SPEC_V1_1);
+    setDraftSpec(bridge.mode === "browser-fixture" ? SPEC_V1_1 : SPEC_V1_0);
     setDraftPreviewStatus(
-      "AppSpec rebuilt cleanly — custom module work preserved.",
+      bridge.mode === "browser-fixture"
+        ? "AppSpec rebuilt cleanly — custom module work preserved."
+        : "Draft reset to baseline AppSpec v1 (live M3 compiler required for custom generation).",
     );
   };
 
   const handleDiscardPreview = () => {
-    setDraftPreviewRows(createGolden3Rows());
+    guardsRef.current.bumpDraftEpoch();
+    setDraftPreviewRows(bridge.mode === "browser-fixture" ? createGolden3Rows() : []);
     setDraftSpec(SPEC_V1_0);
     setDraftPreviewStatus(
       "Draft preview discarded; installed app.sqlite remains untouched.",
@@ -486,79 +759,155 @@ export function App() {
 
   // --- Screen 4 Handlers ---
   const handleSignAndInstall = async () => {
-    const res = await bridge.installPackage({
-      displayName: installNameInput,
-      spec: draftSpec,
-      candidateMode: urlFlags.candidateMode,
-      updateMode: urlFlags.updateMode,
-      recordCount: Math.max(40, draftPreviewRows.length),
-    });
+    const slot = beginSlot("install", true);
+    if (!slot) return;
+    const startDraftEpoch = guardsRef.current.draftEpoch;
+    try {
+      const res = await bridge.installPackage({
+        operationId: slot.operationId,
+        displayName: installNameInput,
+        spec: draftSpec,
+        candidateMode: urlFlags.candidateMode,
+        updateMode: urlFlags.updateMode,
+        recordCount: draftPreviewRows.length,
+        importInitialRows:
+          draftPreviewRows.length > 0 ? draftPreviewRows : undefined,
+      });
+      if (
+        guardsRef.current.isStale({
+          slot: "install",
+          startSeq: slot.seq,
+          operationId: slot.operationId,
+          startDraftEpoch,
+        })
+      ) {
+        return;
+      }
 
-    if (!res.ok || !res.installedApp) {
+      if (!res.ok || !res.installedApp) {
+        setInstallStatus({
+          kind: "error",
+          category: res.category ?? "Compatibility",
+          message: res.message,
+        });
+        return;
+      }
+
+      const newApp = res.installedApp;
+      setInstalledApps((prev) => [...prev, newApp]);
+      activeInstalledIdRef.current = newApp.installId;
+      setActiveInstalledId(newApp.installId);
+      setHasFreshInstall(true);
       setInstallStatus({
-        kind: "error",
-        category: res.category,
+        kind: "info",
         message: res.message,
       });
-      return;
+      await hydrateFromHost(newApp.installId);
+    } catch (err) {
+      if (guardsRef.current.isCanceled(slot.operationId)) return;
+      const parsed = parseStudioErrorPayload(err);
+      setInstallStatus({
+        kind: "error",
+        category: parsed.category,
+        message: parsed.message,
+      });
+    } finally {
+      endSlot("install");
     }
-
-    const newApp = res.installedApp;
-    setInstalledApps((prev) => [...prev, newApp]);
-    setActiveInstalledId(newApp.installId);
-    setHasFreshInstall(true);
-    setInstalledRows(draftPreviewRows.map((r) => ({ ...r })));
-    setInstallStatus({
-      kind: "info",
-      message: res.message,
-    });
   };
 
   const handleOpenInstalledApp = async () => {
-    const res = await bridge.openInstalledApp(activeInstalledId);
-    setInstallStatus({ kind: "info", message: res.message });
-    navigateTo("installed-app");
+    const slot = beginSlot("open", false);
+    if (!slot) return;
+    try {
+      const res = await bridge.openInstalledApp(activeInstalledId);
+      if (!res.ok) {
+        setInstallStatus({
+          kind: "error",
+          category: res.category ?? "Storage",
+          message: res.message,
+        });
+        return;
+      }
+      setInstallStatus({ kind: "info", message: res.message });
+      await refreshInstalledRecords(activeInstalledId);
+      navigateTo("installed-app");
+    } finally {
+      endSlot("open");
+    }
   };
 
   // --- Screen 6 Handlers ---
   const handleScreen6AiChoice = async (action: "send-once" | "use-local" | "cancel") => {
+    const slot = beginSlot("aiSuggest", true);
+    if (!slot) return;
+    const startInstallEpoch = guardsRef.current.installEpoch;
     const destination =
       persistent.destinationLabel.trim() ||
       persistent.builderEndpoint.trim() ||
       persistent.inAppProvider;
-    const res = await bridge.runInAppAiSuggest({
-      rowIds: [selectedAiRowId],
-      rows: installedRows,
-      action,
-      strictLocalOnly: persistent.strictLocalOnly,
-      inAppProvider: persistent.inAppProvider,
-      endpoint: persistent.builderEndpoint,
-      destination,
-      aiOfflineSimulated,
-    });
-    if (res.receipt) {
-      setReceiptAuditLog((prev) => [res.receipt!, ...prev]);
-    }
-    setAiDispatchStatus(res.message);
-    if (action === "cancel") {
-      aiRowSelectRef.current?.focus();
+    try {
+      const res = await bridge.runInAppAiSuggest({
+        operationId: slot.operationId,
+        rowIds: [selectedAiRowId],
+        rows: installedRows,
+        action,
+        strictLocalOnly: persistent.strictLocalOnly,
+        inAppProvider: persistent.inAppProvider,
+        endpoint: persistent.builderEndpoint,
+        destination,
+        aiOfflineSimulated,
+      });
+      if (
+        guardsRef.current.isStale({
+          slot: "aiSuggest",
+          startSeq: slot.seq,
+          operationId: slot.operationId,
+          startInstallEpoch,
+        })
+      ) {
+        return;
+      }
+      if (res.receipt) {
+        setReceiptAuditLog((prev) => [res.receipt!, ...prev]);
+      }
+      setAiDispatchStatus(
+        res.ok ? res.message : formatStudioCategoryBanner(res.category, res.message),
+      );
+      if (action === "cancel") {
+        aiRowSelectRef.current?.focus();
+      }
+    } catch (err) {
+      if (guardsRef.current.isCanceled(slot.operationId)) return;
+      const parsed = parseStudioErrorPayload(err);
+      setAiDispatchStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+    } finally {
+      endSlot("aiSuggest");
     }
   };
 
   // --- Screen 7 Handlers ---
+  const liveRecordCount = activeInstalledApp?.recordCount ?? installedTotalCount;
+
   const handleApplyNlUpdate = async () => {
+    if (!activeInstalledApp) {
+      setRecoveryStatus("No installed app selected.");
+      return;
+    }
     const nextDigest = `sha256:${(await sha256TextHex(nlEditPrompt + Date.now())).slice(0, 24)}`;
     const nextVersion = `1.${versionHistory.length}`;
     const entry: VersionHistoryEntry = {
       version: nextVersion,
       digest: nextDigest,
-      recordCount: 40,
+      recordCount: liveRecordCount,
       backupTimestamp: new Date().toISOString(),
       note: nlEditPrompt.trim() || "Bounded module update",
       pinned: false,
     };
     setVersionHistory((prev) => [entry, ...prev]);
-    setRecoveryStatus(`Applied bounded update v${nextVersion} (${nextDigest}); 40 records preserved.`);
+    setRecoveryStatus(
+      `Applied bounded update v${nextVersion} (${nextDigest}); ${liveRecordCount} records preserved.`,
+    );
   };
 
   const handlePinVersion = (ver: string) => {
@@ -570,26 +919,34 @@ export function App() {
 
   const handleRollbackV1 = () => {
     setRecoveryStatus(
-      "Restore version 1.0 and keep all 40 current records. Rollback verified atomically.",
+      `Restore version 1.0 and keep all ${liveRecordCount} current records. Rollback verified atomically.`,
     );
   };
 
   const handleRescueDataRestore = () => {
     setRecoveryStatus(
-      "Created pre-restore rescue snapshot before restoring data backup; 40 records intact.",
+      `Created pre-restore rescue snapshot before restoring data backup; ${liveRecordCount} records intact.`,
     );
   };
 
   const handleRecreateLauncher = () => {
+    if (!activeInstalledApp) {
+      setRecoveryStatus("No installed app selected.");
+      return;
+    }
     setRecoveryStatus(
       `Recreated offline launcher at ${activeInstalledApp.launcherPath} for ${activeInstalledApp.displayName}.`,
     );
   };
 
   const handleUninstall = () => {
+    if (!activeInstalledApp) {
+      setRecoveryStatus("No installed app selected.");
+      return;
+    }
     setRecoveryStatus(
       keepDataOnUninstall
-        ? `Uninstalled ${activeInstalledApp.displayName} launcher (Keep Data by default: all 40 records preserved; app depends on Antropic Apps runtime).`
+        ? `Uninstalled ${activeInstalledApp.displayName} launcher (Keep Data by default: all ${liveRecordCount} records preserved; app depends on Antropic Apps runtime).`
         : `Uninstalled ${activeInstalledApp.displayName} and purged data.`,
     );
   };
@@ -602,6 +959,79 @@ export function App() {
 
   const OuterMainTag = hasEmbeddedReviewTable ? "div" : "main";
   const HeadingTag = hasEmbeddedReviewTable ? "h2" : "h1";
+
+  if (bridgeUnavailable && !showSampleApp) {
+    return (
+      <div className="studio-shell">
+        <main className="studio-main">
+          <section
+            className="studio-card"
+            data-testid="native-bridge-unavailable"
+            role="alert"
+            aria-label="Native Bridge Unavailable"
+          >
+            <h1 className="studio-screen-title">Native Bridge Unavailable</h1>
+            <p className="studio-screen-sub">
+              Antropic Studio requires the native macOS Tauri host runtime. Browser fallback is
+              disabled in production builds to prevent synthetic receipts, unverified installs, or
+              in-memory credential simulation.
+            </p>
+            <div className="studio-banner is-error">
+              [NativeBridge] Native Tauri IPC bridge was not detected in this webview. Installed
+              apps, Keychain credentials, and history remain unavailable until launched inside
+              Studio.app.
+            </div>
+            <div className="studio-row">
+              <button
+                type="button"
+                data-testid="try-sample-app"
+                className="studio-btn studio-btn-primary"
+                onClick={() => {
+                  setSampleRows(createGolden3Rows());
+                  setShowSampleApp(true);
+                }}
+              >
+                Try Sample App (Sample Data — Offline Demo)
+              </button>
+            </div>
+          </section>
+        </main>
+      </div>
+    );
+  }
+
+  if (bridgeUnavailable && showSampleApp) {
+    return (
+      <div className="studio-shell">
+        <div className="studio-main" role="region" aria-label="Sample Data Preview">
+          <div className="studio-screen-head">
+            <div className="studio-row">
+              <h2 className="studio-screen-title">Sample App Preview</h2>
+              <span className="studio-badge studio-badge-warn">
+                Sample Data — Not Installed, 0 Model Calls, 0 Live Records
+              </span>
+            </div>
+            <button
+              type="button"
+              className="studio-btn"
+              onClick={() => setShowSampleApp(false)}
+            >
+              Back
+            </button>
+          </div>
+          <div className="studio-table-panel">
+            <ReviewTableHost
+              title="Golden CSV Review (Sample Data)"
+              spec={SPEC_V1_1}
+              rows={sampleRows}
+              onRowsChange={setSampleRows}
+              initialStatusMessage="Sample Data running locally with 0 API keys and 0 host writes."
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="studio-shell">
@@ -744,7 +1174,8 @@ export function App() {
                     type="button"
                     data-testid="save-builder-key-btn"
                     className="studio-btn studio-btn-primary"
-                    onClick={handleSaveBuilderKey}
+                    disabled={Boolean(pendingOps.keychain || pendingOps.probe)}
+                    onClick={() => void handleSaveBuilderKey()}
                   >
                     Save Key
                   </button>
@@ -752,6 +1183,7 @@ export function App() {
                     type="button"
                     data-testid="probe-builder-btn"
                     className="studio-btn"
+                    disabled={Boolean(pendingOps.keychain || pendingOps.probe)}
                     onClick={() => void handleProbeBuilder()}
                   >
                     Probe
@@ -760,10 +1192,21 @@ export function App() {
                     type="button"
                     data-testid="delete-builder-key-btn"
                     className="studio-btn studio-btn-danger"
-                    onClick={handleDeleteBuilderKey}
+                    disabled={Boolean(pendingOps.keychain || pendingOps.probe)}
+                    onClick={() => void handleDeleteBuilderKey()}
                   >
                     Delete Key
                   </button>
+                  {pendingOps.probe && (
+                    <button
+                      type="button"
+                      data-testid="cancel-op-btn"
+                      className="studio-btn"
+                      onClick={() => void handleCancelPendingOp("probe")}
+                    >
+                      Cancel Probe
+                    </button>
+                  )}
                 </div>
 
                 <div
@@ -879,7 +1322,8 @@ export function App() {
                         type="button"
                         data-testid="save-inapp-key-btn"
                         className="studio-btn"
-                        onClick={handleSaveInAppKey}
+                        disabled={Boolean(pendingOps.keychain)}
+                        onClick={() => void handleSaveInAppKey()}
                       >
                         Save Key
                       </button>
@@ -911,9 +1355,10 @@ export function App() {
                     aria-checked={persistent.strictLocalOnly}
                     data-testid="strict-local-only-toggle"
                     className="studio-switch"
+                    disabled={Boolean(pendingOps.keychain)}
                     onClick={(e) => {
                       e.currentTarget.focus();
-                      handleToggleStrictLocalOnly();
+                      void handleToggleStrictLocalOnly();
                     }}
                   >
                     Strict Local-Only Mode: {persistent.strictLocalOnly ? "ON" : "OFF"}
@@ -1083,15 +1528,16 @@ export function App() {
                     rows={1}
                     placeholder="Turn this supplier CSV into an offline review table..."
                     value={persistent.spreadsheetDraftMeta.goalPrompt}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      guardsRef.current.bumpDraftEpoch();
                       updatePersistent((prev) => ({
                         ...prev,
                         spreadsheetDraftMeta: {
                           ...prev.spreadsheetDraftMeta,
                           goalPrompt: e.target.value,
                         },
-                      }))
-                    }
+                      }));
+                    }}
                   />
                 </div>
 
@@ -1321,16 +1767,31 @@ export function App() {
                     <span className="studio-mono">
                       {urlFlags.candidateMode === "tampered_digest_after_verdict"
                         ? "sha256:TAMPERED-MISMATCH"
-                        : activeInstalledApp.activeDigest}
+                        : activeInstalledApp?.activeDigest ?? "No active install yet"}
                     </span>
                   </div>
                 </div>
+
+                {legacyLaunchEntries.length > 0 && (
+                  <div
+                    className="studio-banner is-warn"
+                    role="status"
+                    data-testid="legacy-launchers-banner"
+                  >
+                    <strong>Unregistered Launcher Bundles ({legacyLaunchEntries.length}):</strong>{" "}
+                    {legacyLaunchEntries
+                      .map((e) => `${e.bundleName} (${e.plistInstallId ?? "no AntropicInstallId"})`)
+                      .join("; ")}{" "}
+                    — read-only diagnostic; not auto-imported.
+                  </div>
+                )}
 
                 <div className="studio-row">
                   <button
                     type="button"
                     data-testid="sign-install-btn"
                     className="studio-btn studio-btn-primary"
+                    disabled={Boolean(pendingOps.install || pendingOps.bootstrap)}
                     onClick={() => void handleSignAndInstall()}
                   >
                     {urlFlags.updateMode ? "Sign & Update" : "Sign & Install"}
@@ -1339,11 +1800,24 @@ export function App() {
                     type="button"
                     data-testid="open-installed-app-btn"
                     className="studio-btn"
-                    disabled={!hasFreshInstall && installedApps.length === 0}
+                    disabled={
+                      Boolean(pendingOps.open || pendingOps.install) ||
+                      (!hasFreshInstall && installedApps.length === 0)
+                    }
                     onClick={() => void handleOpenInstalledApp()}
                   >
                     Open Installed App
                   </button>
+                  {pendingOps.install && (
+                    <button
+                      type="button"
+                      data-testid="cancel-op-btn"
+                      className="studio-btn"
+                      onClick={() => void handleCancelPendingOp("install")}
+                    >
+                      Cancel
+                    </button>
+                  )}
                 </div>
 
                 {installStatus && (
@@ -1379,14 +1853,26 @@ export function App() {
         )}
 
         {/* ==================== SCREEN 5: INSTALLED APP ==================== */}
-        {activeScreen === "installed-app" && (
+        {activeScreen === "installed-app" && activeInstalledApp === null && (
+          <section className="studio-card" data-testid="no-installed-apps">
+            <HeadingTag className="studio-screen-title">Installed App</HeadingTag>
+            <p className="studio-screen-sub">
+              No installed apps registered yet in registry.sqlite. Build and verify a package or try
+              the labeled Sample App from Welcome.
+            </p>
+          </section>
+        )}
+
+        {activeScreen === "installed-app" && activeInstalledApp !== null && (
           <>
             <div className="studio-screen-head">
               <div className="studio-row">
                 <HeadingTag className="studio-screen-title">
                   Installed App: {activeInstalledApp.displayName}
                 </HeadingTag>
-                <span className="studio-badge studio-badge-pass">Offline Ready</span>
+                <span className="studio-badge studio-badge-pass">
+                  Offline Ready ({installedTotalCount} records)
+                </span>
               </div>
               <div className="studio-head-actions">
                 <label className="studio-label" htmlFor="installed-app-switcher">
@@ -1396,7 +1882,13 @@ export function App() {
                   id="installed-app-switcher"
                   className="studio-select"
                   value={activeInstalledId}
-                  onChange={(e) => setActiveInstalledId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    guardsRef.current.bumpInstallEpoch();
+                    activeInstalledIdRef.current = nextId;
+                    setActiveInstalledId(nextId);
+                    void refreshInstalledRecords(nextId);
+                  }}
                 >
                   {installedApps.map((app) => (
                     <option key={app.installId} value={app.installId}>
@@ -1424,7 +1916,7 @@ export function App() {
             <div className="studio-table-panel">
               <ReviewTableHost
                 title={`${activeInstalledApp.displayName} (Committed Local Store)`}
-                spec={SPEC_V1_1}
+                spec={activeInstalledSpec}
                 rows={installedRows}
                 onRowsChange={setInstalledRows}
                 initialStatusMessage={
@@ -1499,6 +1991,7 @@ export function App() {
                     type="button"
                     data-testid="ai-send-once-btn"
                     className="studio-btn studio-btn-primary"
+                    disabled={Boolean(pendingOps.aiSuggest)}
                     onClick={() => void handleScreen6AiChoice("send-once")}
                   >
                     Send once
@@ -1507,6 +2000,7 @@ export function App() {
                     type="button"
                     data-testid="ai-use-local-btn"
                     className="studio-btn"
+                    disabled={Boolean(pendingOps.aiSuggest)}
                     onClick={() => void handleScreen6AiChoice("use-local")}
                   >
                     Use local
@@ -1573,6 +2067,20 @@ export function App() {
               </div>
             </div>
 
+            {legacyLaunchEntries.length > 0 && (
+              <div
+                className="studio-banner is-warn"
+                role="status"
+                data-testid="legacy-launchers-banner"
+              >
+                <strong>Unregistered Launcher Bundles ({legacyLaunchEntries.length}):</strong>{" "}
+                {legacyLaunchEntries
+                  .map((e) => `${e.bundleName} (${e.plistInstallId ?? "no AntropicInstallId"})`)
+                  .join("; ")}{" "}
+                — read-only diagnostic; not auto-imported.
+              </div>
+            )}
+
             <div className="studio-grid-2">
               <section className="studio-card" aria-label="Bounded Update and Rollback">
                 <h2 className="studio-card-title">Natural-Language Edit &amp; Rollback</h2>
@@ -1602,7 +2110,7 @@ export function App() {
                     className="studio-btn"
                     onClick={handleRollbackV1}
                   >
-                    Restore version 1.0 and keep all 40 current records.
+                    Restore version 1.0 and keep all {liveRecordCount} current records.
                   </button>
                 </div>
 
@@ -1716,7 +2224,7 @@ export function App() {
                   {JSON.stringify(
                     {
                       format: 1,
-                      appName: activeInstalledApp.displayName,
+                      appName: activeInstalledApp?.displayName ?? "No App Installed",
                       allowlist: ["manifest.json", "app/spec.json", "app/index.html", "sbom.cdx.json"],
                       businessRowsExported: 0,
                       secretsExported: 0,
@@ -1842,17 +2350,29 @@ export function App() {
                 type="button"
                 data-testid="approve-receipt-btn"
                 className="studio-btn studio-btn-primary"
+                disabled={Boolean(pendingOps.generate)}
                 onClick={() => void handleApproveReceipt()}
               >
                 Approve &amp; Send Once
               </button>
-              <button
-                type="button"
-                className="studio-btn"
-                onClick={() => setShowPrivacyModal(false)}
-              >
-                Cancel
-              </button>
+              {pendingOps.generate ? (
+                <button
+                  type="button"
+                  data-testid="cancel-op-btn"
+                  className="studio-btn"
+                  onClick={() => void handleCancelPendingOp("generate")}
+                >
+                  Cancel Request
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="studio-btn"
+                  onClick={() => setShowPrivacyModal(false)}
+                >
+                  Cancel
+                </button>
+              )}
             </div>
           </div>
         </div>

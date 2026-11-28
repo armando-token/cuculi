@@ -23,13 +23,16 @@ pub use local_profiler::{
     local_verify_pin, prompt_assemble,
 };
 pub use privacy::{
-    diagnostics_scrub, in_app_suggest, keychain_set, policy_set_local_only, privacy_dispatch,
+    KeychainScopedStatus, diagnostics_scrub, in_app_suggest, keychain_delete_scoped, keychain_set,
+    keychain_set_scoped, keychain_status_scoped, policy_set_local_only, privacy_dispatch,
     privacy_edit_preview, privacy_preview_builder, scrub_diagnostic_text, telemetry_flush,
     updater_check,
 };
 pub use providers::{
-    GenerateOptions, GenerateResult, discover_models, generate_appspec, normalize_app_spec_json,
-    probe_endpoint,
+    GenerateOptions, GenerateResult, discover_models, discover_models_for_account,
+    generate_appspec, keychain_account_for_scope, load_local_only_state,
+    lookup_provider_api_key_strict, normalize_app_spec_json, normalize_provider_key,
+    probe_endpoint, probe_endpoint_for_account, vault_service_for_provider,
 };
 pub use repair::{
     RepairLoopOptions, rebase_repair_job, repair_init, repair_record_attempt, revoke_ai_consent,

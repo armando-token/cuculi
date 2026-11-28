@@ -14,7 +14,7 @@ use crate::locks::utc_now_rfc3339;
 use crate::paths::{DataRoot, validate_digest_hex, validate_safe_id};
 use crate::sqlite_env::open_writer;
 
-pub const REGISTRY_SCHEMA_VERSION: u32 = 1;
+pub const REGISTRY_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -217,6 +217,39 @@ pub struct RecordedBackupReceipt {
     pub row_count: u64,
     pub totals_by_currency: BTreeMap<String, String>,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidationReceiptRecord {
+    pub receipt_id: String,
+    pub digest: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioOperationRecord {
+    pub caller_label: String,
+    pub operation_id: String,
+    pub op_kind: String,
+    pub request_hash: String,
+    pub status: String,
+    pub install_id: Option<String>,
+    pub result_json: Option<String>,
+    pub error_json: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StudioOpBeginOutcome {
+    Accepted,
+    Replay(StudioOperationRecord),
+    Conflict {
+        existing_request_hash: String,
+        existing_status: String,
+    },
 }
 
 pub struct InitAppParams<'a> {
@@ -1161,6 +1194,254 @@ impl RegistryDb {
             }
         }
     }
+
+    pub fn list_all_installs(&self) -> Result<Vec<InstallRecord>, StorageError> {
+        let conn = self.writer_lock()?;
+        let mut stmt = conn
+            .prepare("SELECT install_id FROM installs ORDER BY created_at ASC, install_id ASC")?;
+        let mut rows = stmt.query([])?;
+        let mut ids = Vec::new();
+        while let Some(r) = rows.next()? {
+            ids.push(r.get::<_, String>(0)?);
+        }
+        drop(rows);
+        drop(stmt);
+
+        let mut out = Vec::with_capacity(ids.len());
+        for iid in ids {
+            if let Some(rec) = get_install_conn(&conn, &iid)? {
+                out.push(rec);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn list_pinned_digests(&self, install_id: &str) -> Result<Vec<String>, StorageError> {
+        let conn = self.writer_lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT digest FROM pinned_digests WHERE install_id = ?1 ORDER BY pinned_at DESC",
+        )?;
+        let mut rows = stmt.query(params![install_id])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(r.get(0)?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_backup_receipts(
+        &self,
+        install_id: &str,
+    ) -> Result<Vec<RecordedBackupReceipt>, StorageError> {
+        validate_safe_id(install_id, "install_id")?;
+        let conn = self.writer_lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT install_id, checkpoint_path, sha256, watermark_seq, row_count, totals_json, created_at
+             FROM backup_receipts
+             WHERE install_id = ?1
+             ORDER BY receipt_id DESC",
+        )?;
+        let mut rows = stmt.query(params![install_id])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let row_count_i64: i64 = r.get(4)?;
+            let row_count = u64::try_from(row_count_i64)
+                .map_err(|_| StorageError::Corruption("negative backup row_count".to_owned()))?;
+            let totals_json: String = r.get(5)?;
+            let totals_by_currency: BTreeMap<String, String> = serde_json::from_str(&totals_json)
+                .map_err(|e| {
+                StorageError::Corruption(format!("corrupt backup totals_json: {e}"))
+            })?;
+            out.push(RecordedBackupReceipt {
+                install_id: r.get(0)?,
+                checkpoint_path: r.get(1)?,
+                sha256: r.get(2)?,
+                watermark_seq: r.get(3)?,
+                row_count,
+                totals_by_currency,
+                created_at: r.get(6)?,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn list_privacy_receipts(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<PrivacyReceiptRecord>, StorageError> {
+        let conn = self.writer_lock()?;
+        let lim = i64::try_from(limit.min(500)).unwrap_or(500);
+        let mut stmt = conn.prepare(
+            "SELECT receipt_id, install_id, request_id, scope, provider, model, destination,
+                    purpose, payload_digest, decision, route, expires_at, consumed, created_at
+             FROM privacy_receipts
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?1",
+        )?;
+        let mut rows = stmt.query(params![lim])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(PrivacyReceiptRecord {
+                receipt_id: r.get(0)?,
+                install_id: r.get(1)?,
+                request_id: r.get(2)?,
+                scope: r.get(3)?,
+                provider: r.get(4)?,
+                model: r.get(5)?,
+                destination: r.get(6)?,
+                purpose: r.get(7)?,
+                payload_digest: r.get(8)?,
+                decision: r.get(9)?,
+                route: r.get(10)?,
+                expires_at: r.get(11)?,
+                consumed: r.get::<_, i64>(12)? != 0,
+                created_at: r.get(13)?,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn list_validation_receipts(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<ValidationReceiptRecord>, StorageError> {
+        let conn = self.writer_lock()?;
+        let lim = i64::try_from(limit.min(500)).unwrap_or(500);
+        let mut stmt = conn.prepare(
+            "SELECT receipt_id, digest, created_at
+             FROM validation_receipts
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?1",
+        )?;
+        let mut rows = stmt.query(params![lim])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(ValidationReceiptRecord {
+                receipt_id: r.get(0)?,
+                digest: r.get(1)?,
+                created_at: r.get(2)?,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn begin_or_replay_studio_op(
+        &self,
+        caller_label: &str,
+        operation_id: &str,
+        op_kind: &str,
+        request_hash: &str,
+    ) -> Result<StudioOpBeginOutcome, StorageError> {
+        if caller_label.trim().is_empty() || operation_id.trim().is_empty() {
+            return Err(StorageError::InvalidData(
+                "caller_label and operation_id must be non-empty".to_owned(),
+            ));
+        }
+        let conn = self.writer_lock()?;
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let res = (|| -> Result<StudioOpBeginOutcome, StorageError> {
+            if let Some(existing) = get_studio_op_conn(&conn, caller_label, operation_id)? {
+                if existing.request_hash != request_hash {
+                    return Ok(StudioOpBeginOutcome::Conflict {
+                        existing_request_hash: existing.request_hash,
+                        existing_status: existing.status,
+                    });
+                }
+                return Ok(StudioOpBeginOutcome::Replay(existing));
+            }
+            let now = utc_now_rfc3339();
+            conn.execute(
+                "INSERT INTO studio_operations (
+                    caller_label, operation_id, op_kind, request_hash, status,
+                    install_id, result_json, error_json, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, 'running', NULL, NULL, NULL, ?5, ?5)",
+                params![caller_label, operation_id, op_kind, request_hash, now],
+            )?;
+            Ok(StudioOpBeginOutcome::Accepted)
+        })();
+        match res {
+            Ok(out) => {
+                conn.execute_batch("COMMIT")?;
+                Ok(out)
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    pub fn complete_studio_op(
+        &self,
+        caller_label: &str,
+        operation_id: &str,
+        status: &str,
+        install_id: Option<&str>,
+        result_json: Option<&str>,
+        error_json: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let conn = self.writer_lock()?;
+        let now = utc_now_rfc3339();
+        let changed = conn.execute(
+            "UPDATE studio_operations
+             SET status = ?1, install_id = COALESCE(?2, install_id),
+                 result_json = ?3, error_json = ?4, updated_at = ?5
+             WHERE caller_label = ?6 AND operation_id = ?7",
+            params![
+                status,
+                install_id,
+                result_json,
+                error_json,
+                now,
+                caller_label,
+                operation_id,
+            ],
+        )?;
+        if changed != 1 {
+            return Err(StorageError::NotFound(format!(
+                "studio_operation ({caller_label}, {operation_id}) not found"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn cancel_studio_op(
+        &self,
+        caller_label: &str,
+        operation_id: &str,
+    ) -> Result<Option<StudioOperationRecord>, StorageError> {
+        let conn = self.writer_lock()?;
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let res = (|| -> Result<Option<StudioOperationRecord>, StorageError> {
+            let now = utc_now_rfc3339();
+            conn.execute(
+                "UPDATE studio_operations
+                 SET status = 'canceled', updated_at = ?1
+                 WHERE caller_label = ?2 AND operation_id = ?3 AND status IN ('accepted', 'running')",
+                params![now, caller_label, operation_id],
+            )?;
+            get_studio_op_conn(&conn, caller_label, operation_id)
+        })();
+        match res {
+            Ok(out) => {
+                conn.execute_batch("COMMIT")?;
+                Ok(out)
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    pub fn get_studio_op(
+        &self,
+        caller_label: &str,
+        operation_id: &str,
+    ) -> Result<Option<StudioOperationRecord>, StorageError> {
+        let conn = self.writer_lock()?;
+        get_studio_op_conn(&conn, caller_label, operation_id)
+    }
 }
 
 pub fn inspect_recovery_state(
@@ -1467,6 +1748,36 @@ fn list_grants_conn(conn: &Connection, install_id: &str) -> Result<Vec<GrantReco
     Ok(out)
 }
 
+fn get_studio_op_conn(
+    conn: &Connection,
+    caller_label: &str,
+    operation_id: &str,
+) -> Result<Option<StudioOperationRecord>, StorageError> {
+    conn.query_row(
+        "SELECT caller_label, operation_id, op_kind, request_hash, status,
+                install_id, result_json, error_json, created_at, updated_at
+         FROM studio_operations
+         WHERE caller_label = ?1 AND operation_id = ?2",
+        params![caller_label, operation_id],
+        |r| {
+            Ok(StudioOperationRecord {
+                caller_label: r.get(0)?,
+                operation_id: r.get(1)?,
+                op_kind: r.get(2)?,
+                request_hash: r.get(3)?,
+                status: r.get(4)?,
+                install_id: r.get(5)?,
+                result_json: r.get(6)?,
+                error_json: r.get(7)?,
+                created_at: r.get(8)?,
+                updated_at: r.get(9)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(StorageError::from)
+}
+
 fn migrate_registry_schema(conn: &Connection) -> Result<(), StorageError> {
     let current_ver: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if current_ver > REGISTRY_SCHEMA_VERSION {
@@ -1475,12 +1786,16 @@ fn migrate_registry_schema(conn: &Connection) -> Result<(), StorageError> {
         )));
     }
     if current_ver == REGISTRY_SCHEMA_VERSION {
-        ensure_registry_tables(conn)?;
         return Ok(());
     }
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let res = (|| -> Result<(), StorageError> {
-        ensure_registry_tables(conn)?;
+        if current_ver == 0 {
+            ensure_v1_tables(conn)?;
+            ensure_v2_tables(conn)?;
+        } else if current_ver == 1 {
+            ensure_v2_tables(conn)?;
+        }
         conn.execute_batch(&format!("PRAGMA user_version = {REGISTRY_SCHEMA_VERSION};"))?;
         Ok(())
     })();
@@ -1496,7 +1811,7 @@ fn migrate_registry_schema(conn: &Connection) -> Result<(), StorageError> {
     }
 }
 
-fn ensure_registry_tables(conn: &Connection) -> Result<(), StorageError> {
+fn ensure_v1_tables(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS installs (
@@ -1668,6 +1983,58 @@ fn ensure_registry_tables(conn: &Connection) -> Result<(), StorageError> {
         ) STRICT;
         CREATE INDEX IF NOT EXISTS idx_backup_receipts_lookup
             ON backup_receipts(install_id, sha256);
+        ",
+    )?;
+    Ok(())
+}
+
+fn ensure_v2_tables(conn: &Connection) -> Result<(), StorageError> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS validation_receipts (
+            receipt_id TEXT PRIMARY KEY,
+            digest TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS session_leases (
+            lease_id TEXT PRIMARY KEY,
+            install_id TEXT NOT NULL,
+            digest TEXT NOT NULL,
+            pid INTEGER NOT NULL,
+            expires_at_ms INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS idx_session_leases_install
+            ON session_leases(install_id, digest);
+
+        CREATE TABLE IF NOT EXISTS repair_jobs (
+            job_id TEXT PRIMARY KEY,
+            work_class TEXT NOT NULL,
+            base_digest TEXT,
+            attempts_used INTEGER NOT NULL DEFAULT 0 CHECK (attempts_used >= 0),
+            settled_micro_usd INTEGER NOT NULL DEFAULT 0 CHECK (settled_micro_usd >= 0),
+            consent_revoked INTEGER NOT NULL DEFAULT 0 CHECK (consent_revoked IN (0, 1)),
+            last_failure_sig TEXT,
+            status TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS studio_operations (
+            caller_label TEXT NOT NULL,
+            operation_id TEXT NOT NULL,
+            op_kind TEXT NOT NULL,
+            request_hash TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('accepted','running','succeeded','failed','blocked','canceled','unknown_billing')),
+            install_id TEXT,
+            result_json TEXT,
+            error_json TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (caller_label, operation_id)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS idx_studio_operations_install
+            ON studio_operations(install_id, updated_at);
         ",
     )?;
     Ok(())

@@ -38,9 +38,9 @@ pub use paths::{DataRoot, validate_digest_hex, validate_safe_id};
 pub use registry::{
     BudgetReservation, GrantRecord, GrantScopeState, InitAppParams, InstallRecord,
     LocalOnlyPolicyRecord, PrivacyReceiptRecord, PublisherPinRecord, REGISTRY_SCHEMA_VERSION,
-    RecordedBackupReceipt, RegistryDb, TxJournalEntry, TxState, WindowSessionRecord,
-    capability_to_str, default_digest_hex, default_publisher_key_id, inspect_recovery_state,
-    parse_capability_str,
+    RecordedBackupReceipt, RegistryDb, StudioOpBeginOutcome, StudioOperationRecord, TxJournalEntry,
+    TxState, ValidationReceiptRecord, WindowSessionRecord, capability_to_str, default_digest_hex,
+    default_publisher_key_id, inspect_recovery_state, parse_capability_str,
 };
 pub use sqlite_env::{
     DEFAULT_BUSY_TIMEOUT_MS, EffectivePragmas, MIN_SQLITE_VERSION_NUMBER, SqliteBuildInfo,

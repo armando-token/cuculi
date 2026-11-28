@@ -8,6 +8,7 @@ pub mod e2e;
 pub mod isolation;
 pub mod launcher;
 pub mod state;
+pub mod studio_dto;
 pub mod webkit_mac;
 
 pub const HOST_NAME: &str = "antropic-desktop";

@@ -94,6 +94,8 @@ export type InstalledAppRecord = {
   pinned: boolean;
   recordCount: number;
   backupTimestamp: string;
+  specJson?: string | null;
+  installState?: string;
 };
 
 export type VersionHistoryEntry = {
@@ -132,9 +134,187 @@ export type StudioPersistentState = {
 
 export type InstallResult = {
   ok: boolean;
-  category?: "Signing" | "Compatibility" | "Disk Capacity";
+  category?: StudioErrorCategory | "Disk Capacity";
   message: string;
   installedApp?: InstalledAppRecord;
+};
+
+export type StudioCommandStatus =
+  | "accepted"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "blocked"
+  | "canceled"
+  | "unknown_billing";
+
+export type StudioErrorCategory =
+  | "Signing"
+  | "Compatibility"
+  | "DiskCapacity"
+  | "Keychain"
+  | "Policy"
+  | "Conflict"
+  | "NetworkProvider"
+  | "NativeBridge"
+  | "Canceled"
+  | "Storage";
+
+export type StudioCommandErrorDto = {
+  code: string;
+  category: StudioErrorCategory;
+  retryable: boolean;
+  requestId: string;
+  reason?: string;
+  currentRevision?: number;
+  message: string;
+};
+
+export type KeychainScope = "builder" | "inapp";
+
+export type KeychainVaultStatusDto = {
+  backend: string;
+  unlocked: boolean;
+  builderConfigured: boolean;
+  builderAccountKey?: string;
+  inAppConfigured: boolean;
+  inAppAccountKey?: string;
+  errorCategory?: StudioErrorCategory;
+  statusMessage?: string;
+};
+
+export type LegacyLauncherEntryDto = {
+  bundleName: string;
+  bundlePath: string;
+  plistInstallId?: string | null;
+  diagnostic: string;
+};
+
+export type StudioGrantDto = {
+  installId: string;
+  digest: string;
+  capability: string;
+  constrainedScope: string;
+  state: "granted" | "revoked" | "pending";
+  grantEpoch: number;
+  updatedAt: string;
+};
+
+export type StudioBootstrapDto = {
+  ok: true;
+  schemaVersion: number;
+  dataRoot: string;
+  offline: boolean;
+  strictLocalOnly: boolean;
+  activeInstalledId: string | null;
+  installedApps: InstalledAppRecord[];
+  activeInstallHistory: VersionHistoryEntry[];
+  grants: StudioGrantDto[];
+  recentReceipts: PrivacyReceiptEntry[];
+  keychain: KeychainVaultStatusDto;
+  legacyLaunchEntries: LegacyLauncherEntryDto[];
+};
+
+export type StudioKeychainSetRequest = {
+  scope: KeychainScope;
+  provider: BuilderProvider | InAppProvider;
+  destinationLabel?: string;
+  secret: string;
+};
+
+export type StudioKeychainDeleteRequest = {
+  scope: KeychainScope;
+  provider: BuilderProvider | InAppProvider;
+  destinationLabel?: string;
+};
+
+export type StudioKeychainStatusRequest = {
+  scope: KeychainScope;
+  provider: BuilderProvider | InAppProvider;
+  destinationLabel?: string;
+};
+
+export type StudioKeychainMutationResult = {
+  ok: boolean;
+  status: StudioCommandStatus;
+  keychain: KeychainVaultStatusDto;
+  error?: StudioCommandErrorDto;
+};
+
+export type StudioProbeEndpointRequest = {
+  operationId: string;
+  requestHash: string;
+  provider: BuilderProvider;
+  scope?: KeychainScope;
+  endpoint: string;
+  destinationLabel?: string;
+  strictLocalOnly: boolean;
+  pendingSecret?: string;
+};
+
+export type StudioProbeEndpointResult = {
+  ok: boolean;
+  status: StudioCommandStatus;
+  statusText: string;
+  httpStatus?: number;
+  error?: StudioCommandErrorDto;
+};
+
+export type StudioInstallPackageRequest = {
+  operationId: string;
+  requestHash: string;
+  packagePath?: string;
+  displayName?: string;
+  installId?: string;
+  candidateId?: string;
+  candidatePath?: string;
+  expectedCandidateDigest?: string;
+  verdictPath?: string;
+  updateMode: boolean;
+  expectedBaseDigest?: string;
+  importInitialRows?: Row[];
+  importBatchId?: string;
+  approve?: boolean;
+};
+
+export type StudioInstallPackageResult = {
+  ok: boolean;
+  status: StudioCommandStatus;
+  operationId: string;
+  requestHash: string;
+  launcherRepairPending?: boolean;
+  installedApp?: InstalledAppRecord;
+  error?: StudioCommandErrorDto;
+};
+
+export type StudioListInstalledRecordsRequest = {
+  installId: string;
+  category?: string;
+  cursor?: string;
+  limit: number;
+};
+
+export type StudioListInstalledRecordsResult = {
+  ok: boolean;
+  installId: string;
+  activeDigest: string;
+  rows: Row[];
+  next?: string;
+  totalRowCount: number;
+  filteredTotalMinor: string;
+  filteredTotalsByCurrency?: Record<string, string>;
+  error?: StudioCommandErrorDto;
+};
+
+export type StudioCancelOperationResult = {
+  ok: boolean;
+  operationId: string;
+  status: StudioCommandStatus;
+};
+
+export type StudioSetLocalOnlyResult = {
+  ok: boolean;
+  strictLocalOnly: boolean;
 };
 
 export type ParsedSpreadsheetResult = {

@@ -13,7 +13,7 @@ pub mod vault;
 pub use ai_gate::{AiSuggestOptions, execute_ai_suggest};
 pub use auth::{
     BrokerCommand, CallerContext, WindowRole, authenticate_caller, canonical_app_origin,
-    close_window, is_window_open, open_window, parse_guest_payload,
+    close_window, is_allowed_studio_origin, is_window_open, open_window, parse_guest_payload,
 };
 pub use diagnostics::{
     CanaryGuard, CanaryScanReport, DEFAULT_RETENTION_DAYS, DiagExportReport, DiagnosticEvent,

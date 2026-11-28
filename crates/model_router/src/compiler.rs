@@ -770,24 +770,12 @@ fn walk_src_dir(
     Ok(())
 }
 
-pub fn ensure_validation_receipts_table(conn: &rusqlite::Connection) -> Result<(), RouterError> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS validation_receipts (
-            receipt_id TEXT PRIMARY KEY,
-            digest TEXT NOT NULL UNIQUE,
-            created_at TEXT NOT NULL
-        ) STRICT;",
-    )?;
-    Ok(())
-}
-
 pub fn record_validation_receipt(
     data_root: &DataRoot,
     digest: &str,
 ) -> Result<String, RouterError> {
     let reg = ensure_registry(data_root)?;
     let conn = open_writer(reg.db_path())?;
-    ensure_validation_receipts_table(&conn)?;
     let receipt_id = format!("rcpt-{}", Uuid::new_v4());
     let now = utc_now_rfc3339();
     conn.execute(
@@ -804,7 +792,6 @@ pub fn record_validation_receipt(
 pub fn has_validation_receipt(data_root: &DataRoot, digest: &str) -> Result<bool, RouterError> {
     let reg = ensure_registry(data_root)?;
     let conn = open_writer(reg.db_path())?;
-    ensure_validation_receipts_table(&conn)?;
     let found: Option<String> = conn
         .query_row(
             "SELECT receipt_id FROM validation_receipts WHERE digest = ?1",

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { isLoopbackEndpoint, normalizeEndpointUrl } from "../src/bridge.js";
+import { AsyncGuardTracker, formatStudioCategoryBanner } from "../src/asyncGuards.js";
+import {
+  isLoopbackEndpoint,
+  normalizeEndpointUrl,
+  parseStudioErrorPayload,
+  sanitizeStudioUiPrefs,
+} from "../src/bridge.js";
 import {
   computePageTotals,
   decodeUtf8Strict,
@@ -190,5 +196,101 @@ describe("@antropic/studio unit tests", () => {
     expect(isLoopbackEndpoint("[::1]:11434")).toBe(true);
     expect(isLoopbackEndpoint("https://openrouter.example.invalid/api/v1")).toBe(false);
     expect(isLoopbackEndpoint("example.com:11434")).toBe(false);
+  });
+
+  it("sanitizes localStorage UI prefs and strips injected domain state or secrets", () => {
+    const dirty = {
+      activeScreen: "invalid-screen",
+      builderProvider: "anthropic",
+      inAppProvider: "openai",
+      builderEndpoint: "http://127.0.0.1:11434",
+      destinationLabel: "relay-1",
+      localModel: "qwen3.5:4b",
+      hardwareProfile: "16gb",
+      strictLocalOnly: true,
+      installedApps: [{ installId: "11111111-1111-4111-8111-111111111111" }],
+      versionHistory: [{ version: "1.0" }],
+      secrets: { builder: "sk-leaked" },
+      spreadsheetDraftMeta: {
+        fileName: "test.csv",
+        delimiter: "tab",
+        detectedDelimiter: "tab",
+        headers: ["a", 123],
+        columnMappings: { a: "category", bad: "not-a-role" },
+        inferredSchemas: [{ header: "a", role: "category", inferredType: "text" }],
+        goalPrompt: "Summarize",
+        rowCount: 999,
+      },
+    };
+    const cleaned = sanitizeStudioUiPrefs(dirty);
+    expect(cleaned.activeScreen).toBe("welcome");
+    expect(cleaned.builderProvider).toBe("anthropic");
+    expect(cleaned.strictLocalOnly).toBe(true);
+    expect(cleaned.spreadsheetDraftMeta.rowCount).toBe(0);
+    expect(cleaned.spreadsheetDraftMeta.headers).toEqual(["a"]);
+    expect(cleaned.spreadsheetDraftMeta.columnMappings).toEqual({ a: "category" });
+    expect((cleaned as Record<string, unknown>).installedApps).toBeUndefined();
+    expect((cleaned as Record<string, unknown>).secrets).toBeUndefined();
+  });
+
+  it("maps DesktopHostError and StudioCommandErrorDto codes to StudioErrorCategory", () => {
+    const kc = parseStudioErrorPayload(
+      JSON.stringify({
+        code: "CAPABILITY_UNAVAILABLE",
+        reason: "USER_DENIED",
+        retryable: false,
+        requestId: "req-1",
+        message: "OS Keychain is locked",
+      }),
+    );
+    expect(kc.category).toBe("Keychain");
+    expect(formatStudioCategoryBanner(kc.category, kc.message)).toBe(
+      "[Keychain] OS Keychain is locked",
+    );
+
+    const conflict = parseStudioErrorPayload(
+      JSON.stringify({
+        code: "OPERATION_CONFLICT",
+        retryable: false,
+        requestId: "req-2",
+        message: "duplicate op",
+      }),
+    );
+    expect(conflict.category).toBe("Conflict");
+
+    const disk = parseStudioErrorPayload(
+      JSON.stringify({
+        code: "STORAGE_ERROR",
+        reason: "DISK_FULL",
+        retryable: false,
+        requestId: "req-3",
+        message: "no space",
+      }),
+    );
+    expect(disk.category).toBe("DiskCapacity");
+
+    const nativeErr = parseStudioErrorPayload("Native Studio bridge is unavailable in this environment.");
+    expect(nativeErr.category).toBe("NativeBridge");
+  });
+
+  it("enforces duplicate-click suppression, cancellation, and epoch stale-response guards", () => {
+    const tracker = new AsyncGuardTracker();
+    const seq1 = tracker.tryAcquire("probe");
+    expect(seq1).toBe(1);
+    expect(tracker.tryAcquire("probe")).toBeNull();
+
+    const startDraft = tracker.bumpDraftEpoch();
+    tracker.bumpDraftEpoch();
+    expect(
+      tracker.isStale({ slot: "probe", startSeq: seq1!, startDraftEpoch: startDraft }),
+    ).toBe(true);
+
+    tracker.markCanceled("op-1");
+    expect(
+      tracker.isStale({ slot: "probe", startSeq: seq1!, operationId: "op-1" }),
+    ).toBe(true);
+
+    tracker.release("probe");
+    expect(tracker.tryAcquire("probe")).toBe(2);
   });
 });

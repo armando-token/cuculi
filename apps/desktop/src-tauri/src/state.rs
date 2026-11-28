@@ -5,7 +5,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
-use antropic_broker::{BrokerError, BrokerService, WindowRole, canonical_app_origin};
+use antropic_broker::{
+    BrokerError, BrokerService, WindowRole, canonical_app_origin, is_allowed_studio_origin,
+};
+use antropic_installer::InstallerService;
 use antropic_storage::{AppDatabase, DataRoot, InstallLockGuard, LockMode, try_acquire_lock};
 use tauri::webview::NewWindowResponse;
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -35,6 +38,7 @@ pub struct WindowBinding {
 
 pub struct HostState {
     pub broker: Arc<BrokerService>,
+    pub installer: Arc<InstallerService>,
     pub data_root: DataRoot,
     pub mode: HostMode,
     pub offline: bool,
@@ -48,6 +52,7 @@ pub struct HostState {
     pub network_blocker_pending: Arc<AtomicUsize>,
     pub network_blocker_error: Arc<Mutex<Option<String>>>,
     pub preview_temp_dirs: Mutex<Vec<PathBuf>>,
+    pub studio_ops_cancel: Mutex<HashMap<(String, String), Arc<AtomicBool>>>,
 }
 
 impl HostState {
@@ -59,8 +64,11 @@ impl HostState {
         let broker = BrokerService::open(data_root_override)
             .map_err(|e| format!("failed to open BrokerService: {e}"))?;
         let data_root = broker.data_root().clone();
+        let installer = InstallerService::from_data_root(data_root.clone())
+            .map_err(|e| format!("failed to open InstallerService: {e}"))?;
         Ok(Arc::new(Self {
             broker: Arc::new(broker),
+            installer: Arc::new(installer),
             data_root,
             mode,
             offline,
@@ -74,7 +82,39 @@ impl HostState {
             network_blocker_pending: Arc::new(AtomicUsize::new(0)),
             network_blocker_error: Arc::new(Mutex::new(None)),
             preview_temp_dirs: Mutex::new(Vec::new()),
+            studio_ops_cancel: Mutex::new(HashMap::new()),
         }))
+    }
+
+    pub fn register_studio_cancel_flag(
+        &self,
+        caller_label: &str,
+        operation_id: &str,
+    ) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut map) = self.studio_ops_cancel.lock() {
+            map.insert(
+                (caller_label.to_owned(), operation_id.to_owned()),
+                Arc::clone(&flag),
+            );
+        }
+        flag
+    }
+
+    pub fn cancel_studio_op(&self, caller_label: &str, operation_id: &str) -> bool {
+        if let Ok(map) = self.studio_ops_cancel.lock()
+            && let Some(flag) = map.get(&(caller_label.to_owned(), operation_id.to_owned()))
+        {
+            flag.store(true, Ordering::SeqCst);
+            return true;
+        }
+        false
+    }
+
+    pub fn remove_studio_cancel_flag(&self, caller_label: &str, operation_id: &str) {
+        if let Ok(mut map) = self.studio_ops_cancel.lock() {
+            map.remove(&(caller_label.to_owned(), operation_id.to_owned()));
+        }
     }
 
     pub fn network_blocker_error(&self) -> Option<String> {
@@ -207,17 +247,21 @@ pub fn create_studio_window<R: tauri::Runtime, M: Manager<R>>(
     label: &str,
     visible: bool,
 ) -> Result<WebviewWindow<R>, String> {
-    let origin = antropic_broker::auth::canonical_studio_origin().to_owned();
+    let default_origin = if cfg!(target_os = "macos") {
+        "tauri://localhost"
+    } else {
+        antropic_broker::auth::canonical_studio_origin()
+    };
     let _session = state
         .broker
-        .open_window_session(label, Some(WindowRole::Studio), None, Some(&origin))
+        .open_window_session(label, Some(WindowRole::Studio), None, Some(default_origin))
         .map_err(|e| format!("failed to open studio window session: {e}"))?;
 
-    state.register_window_binding(WindowBinding {
+    let mut binding = WindowBinding {
         label: label.to_owned(),
         role: WindowRole::Studio,
         install_id: String::new(),
-        origin: origin.clone(),
+        origin: default_origin.to_owned(),
         webkit_store_id: [0x01; 16],
         webkit_store_u64: 1,
         asset_source: Arc::new(GuestAssetSource::EmbeddedFallback {
@@ -225,16 +269,31 @@ pub fn create_studio_window<R: tauri::Runtime, M: Manager<R>>(
             spec_json: crate::assets::DEFAULT_SPEC_JSON.to_owned(),
         }),
         preview_db: None,
-    });
+    };
+    state.register_window_binding(binding.clone());
 
+    let nav_origin = default_origin.to_owned();
     let win = WebviewWindowBuilder::new(manager, label, WebviewUrl::App("index.html".into()))
         .title("Antropic Studio")
         .inner_size(1120.0, 760.0)
         .visible(visible)
         .on_new_window(|_, _| NewWindowResponse::Deny)
-        .on_navigation(move |url| is_allowed_navigation(WindowRole::Studio, &origin, url))
+        .on_navigation(move |url| is_allowed_navigation(WindowRole::Studio, &nav_origin, url))
         .build()
         .map_err(|e| format!("failed to build studio window: {e}"))?;
+
+    if let Ok(actual_url) = win.url()
+        && let Some(actual_origin) = crate::isolation::canonical_origin_from_url(&actual_url)
+        && actual_origin != binding.origin
+        && is_allowed_studio_origin(&actual_origin)
+    {
+        state
+            .broker
+            .open_window_session(label, Some(WindowRole::Studio), None, Some(&actual_origin))
+            .map_err(|e| format!("failed to sync studio window origin: {e}"))?;
+        binding.origin = actual_origin;
+        state.register_window_binding(binding);
+    }
 
     Ok(win)
 }

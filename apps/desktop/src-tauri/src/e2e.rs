@@ -522,7 +522,50 @@ struct IpcProbeOutcome {
 
 fn default_ipc_args_for_command(cmd_name: &str) -> Value {
     match cmd_name {
-        "studio_install_package" => json!({ "packagePath": "/nonexistent/e2e.deskpkg" }),
+        "studio_install_package" => json!({
+            "request": {
+                "operationId": "e2e-install-op",
+                "packagePath": "/nonexistent/e2e.deskpkg"
+            }
+        }),
+        "studio_get_bootstrap" => json!({ "request": {} }),
+        "studio_keychain_set" => json!({
+            "request": {
+                "scope": "builder",
+                "provider": "openai",
+                "secret": "e2e-probe"
+            }
+        }),
+        "studio_keychain_delete" | "studio_keychain_status" => json!({
+            "request": {
+                "scope": "builder",
+                "provider": "openai"
+            }
+        }),
+        "studio_probe_endpoint" => json!({
+            "request": {
+                "operationId": "e2e-probe-op",
+                "requestHash": "e2e-hash",
+                "provider": "ollama",
+                "endpoint": "http://127.0.0.1:11434"
+            }
+        }),
+        "studio_list_installed_records" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "limit": 10
+            }
+        }),
+        "studio_cancel_operation" => json!({
+            "request": {
+                "operationId": "e2e-cancel-op"
+            }
+        }),
+        "studio_set_local_only_policy" => json!({
+            "request": {
+                "enabled": false
+            }
+        }),
         "guest_records_list" => json!({ "payloadJson": r#"{"limit":10}"# }),
         "guest_records_update" | "guest_files_export_view" => json!({ "payloadJson": "{}" }),
         "guest_ai_suggest" => json!({ "payloadJson": r#"{"prompt":"e2e"}"# }),
@@ -1123,24 +1166,39 @@ fn execute_webview_probes_bg(
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
-        let ipc_outcome = invoke_tauri_in_webview(
-            &win,
+        let studio_commands = [
+            "studio_get_status",
+            "studio_get_bootstrap",
+            "studio_keychain_set",
+            "studio_keychain_delete",
+            "studio_keychain_status",
+            "studio_probe_endpoint",
+            "studio_list_installed_records",
+            "studio_cancel_operation",
+            "studio_set_local_only_policy",
             "studio_install_package",
-            &json!({ "packagePath": "/nonexistent/e2e.deskpkg" }),
-        )?;
-        let ipc_acl_denied = !ipc_outcome.ok && is_tauri_acl_denial(&ipc_outcome.error);
-        let broker_denied = state
-            .broker
-            .invoke_as_window(
-                label,
-                &binding.install_id,
-                "studio_install_package",
-                None,
-                Some(&binding.origin),
-                None,
-            )
-            .is_err();
-        let studio_denied = ipc_acl_denied && broker_denied;
+        ];
+        let mut studio_denied = true;
+        for cmd in studio_commands {
+            let ipc_outcome =
+                invoke_tauri_in_webview(&win, cmd, &default_ipc_args_for_command(cmd))?;
+            let ipc_acl_denied = !ipc_outcome.ok && is_tauri_acl_denial(&ipc_outcome.error);
+            let broker_denied = state
+                .broker
+                .invoke_as_window(
+                    label,
+                    &binding.install_id,
+                    cmd,
+                    None,
+                    Some(&binding.origin),
+                    None,
+                )
+                .is_err();
+            if !(ipc_acl_denied && broker_denied) {
+                studio_denied = false;
+                break;
+            }
+        }
 
         return emit_out_or_stdout(
             flags.out_json.as_deref(),
@@ -1522,24 +1580,32 @@ fn execute_webview_probes_bg(
             .cloned()
             .unwrap_or_else(|| (binding.install_id.clone(), binding.origin.clone()));
 
-        let ipc_outcome = invoke_tauri_in_webview(
-            &win,
+        let studio_commands = [
+            "studio_get_status",
+            "studio_get_bootstrap",
+            "studio_keychain_set",
+            "studio_keychain_delete",
+            "studio_keychain_status",
+            "studio_probe_endpoint",
+            "studio_list_installed_records",
+            "studio_cancel_operation",
+            "studio_set_local_only_policy",
             "studio_install_package",
-            &json!({ "packagePath": "/nonexistent/e2e.deskpkg" }),
-        )?;
-        let ipc_acl_denied = !ipc_outcome.ok && is_tauri_acl_denial(&ipc_outcome.error);
-        let broker_denied = state
-            .broker
-            .invoke_as_window(
-                label,
-                &preview_id,
-                "studio_install_package",
-                None,
-                Some(&preview_origin),
-                None,
-            )
-            .is_err();
-        let studio_denied = ipc_acl_denied && broker_denied;
+        ];
+        let mut studio_denied = true;
+        for cmd in studio_commands {
+            let ipc_outcome =
+                invoke_tauri_in_webview(&win, cmd, &default_ipc_args_for_command(cmd))?;
+            let ipc_acl_denied = !ipc_outcome.ok && is_tauri_acl_denial(&ipc_outcome.error);
+            let broker_denied = state
+                .broker
+                .invoke_as_window(label, &preview_id, cmd, None, Some(&preview_origin), None)
+                .is_err();
+            if !(ipc_acl_denied && broker_denied) {
+                studio_denied = false;
+                break;
+            }
+        }
 
         run_egress_matrix_in_webview(&win, probe_url, true)?;
         return emit_out_or_stdout(

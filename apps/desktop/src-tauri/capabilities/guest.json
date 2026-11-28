@@ -13,6 +13,14 @@
     "allow-guest-lifecycle-ready",
     "allow-guest-view-pref-set",
     "deny-studio-get-status",
+    "deny-studio-get-bootstrap",
+    "deny-studio-keychain-set",
+    "deny-studio-keychain-delete",
+    "deny-studio-keychain-status",
+    "deny-studio-probe-endpoint",
+    "deny-studio-list-installed-records",
+    "deny-studio-cancel-operation",
+    "deny-studio-set-local-only-policy",
     "deny-studio-install-package"
   ]
 }

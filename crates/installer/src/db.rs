@@ -78,8 +78,6 @@ impl InstallerRegistry {
     pub fn open(data_root: &DataRoot) -> Result<Self, InstallerError> {
         let registry = RegistryDb::open(data_root)?;
         let db_path = registry.db_path().to_path_buf();
-        let conn = open_writer(&db_path)?;
-        ensure_installer_aux_tables(&conn)?;
         Ok(Self { registry, db_path })
     }
 
@@ -1079,30 +1077,6 @@ impl InstallerRegistry {
             }
         }
     }
-}
-
-fn ensure_installer_aux_tables(conn: &Connection) -> Result<(), InstallerError> {
-    conn.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS validation_receipts (
-            receipt_id TEXT PRIMARY KEY,
-            digest TEXT NOT NULL UNIQUE,
-            created_at TEXT NOT NULL
-        ) STRICT;
-
-        CREATE TABLE IF NOT EXISTS session_leases (
-            lease_id TEXT PRIMARY KEY,
-            install_id TEXT NOT NULL,
-            digest TEXT NOT NULL,
-            pid INTEGER NOT NULL,
-            expires_at_ms INTEGER NOT NULL,
-            created_at TEXT NOT NULL
-        ) STRICT;
-        CREATE INDEX IF NOT EXISTS idx_session_leases_install
-            ON session_leases(install_id, digest);
-        ",
-    )?;
-    Ok(())
 }
 
 pub fn build_grant_entries_for_install(
