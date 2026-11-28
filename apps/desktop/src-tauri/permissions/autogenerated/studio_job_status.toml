@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-studio-job-status"
+description = "Enables the studio_job_status command without any pre-configured scope."
+commands.allow = ["studio_job_status"]
+
+[[permission]]
+identifier = "deny-studio-job-status"
+description = "Denies the studio_job_status command without any pre-configured scope."
+commands.deny = ["studio_job_status"]

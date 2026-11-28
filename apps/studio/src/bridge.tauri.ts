@@ -1,4 +1,4 @@
-import type { AppSpecV1 } from "@antropic/app-spec";
+import { validateAppSpec, type AppSpecV1 } from "@antropic/app-spec";
 import type { Row } from "@antropic/sdk";
 import {
   computeRequestHash,
@@ -15,17 +15,26 @@ import type {
   CandidateMode,
   InAppProvider,
   InstallResult,
+  KeychainScope,
   PrivacyReceiptEntry,
   SanitizedBuilderPayload,
   StudioBootstrapDto,
   StudioCancelOperationResult,
   StudioCommandErrorDto,
   StudioErrorCategory,
+  StudioEvaluateCandidateRequest,
+  StudioEvaluateCandidateResult,
+  StudioGenerateOrEditRequest,
+  StudioGenerateOrEditResult,
   StudioInstallPackageResult,
+  StudioJobStatusRequest,
+  StudioJobStatusResult,
   StudioKeychainMutationResult,
   StudioListInstalledRecordsRequest,
   StudioListInstalledRecordsResult,
   StudioPersistentState,
+  StudioPrivacyPreviewRequest,
+  StudioPrivacyPreviewResult,
   StudioProbeEndpointResult,
   StudioSetLocalOnlyResult,
 } from "./types.js";
@@ -162,6 +171,65 @@ export class TauriStudioBridge implements StudioBridge {
     }
   }
 
+  async getKeychainStatus(opts: {
+    scope: KeychainScope;
+    provider: BuilderProvider | InAppProvider;
+    destinationLabel?: string;
+  }): Promise<{
+    ok: boolean;
+    configured: boolean;
+    backend: string;
+    unlocked: boolean;
+    statusText: string;
+    category?: StudioErrorCategory;
+  }> {
+    if (opts.provider === "off") {
+      return {
+        ok: true,
+        configured: false,
+        backend: "none",
+        unlocked: true,
+        statusText: "In-App AI disabled.",
+      };
+    }
+    const dest = opts.destinationLabel?.trim() ?? "";
+    try {
+      const res = await this.invokeStrict<StudioKeychainMutationResult>("studio_keychain_status", {
+        request: {
+          scope: opts.scope,
+          provider: opts.provider,
+          ...(dest ? { destinationLabel: dest } : {}),
+        },
+      });
+      const configured =
+        opts.scope === "builder" ? res.keychain.builderConfigured : res.keychain.inAppConfigured;
+      const unlocked = res.keychain.unlocked;
+      return {
+        ok: res.ok,
+        configured,
+        backend: res.keychain.backend,
+        unlocked,
+        statusText: !unlocked
+          ? res.keychain.statusMessage ?? "Keychain locked."
+          : configured
+            ? `Configured (${res.keychain.backend} — masked)`
+            : opts.provider === "ollama"
+              ? "Local Ollama runtime selected (0 cloud API keys required)."
+              : "Unavailable — repair settings (no credential stored for selected provider).",
+      };
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      return {
+        ok: false,
+        configured: false,
+        backend: "unknown",
+        unlocked: false,
+        statusText: parsed.message,
+        category: parsed.category,
+      };
+    }
+  }
+
   async saveInAppKey(
     secret: string,
     provider: InAppProvider,
@@ -280,7 +348,37 @@ export class TauriStudioBridge implements StudioBridge {
     }
   }
 
-  async dispatchGenerateAppSpec(_opts: {
+  async previewPrivacyDisclosure(
+    req: StudioPrivacyPreviewRequest,
+  ): Promise<StudioPrivacyPreviewResult> {
+    return this.invokeStrict<StudioPrivacyPreviewResult>("studio_privacy_preview", {
+      request: req,
+    });
+  }
+
+  async generateOrEditAppSpec(
+    req: StudioGenerateOrEditRequest,
+  ): Promise<StudioGenerateOrEditResult> {
+    return this.invokeStrict<StudioGenerateOrEditResult>("studio_generate_or_edit", {
+      request: req,
+    });
+  }
+
+  async getJobStatus(req: StudioJobStatusRequest): Promise<StudioJobStatusResult> {
+    return this.invokeStrict<StudioJobStatusResult>("studio_job_status", {
+      request: req,
+    });
+  }
+
+  async evaluateCandidate(
+    req: StudioEvaluateCandidateRequest,
+  ): Promise<StudioEvaluateCandidateResult> {
+    return this.invokeStrict<StudioEvaluateCandidateResult>("studio_evaluate_candidate", {
+      request: req,
+    });
+  }
+
+  async dispatchGenerateAppSpec(opts: {
     operationId?: string;
     provider: BuilderProvider;
     endpoint: string;
@@ -289,14 +387,43 @@ export class TauriStudioBridge implements StudioBridge {
     receiptId: string;
     destination: string;
   }): Promise<{ ok: boolean; spec: AppSpecV1; receipt: PrivacyReceiptEntry; message: string }> {
-    throw {
-      code: "CAPABILITY_UNAVAILABLE",
-      category: "NativeBridge",
-      retryable: false,
-      requestId: "req-m3-pending",
-      message:
-        "Live host generation & behavioral evaluation pipeline requires M3 studio_generate_or_edit / studio_evaluate_candidate commands; synthetic Spec fallback is disabled in production builds.",
-    } satisfies StudioCommandErrorDto;
+    const preview = await this.previewPrivacyDisclosure({
+      goal: opts.payload.goal,
+      provider: opts.provider,
+      endpoint: opts.endpoint,
+      destinationLabel: opts.destination,
+      fields: opts.payload.fields.map((f) => ({
+        name: f.name,
+        role: f.role,
+        inferredType: f.inferredType,
+      })),
+    });
+    const generated = await this.generateOrEditAppSpec({
+      receiptId: preview.receiptId,
+      payloadDigest: preview.payloadDigest,
+      goal: opts.payload.goal,
+      provider: opts.provider,
+      endpoint: opts.endpoint,
+      destinationLabel: opts.destination,
+      operationId: opts.operationId,
+    });
+    const spec = validateAppSpec(generated.spec);
+    return {
+      ok: generated.ok,
+      spec,
+      receipt: {
+        receiptId: preview.receiptId,
+        timestamp: new Date().toISOString(),
+        purpose: preview.purpose,
+        destination: preview.destinationDisplay,
+        payloadDigest: preview.payloadDigest,
+        estimatedTokens: preview.estimatedTokens,
+        estimatedCostUsd: preview.estimatedCostUsd,
+        expiry: preview.expiresAt,
+        outcome: preview.route === "local" ? "LOCAL_ONLY" : "APPROVED",
+      },
+      message: `Generated and compiled candidate ${generated.candidateId} (${generated.releaseDigest.slice(0, 16)}…).`,
+    };
   }
 
   async installPackage(opts: {
@@ -306,18 +433,26 @@ export class TauriStudioBridge implements StudioBridge {
     candidateMode: CandidateMode;
     updateMode: boolean;
     recordCount: number;
+    installId?: string;
+    candidateId?: string;
     packagePath?: string;
     candidatePath?: string;
     expectedCandidateDigest?: string;
+    verdictPath?: string;
+    expectedBaseDigest?: string;
     importInitialRows?: Row[];
     importBatchId?: string;
   }): Promise<InstallResult> {
     const requestPayload = {
       displayName: opts.displayName,
+      installId: opts.installId,
+      candidateId: opts.candidateId,
       packagePath: opts.packagePath,
       candidatePath: opts.candidatePath,
       expectedCandidateDigest: opts.expectedCandidateDigest,
+      verdictPath: opts.verdictPath,
       updateMode: opts.updateMode,
+      expectedBaseDigest: opts.expectedBaseDigest,
       importBatchId: opts.importBatchId,
       approve: true,
     };
@@ -328,12 +463,16 @@ export class TauriStudioBridge implements StudioBridge {
           operationId: opts.operationId,
           requestHash,
           displayName: opts.displayName,
+          ...(opts.installId ? { installId: opts.installId } : {}),
+          ...(opts.candidateId ? { candidateId: opts.candidateId } : {}),
           ...(opts.packagePath ? { packagePath: opts.packagePath } : {}),
           ...(opts.candidatePath ? { candidatePath: opts.candidatePath } : {}),
           ...(opts.expectedCandidateDigest
             ? { expectedCandidateDigest: opts.expectedCandidateDigest }
             : {}),
+          ...(opts.verdictPath ? { verdictPath: opts.verdictPath } : {}),
           updateMode: opts.updateMode,
+          ...(opts.expectedBaseDigest ? { expectedBaseDigest: opts.expectedBaseDigest } : {}),
           ...(opts.importInitialRows && opts.importInitialRows.length > 0
             ? { importInitialRows: opts.importInitialRows }
             : {}),

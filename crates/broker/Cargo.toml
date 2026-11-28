@@ -9,6 +9,10 @@ license.workspace = true
 name = "antropic-broker"
 path = "src/bin/antropic_broker.rs"
 
+[features]
+default = []
+e2e = []
+
 [dependencies]
 antropic-contract = { path = "../contract" }
 antropic-storage = { path = "../storage" }

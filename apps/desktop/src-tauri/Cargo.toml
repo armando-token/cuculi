@@ -16,7 +16,7 @@ path = "src/bin/antropic_launcher.rs"
 
 [features]
 default = []
-e2e = []
+e2e = ["antropic-broker/e2e", "antropic-installer/e2e", "antropic-model-router/e2e"]
 
 [dependencies]
 antropic-contract = { path = "../../../crates/contract" }

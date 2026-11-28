@@ -4,6 +4,7 @@ export type OpSlot =
   | "bootstrap"
   | "keychain"
   | "probe"
+  | "privacy"
   | "generate"
   | "evaluate"
   | "install"

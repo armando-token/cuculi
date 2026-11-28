@@ -16,6 +16,7 @@ export const FORBIDDEN_AUTHORITY_KEYS = [
 ] as const;
 
 export type Status = "new" | "approved" | "hold";
+export type FilterField = "category" | "status";
 
 export type Row = {
   id: string;
@@ -41,6 +42,8 @@ export type ReviewPatch = {
 
 export type RecordsListQuery = {
   category?: string;
+  filterField?: FilterField;
+  filterValue?: string;
   cursor?: string;
   limit: number;
 };
@@ -60,6 +63,8 @@ export type FilesImportTableResult = {
 
 export type FilesExportViewQuery = {
   category?: string;
+  filterField?: FilterField;
+  filterValue?: string;
 };
 
 export type FilesExportViewResult = {
@@ -238,11 +243,72 @@ export function validateVersionHandshake(input: unknown): VersionHandshake {
   return { sdkMajor: 1 };
 }
 
+function validateFilterPair(
+  input: Record<string, unknown>,
+  ctx: string,
+): { category?: string; filterField?: FilterField; filterValue?: string } {
+  const hasCategory = input.category !== undefined;
+  const hasField = input.filterField !== undefined;
+  const hasValue = input.filterValue !== undefined;
+
+  if (hasField !== hasValue) {
+    throw new DesktopHostValidationError(
+      `${ctx} filterField and filterValue must be provided together`,
+    );
+  }
+  if (hasCategory && hasField) {
+    throw new DesktopHostValidationError(
+      `${ctx} cannot specify both category and filterField`,
+    );
+  }
+
+  const out: { category?: string; filterField?: FilterField; filterValue?: string } = {};
+  if (hasCategory) {
+    if (
+      typeof input.category !== "string" ||
+      utf8ByteLength(input.category) === 0 ||
+      utf8ByteLength(input.category) > 256
+    ) {
+      throw new DesktopHostValidationError(`${ctx} category must be 1..256 UTF-8 bytes`);
+    }
+    out.category = input.category;
+  }
+  if (hasField && hasValue) {
+    if (input.filterField !== "category" && input.filterField !== "status") {
+      throw new DesktopHostValidationError(
+        `${ctx} unknown filterField '${String(input.filterField)}'`,
+      );
+    }
+    if (
+      typeof input.filterValue !== "string" ||
+      utf8ByteLength(input.filterValue) === 0 ||
+      utf8ByteLength(input.filterValue) > 256
+    ) {
+      throw new DesktopHostValidationError(`${ctx} filterValue must be 1..256 UTF-8 bytes`);
+    }
+    if (
+      input.filterField === "status" &&
+      !(VALID_STATUSES as readonly string[]).includes(input.filterValue)
+    ) {
+      throw new DesktopHostValidationError(
+        `${ctx} invalid status filterValue '${input.filterValue}'`,
+      );
+    }
+    out.filterField = input.filterField;
+    out.filterValue = input.filterValue;
+  }
+  return out;
+}
+
 export function validateRecordsListRequest(input: unknown): RecordsListQuery {
   if (!isPlainObject(input)) {
     throw new DesktopHostValidationError("records.list request must be an object");
   }
-  assertAllowedKeys(input, ["category", "cursor", "limit"], "records.list");
+  assertAllowedKeys(
+    input,
+    ["category", "filterField", "filterValue", "cursor", "limit"],
+    "records.list",
+  );
   if (
     typeof input.limit !== "number" ||
     !Number.isInteger(input.limit) ||
@@ -251,17 +317,8 @@ export function validateRecordsListRequest(input: unknown): RecordsListQuery {
   ) {
     throw new DesktopHostValidationError(`records.list limit must be integer 1..${MAX_LIST_LIMIT}`);
   }
-  const out: RecordsListQuery = { limit: input.limit };
-  if (input.category !== undefined) {
-    if (
-      typeof input.category !== "string" ||
-      utf8ByteLength(input.category) === 0 ||
-      utf8ByteLength(input.category) > 256
-    ) {
-      throw new DesktopHostValidationError("records.list category must be 1..256 UTF-8 bytes");
-    }
-    out.category = input.category;
-  }
+  const filter = validateFilterPair(input, "records.list");
+  const out: RecordsListQuery = { limit: input.limit, ...filter };
   if (input.cursor !== undefined) {
     if (
       typeof input.cursor !== "string" ||
@@ -339,19 +396,8 @@ export function validateFilesExportViewRequest(input: unknown): FilesExportViewQ
   if (!isPlainObject(input)) {
     throw new DesktopHostValidationError("files.exportView request must be an object");
   }
-  assertAllowedKeys(input, ["category"], "files.exportView");
-  const out: FilesExportViewQuery = {};
-  if (input.category !== undefined) {
-    if (
-      typeof input.category !== "string" ||
-      utf8ByteLength(input.category) === 0 ||
-      utf8ByteLength(input.category) > 256
-    ) {
-      throw new DesktopHostValidationError("files.exportView category must be 1..256 UTF-8 bytes");
-    }
-    out.category = input.category;
-  }
-  return out;
+  assertAllowedKeys(input, ["category", "filterField", "filterValue"], "files.exportView");
+  return validateFilterPair(input, "files.exportView");
 }
 
 export function validateAiSuggestRequest(input: unknown): AiSuggestQuery {

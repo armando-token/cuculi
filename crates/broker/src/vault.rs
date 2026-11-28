@@ -99,35 +99,60 @@ pub trait KeychainVault: Send + Sync {
 }
 
 pub fn resolve_default_vault() -> Box<dyn KeychainVault> {
-    let mode = env::var("ANTROPIC_KEYCHAIN_MODE").unwrap_or_default();
-    if env::var_os("ANTROPIC_VAULT_FILE").is_some_and(|v| !v.is_empty())
-        || mode.eq_ignore_ascii_case("file")
-    {
-        return Box::new(IsolatedFileVault::from_env());
-    }
-
-    if cfg!(target_os = "macos") {
-        if env::var("ANTROPIC_KEYCHAIN_LOCKED").as_deref() == Ok("1") {
-            return Box::new(MacOsSecurityVault::from_env());
-        }
-        let has_explicit_kc = env::var_os("ANTROPIC_KEYCHAIN_PATH").is_some_and(|v| !v.is_empty())
-            || env::var("E2E_KEYCHAIN_ACTIVE").as_deref() == Ok("1")
-            || env::var_os("E2E_KEYCHAIN_PATH")
-                .filter(|v| !v.is_empty())
-                .is_some_and(|p| Path::new(&p).exists())
-            || mode.eq_ignore_ascii_case("macos");
-        if has_explicit_kc || macos_user_keychain_available() {
-            return Box::new(MacOsSecurityVault::from_env());
-        }
-    } else if env::var_os("ANTROPIC_KEYCHAIN_PATH").is_some_and(|v| !v.is_empty())
-        || mode.eq_ignore_ascii_case("macos")
+    #[cfg(all(
+        not(debug_assertions),
+        not(feature = "e2e"),
+        not(test),
+        target_os = "macos"
+    ))]
     {
         return Box::new(MacOsSecurityVault::from_env());
     }
 
-    Box::new(IsolatedFileVault::from_env())
+    #[cfg(not(all(
+        not(debug_assertions),
+        not(feature = "e2e"),
+        not(test),
+        target_os = "macos"
+    )))]
+    {
+        let mode = env::var("ANTROPIC_KEYCHAIN_MODE").unwrap_or_default();
+        if env::var_os("ANTROPIC_VAULT_FILE").is_some_and(|v| !v.is_empty())
+            || mode.eq_ignore_ascii_case("file")
+        {
+            return Box::new(IsolatedFileVault::from_env());
+        }
+
+        if cfg!(target_os = "macos") {
+            if env::var("ANTROPIC_KEYCHAIN_LOCKED").as_deref() == Ok("1") {
+                return Box::new(MacOsSecurityVault::from_env());
+            }
+            let has_explicit_kc = env::var_os("ANTROPIC_KEYCHAIN_PATH")
+                .is_some_and(|v| !v.is_empty())
+                || env::var("E2E_KEYCHAIN_ACTIVE").as_deref() == Ok("1")
+                || env::var_os("E2E_KEYCHAIN_PATH")
+                    .filter(|v| !v.is_empty())
+                    .is_some_and(|p| Path::new(&p).exists())
+                || mode.eq_ignore_ascii_case("macos");
+            if has_explicit_kc || macos_user_keychain_available() {
+                return Box::new(MacOsSecurityVault::from_env());
+            }
+        } else if env::var_os("ANTROPIC_KEYCHAIN_PATH").is_some_and(|v| !v.is_empty())
+            || mode.eq_ignore_ascii_case("macos")
+        {
+            return Box::new(MacOsSecurityVault::from_env());
+        }
+
+        Box::new(IsolatedFileVault::from_env())
+    }
 }
 
+#[cfg(not(all(
+    not(debug_assertions),
+    not(feature = "e2e"),
+    not(test),
+    target_os = "macos"
+)))]
 fn macos_user_keychain_available() -> bool {
     if let Some(home) = env::var_os("HOME") {
         let login_kc = PathBuf::from(home)
@@ -148,6 +173,12 @@ fn macos_user_keychain_available() -> bool {
 }
 
 fn check_keychain_unlocked() -> Result<(), BrokerError> {
+    #[cfg(not(all(
+        not(debug_assertions),
+        not(feature = "e2e"),
+        not(test),
+        target_os = "macos"
+    )))]
     if env::var("ANTROPIC_KEYCHAIN_LOCKED").as_deref() == Ok("1") {
         return Err(BrokerError::CapabilityUnavailable {
             reason: DesktopHostErrorReason::UserDenied,

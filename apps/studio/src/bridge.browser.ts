@@ -16,15 +16,24 @@ import type {
   InAppProvider,
   InstallResult,
   InstalledAppRecord,
+  KeychainScope,
   PrivacyReceiptEntry,
   SanitizedBuilderPayload,
   StudioBootstrapDto,
   StudioCancelOperationResult,
   StudioCommandErrorDto,
   StudioErrorCategory,
+  StudioEvaluateCandidateRequest,
+  StudioEvaluateCandidateResult,
+  StudioGenerateOrEditRequest,
+  StudioGenerateOrEditResult,
+  StudioJobStatusRequest,
+  StudioJobStatusResult,
   StudioListInstalledRecordsRequest,
   StudioListInstalledRecordsResult,
   StudioPersistentState,
+  StudioPrivacyPreviewRequest,
+  StudioPrivacyPreviewResult,
   VersionHistoryEntry,
 } from "./types.js";
 
@@ -131,8 +140,12 @@ export class BrowserFixtureBridge implements StudioBridge {
   ): Promise<StudioListInstalledRecordsResult> {
     const app = this.fixtureApps.find((a) => a.installId === req.installId);
     const rows = (this.fixtureRowsByInstall.get(req.installId) ?? []).map((r) => ({ ...r }));
-    const filtered = req.category
-      ? rows.filter((r) => r.category === req.category)
+    const activeField = req.filterField ?? (req.category ? "category" : undefined);
+    const activeVal = req.filterValue ?? req.category;
+    const filtered = activeVal
+      ? rows.filter((r) =>
+          activeField === "status" ? r.status === activeVal : r.category === activeVal,
+        )
       : rows;
     let totalMinor = 0n;
     for (const r of filtered) {
@@ -185,6 +198,42 @@ export class BrowserFixtureBridge implements StudioBridge {
     return {
       ok: true,
       statusText: "Unavailable — repair settings (Builder credential removed).",
+    };
+  }
+
+  async getKeychainStatus(opts: {
+    scope: KeychainScope;
+    provider: BuilderProvider | InAppProvider;
+    destinationLabel?: string;
+  }): Promise<{
+    ok: boolean;
+    configured: boolean;
+    backend: string;
+    unlocked: boolean;
+    statusText: string;
+    category?: StudioErrorCategory;
+  }> {
+    if (opts.provider === "off") {
+      return {
+        ok: true,
+        configured: false,
+        backend: "browser-fixture-memory",
+        unlocked: true,
+        statusText: "In-App AI disabled.",
+      };
+    }
+    const configured =
+      opts.scope === "builder"
+        ? Boolean(this.builderSecret) || opts.provider === "ollama"
+        : Boolean(this.inAppSecret);
+    return {
+      ok: true,
+      configured,
+      backend: "browser-fixture-memory",
+      unlocked: true,
+      statusText: configured
+        ? "Configured (saved in Keychain/memory — masked)"
+        : "Unavailable — enter a credential and click Save Key.",
     };
   }
 
@@ -349,6 +398,121 @@ export class BrowserFixtureBridge implements StudioBridge {
     } finally {
       this.abortedOps.delete(opts.operationId);
     }
+  }
+
+  async previewPrivacyDisclosure(
+    req: StudioPrivacyPreviewRequest,
+  ): Promise<StudioPrivacyPreviewResult> {
+    const provider = req.provider ?? "openai";
+    const endpoint = req.endpoint ?? `https://api.${provider}.com/v1`;
+    const payload: SanitizedBuilderPayload = {
+      archetype: "review-table",
+      entity: "records",
+      goal: req.goal,
+      fields: req.fields.map((f) => ({
+        name: f.name,
+        role: f.role as SanitizedBuilderPayload["fields"][number]["role"],
+        inferredType: f.inferredType,
+      })),
+      realRowsIncluded: 0,
+      syntheticExamples: [{ category: "SampleCategory", amountMinor: "12.34", status: "new" }],
+    };
+    const payloadText = JSON.stringify(payload);
+    const payloadDigest = await sha256TextHex(payloadText);
+    return {
+      ok: true,
+      canceled: Boolean(req.cancel),
+      receiptId: `rcpt-fixture-${Date.now().toString(36)}`,
+      provider,
+      model: req.model ?? "gpt-4o-mini",
+      destination: endpoint,
+      destinationDisplay: req.destinationLabel ? `${req.destinationLabel} (${endpoint})` : endpoint,
+      purpose: req.purpose ?? (req.installId ? "builder-edit" : "builder-generate"),
+      route: provider === "ollama" ? "local" : "cloud",
+      dataCategories: ["goal", "column_headers", "column_types", "synthetic_sample"],
+      realRowsIncluded: 0,
+      estimatedTokens: 4000,
+      estimatedCostUsd: provider === "ollama" ? "$0.0000" : "$0.0030",
+      sanitizedPayload: payload as unknown as Record<string, unknown>,
+      payloadText,
+      payloadDigest,
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    };
+  }
+
+  async generateOrEditAppSpec(
+    req: StudioGenerateOrEditRequest,
+  ): Promise<StudioGenerateOrEditResult> {
+    const base = req.specOverride
+      ? validateAppSpec(req.specOverride)
+      : validateAppSpec(SPEC_V1_1);
+    const specHex = await sha256TextHex(JSON.stringify(base));
+    const candidateId = `cand-${specHex.slice(0, 12)}`;
+    return {
+      ok: true,
+      jobId: `job-${specHex.slice(0, 8)}`,
+      operationId: req.operationId ?? `op-${Date.now().toString(36)}`,
+      status: "succeeded",
+      mode: req.installId ? "edit" : "generate",
+      installId: req.installId ?? createUuidLike(),
+      candidateId,
+      candidateDir: `browser-fixture://candidates/${candidateId}/build`,
+      candidatePackagePath: `browser-fixture://candidates/${candidateId}/${candidateId}.deskpkg`,
+      releaseDigest: `sha256:${specHex}`,
+      specHash: specHex,
+      treeDigest: `sha256:${specHex}`,
+      spec: base as unknown as Record<string, unknown>,
+      provider: req.provider ?? "openai",
+      model: req.model ?? "gpt-4o-mini",
+      endpoint: req.endpoint ?? "https://api.openai.com/v1",
+      settledMicroUsd: req.provider === "ollama" ? 0 : 120,
+      reservationHeld: false,
+      costStatus: "final",
+    };
+  }
+
+  async getJobStatus(req: StudioJobStatusRequest): Promise<StudioJobStatusResult> {
+    return {
+      ok: true,
+      found: true,
+      jobId: req.jobId ?? "job-fixture",
+      operationId: req.operationId ?? "op-fixture",
+      status: "succeeded",
+      mode: "generate",
+      provider: "openai",
+      model: "gpt-4o-mini",
+      destination: "browser-fixture",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  async evaluateCandidate(
+    req: StudioEvaluateCandidateRequest,
+  ): Promise<StudioEvaluateCandidateResult> {
+    const hash = req.expectedSpecHash ?? (await sha256TextHex(req.candidateId));
+    return {
+      ok: true,
+      verdictId: `verd-fixture-${Date.now().toString(36)}`,
+      candidateId: req.candidateId,
+      releaseDigest: `sha256:${hash}`,
+      specHash: hash,
+      treeDigest: `sha256:${hash}`,
+      evaluatorRevision: "cuculi-behavioral-eval-v1",
+      publisherVerified: true,
+      publisherKeyId: "fixture-publisher-key",
+      publisherStatus: "verified publisher",
+      disposition: "ACCEPTED",
+      accepted: true,
+      checksRun: [
+        "deskpkg_signature_and_manifest",
+        "appspec_v1_validation",
+        "behavioral_7row_minor_unit_math",
+      ],
+      summary: "Behavioral evaluation PASSED (3 checks, exact minor-unit arithmetic verified).",
+      verdictPath: `browser-fixture://candidates/${req.candidateId}.verdict.json`,
+      webviewVerified: false,
+    };
   }
 
   async dispatchGenerateAppSpec(opts: {

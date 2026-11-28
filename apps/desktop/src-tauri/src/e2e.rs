@@ -235,6 +235,8 @@ pub fn run_headless_e2e(state: &Arc<HostState>, flags: &E2eFlags) -> Result<(), 
                         &install_id,
                         &RecordsListRequest {
                             category: None,
+                            filter_field: None,
+                            filter_value: None,
                             cursor: None,
                             limit: 50,
                         },
@@ -385,6 +387,8 @@ pub fn run_headless_e2e(state: &Arc<HostState>, flags: &E2eFlags) -> Result<(), 
                         &install_id,
                         &RecordsListRequest {
                             category: None,
+                            filter_field: None,
+                            filter_value: None,
                             cursor: None,
                             limit: 1,
                         },
@@ -455,6 +459,8 @@ fn verify_all_spoofs_rejected(
             install_b,
             &RecordsListRequest {
                 category: None,
+                filter_field: None,
+                filter_value: None,
                 cursor: None,
                 limit: 10,
             },
@@ -564,6 +570,31 @@ fn default_ipc_args_for_command(cmd_name: &str) -> Value {
         "studio_set_local_only_policy" => json!({
             "request": {
                 "enabled": false
+            }
+        }),
+        "studio_privacy_preview" => json!({
+            "request": {
+                "goal": "e2e capability probe",
+                "provider": "openai",
+                "fields": []
+            }
+        }),
+        "studio_generate_or_edit" => json!({
+            "request": {
+                "receiptId": "rcpt-probe",
+                "payloadDigest": "0000",
+                "goal": "e2e capability probe"
+            }
+        }),
+        "studio_job_status" => json!({
+            "request": {
+                "jobId": "job-probe"
+            }
+        }),
+        "studio_evaluate_candidate" => json!({
+            "request": {
+                "candidateId": "cand-probe",
+                "candidatePackagePath": "/nonexistent/cand.deskpkg"
             }
         }),
         "guest_records_list" => json!({ "payloadJson": r#"{"limit":10}"# }),
@@ -1453,6 +1484,8 @@ fn execute_webview_probes_bg(
                 &iid,
                 &RecordsListRequest {
                     category: None,
+                    filter_field: None,
+                    filter_value: None,
                     cursor: None,
                     limit: 50,
                 },
@@ -1539,6 +1572,8 @@ fn execute_webview_probes_bg(
                 &iid,
                 &RecordsListRequest {
                     category: None,
+                    filter_field: None,
+                    filter_value: None,
                     cursor: None,
                     limit: 50,
                 },

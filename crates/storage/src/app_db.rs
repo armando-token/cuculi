@@ -9,7 +9,7 @@ use antropic_contract::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::cursor::{SortKey, decode_cursor, encode_cursor};
+use crate::cursor::{SortKey, decode_cursor_filtered, encode_cursor_filtered};
 use crate::error::StorageError;
 use crate::locks::utc_now_rfc3339;
 use crate::money::CurrencyAccumulator;
@@ -131,12 +131,9 @@ impl AppDatabase {
 
     pub fn records_list(&self, req: &RecordsListRequest) -> Result<Page, StorageError> {
         req.validate()?;
+        let filter = req.resolved_filter()?;
         let cursor_key = match req.cursor.as_deref() {
-            Some(tok) => Some(decode_cursor(
-                tok,
-                &self.install_id,
-                req.category.as_deref(),
-            )?),
+            Some(tok) => Some(decode_cursor_filtered(tok, &self.install_id, filter)?),
             None => None,
         };
 
@@ -538,13 +535,14 @@ fn records_list_with_conn(
     req: &RecordsListRequest,
     cursor: Option<&SortKey>,
 ) -> Result<Page, StorageError> {
+    let filter = req.resolved_filter()?;
     conn.execute_batch("BEGIN DEFERRED")?;
     let res = (|| -> Result<Page, StorageError> {
         let fetch_limit = i64::from(req.limit) + 1;
         let mut page_rows: Vec<(SortKey, Row)> = Vec::new();
 
-        match (req.category.as_deref(), cursor) {
-            (Some(cat), Some(cur)) => {
+        match (filter, cursor) {
+            (Some(("category", cat)), Some(cur)) => {
                 let mut stmt = conn.prepare(
                     "SELECT sort_order, id, category, amount_minor, currency, review_status, reviewer_note, revision
                      FROM records
@@ -557,7 +555,7 @@ fn records_list_with_conn(
                     page_rows.push(extract_row(r)?);
                 }
             }
-            (Some(cat), None) => {
+            (Some(("category", cat)), None) => {
                 let mut stmt = conn.prepare(
                     "SELECT sort_order, id, category, amount_minor, currency, review_status, reviewer_note, revision
                      FROM records
@@ -569,6 +567,37 @@ fn records_list_with_conn(
                 while let Some(r) = qrows.next()? {
                     page_rows.push(extract_row(r)?);
                 }
+            }
+            (Some(("status", st)), Some(cur)) => {
+                let mut stmt = conn.prepare(
+                    "SELECT sort_order, id, category, amount_minor, currency, review_status, reviewer_note, revision
+                     FROM records
+                     WHERE review_status = ?1 AND (sort_order > ?2 OR (sort_order = ?2 AND id > ?3))
+                     ORDER BY sort_order ASC, id ASC
+                     LIMIT ?4",
+                )?;
+                let mut qrows = stmt.query(params![st, cur.sort_order, cur.id, fetch_limit])?;
+                while let Some(r) = qrows.next()? {
+                    page_rows.push(extract_row(r)?);
+                }
+            }
+            (Some(("status", st)), None) => {
+                let mut stmt = conn.prepare(
+                    "SELECT sort_order, id, category, amount_minor, currency, review_status, reviewer_note, revision
+                     FROM records
+                     WHERE review_status = ?1
+                     ORDER BY sort_order ASC, id ASC
+                     LIMIT ?2",
+                )?;
+                let mut qrows = stmt.query(params![st, fetch_limit])?;
+                while let Some(r) = qrows.next()? {
+                    page_rows.push(extract_row(r)?);
+                }
+            }
+            (Some((other, _)), _) => {
+                return Err(StorageError::InvalidData(format!(
+                    "unsupported filterField '{other}'"
+                )));
             }
             (None, Some(cur)) => {
                 let mut stmt = conn.prepare(
@@ -606,7 +635,7 @@ fn records_list_with_conn(
         let next = if has_next {
             page_rows
                 .last()
-                .map(|(sk, _)| encode_cursor(install_id, req.category.as_deref(), sk))
+                .map(|(sk, _)| encode_cursor_filtered(install_id, filter, sk))
                 .transpose()?
         } else {
             None
@@ -614,22 +643,41 @@ fn records_list_with_conn(
 
         // Compute exact filtered totals across the ENTIRE filtered result set in the same snapshot.
         let mut acc = CurrencyAccumulator::new();
-        if let Some(cat) = req.category.as_deref() {
-            let mut stmt =
-                conn.prepare("SELECT currency, amount_minor FROM records WHERE category = ?1")?;
-            let mut trows = stmt.query(params![cat])?;
-            while let Some(r) = trows.next()? {
-                let cur: String = r.get(0)?;
-                let amt: i64 = r.get(1)?;
-                acc.add(&cur, amt)?;
+        match filter {
+            Some(("category", cat)) => {
+                let mut stmt =
+                    conn.prepare("SELECT currency, amount_minor FROM records WHERE category = ?1")?;
+                let mut trows = stmt.query(params![cat])?;
+                while let Some(r) = trows.next()? {
+                    let cur: String = r.get(0)?;
+                    let amt: i64 = r.get(1)?;
+                    acc.add(&cur, amt)?;
+                }
             }
-        } else {
-            let mut stmt = conn.prepare("SELECT currency, amount_minor FROM records")?;
-            let mut trows = stmt.query([])?;
-            while let Some(r) = trows.next()? {
-                let cur: String = r.get(0)?;
-                let amt: i64 = r.get(1)?;
-                acc.add(&cur, amt)?;
+            Some(("status", st)) => {
+                let mut stmt = conn.prepare(
+                    "SELECT currency, amount_minor FROM records WHERE review_status = ?1",
+                )?;
+                let mut trows = stmt.query(params![st])?;
+                while let Some(r) = trows.next()? {
+                    let cur: String = r.get(0)?;
+                    let amt: i64 = r.get(1)?;
+                    acc.add(&cur, amt)?;
+                }
+            }
+            Some((other, _)) => {
+                return Err(StorageError::InvalidData(format!(
+                    "unsupported filterField '{other}'"
+                )));
+            }
+            None => {
+                let mut stmt = conn.prepare("SELECT currency, amount_minor FROM records")?;
+                let mut trows = stmt.query([])?;
+                while let Some(r) = trows.next()? {
+                    let cur: String = r.get(0)?;
+                    let amt: i64 = r.get(1)?;
+                    acc.add(&cur, amt)?;
+                }
             }
         }
 
@@ -787,6 +835,7 @@ fn ensure_app_tables(conn: &Connection) -> Result<(), StorageError> {
         ) STRICT;
         CREATE INDEX IF NOT EXISTS idx_records_sort ON records(sort_order, id);
         CREATE INDEX IF NOT EXISTS idx_records_category_sort ON records(category, sort_order, id);
+        CREATE INDEX IF NOT EXISTS idx_records_status_sort ON records(review_status, sort_order, id);
         CREATE INDEX IF NOT EXISTS idx_records_batch ON records(batch_id);
 
         CREATE TABLE IF NOT EXISTS mutations (

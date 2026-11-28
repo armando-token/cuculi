@@ -172,8 +172,15 @@ async function installStatefulDesktopHost(
 
       (window as unknown as Record<string, unknown>).desktopHost = {
         records: {
-          async list(q: { category?: string; limit: number }) {
-            const filtered = q.category ? state.rows.filter((r) => r.category === q.category) : state.rows;
+          async list(q: { category?: string; filterField?: "category" | "status"; filterValue?: string; limit: number }) {
+            let filtered = state.rows;
+            if (q.category) {
+              filtered = filtered.filter((r) => r.category === q.category);
+            } else if (q.filterField === "category" && q.filterValue) {
+              filtered = filtered.filter((r) => r.category === q.filterValue);
+            } else if (q.filterField === "status" && q.filterValue) {
+              filtered = filtered.filter((r) => r.status === q.filterValue);
+            }
             const totals = computeTotals(filtered);
             return {
               rows: filtered.slice(0, q.limit).map((r) => ({ ...r })),
@@ -208,13 +215,20 @@ async function installStatefulDesktopHost(
             }
             return { batchId: "batch-1", rows: state.rows.length };
           },
-          async exportView(q: { category?: string }) {
+          async exportView(q: { category?: string; filterField?: "category" | "status"; filterValue?: string }) {
             state.exportQueries.push(q);
             if (state.exportCanceled) {
               return { written: 0, canceled: true };
             }
-            const count = q.category ? state.rows.filter((r) => r.category === q.category).length : state.rows.length;
-            return { written: count };
+            let filtered = state.rows;
+            if (q.category) {
+              filtered = filtered.filter((r) => r.category === q.category);
+            } else if (q.filterField === "category" && q.filterValue) {
+              filtered = filtered.filter((r) => r.category === q.filterValue);
+            } else if (q.filterField === "status" && q.filterValue) {
+              filtered = filtered.filter((r) => r.status === q.filterValue);
+            }
+            return { written: filtered.length };
           },
         },
         ai: {
@@ -520,6 +534,58 @@ describeBrowser("@antropic/renderer Chromium DOM, geometry, keyboard & a11y", ()
     expect(footerText).toContain("EUR: -€15.75");
     expect(footerText).toContain("USD: $35.75");
     await assertGeometryAndA11y(pageMulti, [{ width: 1024, height: 768 }]);
+
+    await context.close();
+  }, 30000);
+
+  it("renders status=hold filter with filtered vs all footer scope and reordered columns", async () => {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+
+    const specStatusFiltered = {
+      ...SPEC_V1_1,
+      views: [
+        {
+          id: "ledger",
+          component: "ReviewTable",
+          columns: ["note", "status", "amountMinor", "category"],
+          filter: { field: "status", operator: "equals", optional: true },
+          footer: { aggregate: "sum", field: "amountMinor", scope: "filtered" },
+        },
+      ],
+    };
+
+    const page = await context.newPage();
+    await installStatefulDesktopHost(page, specStatusFiltered, "golden");
+    await page.addInitScript(() => {
+      const st = (window as unknown as { __TEST_HOST_STATE__: { rows: Array<{ id: string; status: string }> } }).__TEST_HOST_STATE__;
+      st.rows[1]!.status = "hold"; // A2 ($20.00)
+      st.rows[2]!.status = "hold"; // A3 ($5.25)
+    });
+    await page.goto(url, { waitUntil: "networkidle" });
+
+    // Column headers must reflect reordered columns (plus Select & Revision & Save)
+    const headers = await page.locator("thead th").allInnerTexts();
+    expect(headers).toEqual(["Select", "Note", "Status", "Amount", "Category", "Revision & Save"]);
+
+    // Status filter control must exist with label "Status" and NOT category-filter
+    expect(await page.locator('[data-testid="status-filter"]').count()).toBe(1);
+    expect(await page.locator('[data-testid="category-filter"]').count()).toBe(0);
+
+    await page.selectOption('[data-testid="status-filter"]', "hold");
+    await page.waitForFunction(() =>
+      (document.querySelector('[data-testid="totals-footer"]')?.textContent ?? "").includes("$25.25"),
+    );
+    expect(await page.locator('[data-testid="totals-footer"]').innerText()).toContain("Filtered Total (2 records)");
+
+    // Export honors status filter
+    await page.click('[data-testid="export-view-btn"]');
+    await page.waitForFunction(() =>
+      (document.querySelector('[data-testid="status-banner"]')?.textContent ?? "").includes("Exported 2 rows"),
+    );
+    const exportQueries = await page.evaluate(
+      () => (window as unknown as { __TEST_HOST_STATE__: { exportQueries: unknown[] } }).__TEST_HOST_STATE__.exportQueries,
+    );
+    expect(exportQueries.at(-1)).toEqual({ filterField: "status", filterValue: "hold" });
 
     await context.close();
   }, 30000);

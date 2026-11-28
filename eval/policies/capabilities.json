@@ -26,7 +26,11 @@
     "studio_list_installed_records",
     "studio_cancel_operation",
     "studio_set_local_only_policy",
-    "studio_install_package"
+    "studio_install_package",
+    "studio_privacy_preview",
+    "studio_generate_or_edit",
+    "studio_job_status",
+    "studio_evaluate_candidate"
   ],
   "windows": {
     "guest": {
@@ -50,7 +54,11 @@
         "deny-studio-list-installed-records",
         "deny-studio-cancel-operation",
         "deny-studio-set-local-only-policy",
-        "deny-studio-install-package"
+        "deny-studio-install-package",
+        "deny-studio-privacy-preview",
+        "deny-studio-generate-or-edit",
+        "deny-studio-job-status",
+        "deny-studio-evaluate-candidate"
       ],
       "forbidden_permissions": [
         "core:default",
@@ -64,7 +72,11 @@
         "allow-studio-list-installed-records",
         "allow-studio-cancel-operation",
         "allow-studio-set-local-only-policy",
-        "allow-studio-install-package"
+        "allow-studio-install-package",
+        "allow-studio-privacy-preview",
+        "allow-studio-generate-or-edit",
+        "allow-studio-job-status",
+        "allow-studio-evaluate-candidate"
       ]
     },
     "preview": {
@@ -88,7 +100,11 @@
         "deny-studio-list-installed-records",
         "deny-studio-cancel-operation",
         "deny-studio-set-local-only-policy",
-        "deny-studio-install-package"
+        "deny-studio-install-package",
+        "deny-studio-privacy-preview",
+        "deny-studio-generate-or-edit",
+        "deny-studio-job-status",
+        "deny-studio-evaluate-candidate"
       ],
       "forbidden_permissions": [
         "core:default",
@@ -102,7 +118,11 @@
         "allow-studio-list-installed-records",
         "allow-studio-cancel-operation",
         "allow-studio-set-local-only-policy",
-        "allow-studio-install-package"
+        "allow-studio-install-package",
+        "allow-studio-privacy-preview",
+        "allow-studio-generate-or-edit",
+        "allow-studio-job-status",
+        "allow-studio-evaluate-candidate"
       ]
     },
     "studio": {
@@ -121,6 +141,10 @@
         "allow-studio-cancel-operation",
         "allow-studio-set-local-only-policy",
         "allow-studio-install-package",
+        "allow-studio-privacy-preview",
+        "allow-studio-generate-or-edit",
+        "allow-studio-job-status",
+        "allow-studio-evaluate-candidate",
         "allow-guest-records-list",
         "allow-guest-records-update",
         "allow-guest-files-import-table",

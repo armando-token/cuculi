@@ -225,6 +225,18 @@
           "markdownDescription": "Enables the studio_cancel_operation command without any pre-configured scope."
         },
         {
+          "description": "Enables the studio_evaluate_candidate command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-evaluate-candidate",
+          "markdownDescription": "Enables the studio_evaluate_candidate command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_generate_or_edit command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-generate-or-edit",
+          "markdownDescription": "Enables the studio_generate_or_edit command without any pre-configured scope."
+        },
+        {
           "description": "Enables the studio_get_bootstrap command without any pre-configured scope.",
           "type": "string",
           "const": "allow-studio-get-bootstrap",
@@ -241,6 +253,12 @@
           "type": "string",
           "const": "allow-studio-install-package",
           "markdownDescription": "Enables the studio_install_package command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_job_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-job-status",
+          "markdownDescription": "Enables the studio_job_status command without any pre-configured scope."
         },
         {
           "description": "Enables the studio_keychain_delete command without any pre-configured scope.",
@@ -265,6 +283,12 @@
           "type": "string",
           "const": "allow-studio-list-installed-records",
           "markdownDescription": "Enables the studio_list_installed_records command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_privacy_preview command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-privacy-preview",
+          "markdownDescription": "Enables the studio_privacy_preview command without any pre-configured scope."
         },
         {
           "description": "Enables the studio_probe_endpoint command without any pre-configured scope.",
@@ -327,6 +351,18 @@
           "markdownDescription": "Denies the studio_cancel_operation command without any pre-configured scope."
         },
         {
+          "description": "Denies the studio_evaluate_candidate command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-evaluate-candidate",
+          "markdownDescription": "Denies the studio_evaluate_candidate command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_generate_or_edit command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-generate-or-edit",
+          "markdownDescription": "Denies the studio_generate_or_edit command without any pre-configured scope."
+        },
+        {
           "description": "Denies the studio_get_bootstrap command without any pre-configured scope.",
           "type": "string",
           "const": "deny-studio-get-bootstrap",
@@ -343,6 +379,12 @@
           "type": "string",
           "const": "deny-studio-install-package",
           "markdownDescription": "Denies the studio_install_package command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_job_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-job-status",
+          "markdownDescription": "Denies the studio_job_status command without any pre-configured scope."
         },
         {
           "description": "Denies the studio_keychain_delete command without any pre-configured scope.",
@@ -367,6 +409,12 @@
           "type": "string",
           "const": "deny-studio-list-installed-records",
           "markdownDescription": "Denies the studio_list_installed_records command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_privacy_preview command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-privacy-preview",
+          "markdownDescription": "Denies the studio_privacy_preview command without any pre-configured scope."
         },
         {
           "description": "Denies the studio_probe_endpoint command without any pre-configured scope.",

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-studio-privacy-preview"
+description = "Enables the studio_privacy_preview command without any pre-configured scope."
+commands.allow = ["studio_privacy_preview"]
+
+[[permission]]
+identifier = "deny-studio-privacy-preview"
+description = "Denies the studio_privacy_preview command without any pre-configured scope."
+commands.deny = ["studio_privacy_preview"]

@@ -3,14 +3,14 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use antropic_broker::resolve_default_vault;
+use antropic_broker::{BrokerError, resolve_default_vault};
 use antropic_contract::manifest::validate_allowed_payload_path;
 use antropic_contract::{
-    ActionSpec, AppSpecV1, Capability, DataCompatibility, FilterOperator, FilterSpec,
-    FooterAggregate, FooterScope, FooterSpec, PackageManifest, build_deskpkg,
+    ActionSpec, AppSpecV1, Capability, DataCompatibility, DesktopHostErrorReason, FilterOperator,
+    FilterSpec, FooterAggregate, FooterScope, FooterSpec, PackageManifest, build_deskpkg,
     parse_and_validate_app_spec, read_and_verify_deskpkg_file, sha256_hex,
 };
-use antropic_storage::{DataRoot, open_writer};
+use antropic_storage::{DataRoot, RegistryDb, open_writer};
 use ed25519_dalek::SigningKey;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::budget::{ensure_registry, utc_now_rfc3339};
 use crate::error::{RouterError, RouterErrorCode};
-use crate::providers::is_isolated_vault_active;
+use crate::evaluator::EVALUATOR_REVISION;
 
 const RENDERER_INDEX_HTML: &[u8] = include_bytes!("../../../packages/renderer/dist/index.html");
 const RENDERER_INDEX_JS: &[u8] = include_bytes!("../../../packages/renderer/dist/assets/index.js");
@@ -27,6 +27,10 @@ const RENDERER_STYLE_CSS: &[u8] =
     include_bytes!("../../../packages/renderer/dist/assets/style.css");
 const DETERMINISTIC_ICON_PNG: &[u8] =
     include_bytes!("../../../templates/csv-review/v1.0.0/assets/icon.png");
+
+pub(crate) fn embedded_renderer_assets() -> (&'static [u8], &'static [u8], &'static [u8]) {
+    (RENDERER_INDEX_HTML, RENDERER_INDEX_JS, RENDERER_STYLE_CSS)
+}
 
 const DEFAULT_CSV_REVIEW_SPEC: &str = r#"{
   "specVersion": 1,
@@ -61,6 +65,13 @@ pub enum TemplateOp {
         operator: String,
         #[serde(default = "default_true")]
         optional: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemoveFilter { view_id: String },
+    #[serde(rename_all = "camelCase")]
+    ReorderColumns {
+        view_id: String,
+        columns: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
     SetFooter {
@@ -180,6 +191,39 @@ pub fn apply_template_ops(
                     operator: op_enum,
                     optional,
                 });
+            }
+            TemplateOp::RemoveFilter { view_id } => {
+                let view = spec
+                    .views
+                    .iter_mut()
+                    .find(|v| v.id == view_id)
+                    .ok_or_else(|| {
+                        RouterError::validation(format!("view '{view_id}' not found in AppSpec"))
+                    })?;
+                view.filter = None;
+            }
+            TemplateOp::ReorderColumns { view_id, columns } => {
+                if columns.is_empty() {
+                    return Err(RouterError::validation(
+                        "reorderColumns requires non-empty columns list",
+                    ));
+                }
+                let view = spec
+                    .views
+                    .iter_mut()
+                    .find(|v| v.id == view_id)
+                    .ok_or_else(|| {
+                        RouterError::validation(format!("view '{view_id}' not found in AppSpec"))
+                    })?;
+                let current_set: HashSet<&str> = view.columns.iter().map(String::as_str).collect();
+                let next_set: HashSet<&str> = columns.iter().map(String::as_str).collect();
+                if columns.len() != view.columns.len() || current_set != next_set {
+                    return Err(RouterError::validation(format!(
+                        "reorderColumns must be an exact permutation of view columns {:?}",
+                        view.columns
+                    )));
+                }
+                view.columns = columns;
             }
             TemplateOp::SetFooter {
                 view_id,
@@ -962,13 +1006,52 @@ pub fn edit_and_compile(
     compile_res
 }
 
+pub fn load_active_spec_for_install(
+    data_root: &DataRoot,
+    install_id: &str,
+) -> Result<(String, AppSpecV1), RouterError> {
+    let reg = RegistryDb::open(data_root)?;
+    let install = reg
+        .get_install(install_id)?
+        .ok_or_else(|| RouterError::validation(format!("install '{install_id}' not found")))?;
+    if install.install_state == "UNINSTALLED" {
+        return Err(RouterError::validation(format!(
+            "install '{install_id}' is uninstalled"
+        )));
+    }
+    let active_digest = install.active_digest.ok_or_else(|| {
+        RouterError::validation(format!("install '{install_id}' has no active digest"))
+    })?;
+    let spec_path = data_root
+        .app_version_dir(install_id, &active_digest)?
+        .join("app")
+        .join("spec.json");
+    let raw_spec = fs::read_to_string(&spec_path).map_err(|e| {
+        RouterError::storage(format!(
+            "missing active app/spec.json for install '{install_id}' digest '{active_digest}': {e}"
+        ))
+    })?;
+    let spec = parse_and_validate_app_spec(&raw_spec)?;
+    Ok((active_digest, spec))
+}
+
 pub fn sign_preview_verdict(pkg_path: &Path, out_path: &Path) -> Result<Value, RouterError> {
     let verified = read_and_verify_deskpkg_file(pkg_path)?;
     let verdict_digest = sha256_hex(verified.release_digest.as_bytes());
     let created_at = utc_now_rfc3339();
+    let mut checks_run = vec!["deskpkg_signature_and_manifest".to_owned()];
+    if let Some(spec_bytes) = verified.files.get("app/spec.json")
+        && let Ok(spec_str) = std::str::from_utf8(spec_bytes)
+    {
+        let _ = parse_and_validate_app_spec(spec_str)?;
+        checks_run.push("appspec_v1_validation".to_owned());
+    }
     let payload = json!({
         "ok": true,
         "releaseDigest": verified.release_digest,
+        "evaluatorRevision": EVALUATOR_REVISION,
+        "disposition": "ACCEPTED",
+        "checksRun": checks_run,
         "accepted": true,
         "verdictDigest": verdict_digest,
         "createdAt": created_at,
@@ -985,38 +1068,67 @@ pub fn sign_preview_verdict(pkg_path: &Path, out_path: &Path) -> Result<Value, R
     Ok(json!({
         "ok": true,
         "releaseDigest": verified.release_digest,
+        "evaluatorRevision": EVALUATOR_REVISION,
+        "disposition": "ACCEPTED",
         "verdictDigest": verdict_digest,
     }))
 }
 
-fn generate_ephemeral_signing_key() -> Result<SigningKey, RouterError> {
+#[derive(Debug, Clone, Default)]
+pub struct SignCandidateMetadata {
+    pub app_id: Option<String>,
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub data_family: Option<String>,
+    pub schema_min_read: Option<u32>,
+    pub schema_write_version: Option<u32>,
+}
+
+fn generate_random_signing_key() -> Result<SigningKey, RouterError> {
     let mut seed = [0u8; 32];
     let mut f = File::open("/dev/urandom")?;
     f.read_exact(&mut seed)?;
     Ok(SigningKey::from_bytes(&seed))
 }
 
-fn obtain_author_signing_key() -> Result<SigningKey, RouterError> {
-    if is_isolated_vault_active() {
-        let vault = resolve_default_vault();
-        if let Ok(Some(hex_seed)) = vault.get_secret("antropic.author.ed25519", "default")
-            && let Ok(bytes) = hex::decode(hex_seed.trim())
-            && bytes.len() == 32
-        {
+fn map_author_vault_error(err: BrokerError) -> RouterError {
+    match err {
+        BrokerError::CapabilityUnavailable {
+            reason: DesktopHostErrorReason::UserDenied,
+            message,
+        } => RouterError::from(BrokerError::CapabilityUnavailable {
+            reason: DesktopHostErrorReason::UserDenied,
+            message,
+        }),
+        other => RouterError::from(other),
+    }
+}
+
+pub fn obtain_author_signing_key() -> Result<SigningKey, RouterError> {
+    let vault = resolve_default_vault();
+    match vault.get_secret("antropic.author.ed25519", "default") {
+        Ok(Some(hex_seed)) => {
+            let bytes = hex::decode(hex_seed.trim()).map_err(|e| {
+                RouterError::validation(format!("stored author signing key invalid hex: {e}"))
+            })?;
             let arr: [u8; 32] = bytes.try_into().map_err(|_| {
                 RouterError::validation("stored author key did not decode to 32 bytes")
             })?;
-            return Ok(SigningKey::from_bytes(&arr));
+            Ok(SigningKey::from_bytes(&arr))
         }
-        let key = generate_ephemeral_signing_key()?;
-        let _ = vault.set_secret(
-            "antropic.author.ed25519",
-            "default",
-            &hex::encode(key.to_bytes()),
-        );
-        return Ok(key);
+        Ok(None) => {
+            let key = generate_random_signing_key()?;
+            vault
+                .set_secret(
+                    "antropic.author.ed25519",
+                    "default",
+                    &hex::encode(key.to_bytes()),
+                )
+                .map_err(map_author_vault_error)?;
+            Ok(key)
+        }
+        Err(err) => Err(map_author_vault_error(err)),
     }
-    generate_ephemeral_signing_key()
 }
 
 pub fn sign_candidate(
@@ -1025,6 +1137,29 @@ pub fn sign_candidate(
     digest_override: Option<&str>,
     out_pkg: &Path,
 ) -> Result<Value, RouterError> {
+    sign_candidate_with_metadata(
+        data_root,
+        dir,
+        digest_override,
+        out_pkg,
+        &SignCandidateMetadata::default(),
+    )
+}
+
+pub fn sign_candidate_with_metadata(
+    data_root: &DataRoot,
+    dir: &Path,
+    digest_override: Option<&str>,
+    out_pkg: &Path,
+    meta: &SignCandidateMetadata,
+) -> Result<Value, RouterError> {
+    #[cfg(all(not(debug_assertions), not(feature = "e2e"), not(test)))]
+    if digest_override.is_some() {
+        return Err(RouterError::validation(
+            "digest_override is disabled in release builds",
+        ));
+    }
+
     let tree = sha256_tree(dir)?;
     let computed_digest = sha256_tree_digest(&tree)?;
     if let Some(expected) = digest_override
@@ -1069,19 +1204,31 @@ pub fn sign_candidate(
     }
 
     let signing_key = obtain_author_signing_key()?;
+    let app_id = meta
+        .app_id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let name = meta
+        .name
+        .clone()
+        .unwrap_or_else(|| "Generated App".to_owned());
+    let version = meta.version.clone().unwrap_or_else(|| "1.0.0".to_owned());
     let manifest = PackageManifest {
         format: 1,
-        app_id: Uuid::new_v4().to_string(),
-        name: "Generated App".to_owned(),
-        version: "1.0.0".to_owned(),
+        app_id: app_id.clone(),
+        name,
+        version: version.clone(),
         host_range: ">=0.1.0 <0.2.0".to_owned(),
         sdk_major: 1,
         entry: "app/index.html".to_owned(),
         publisher_key_id: String::new(),
         data: DataCompatibility {
-            family: "review".to_owned(),
-            min_read: 1,
-            write_version: 1,
+            family: meta
+                .data_family
+                .clone()
+                .unwrap_or_else(|| "review".to_owned()),
+            min_read: meta.schema_min_read.unwrap_or(1),
+            write_version: meta.schema_write_version.unwrap_or(1),
         },
         capabilities,
         files: Vec::new(),
@@ -1098,6 +1245,10 @@ pub fn sign_candidate(
     Ok(json!({
         "ok": true,
         "outPath": out_pkg.display().to_string(),
+        "appId": app_id,
+        "version": version,
+        "publisherKeyId": verified.manifest.publisher_key_id,
+        "treeDigest": computed_digest,
         "releaseDigest": verified.release_digest,
     }))
 }

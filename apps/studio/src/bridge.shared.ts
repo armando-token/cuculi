@@ -9,6 +9,7 @@ import type {
   InAppProvider,
   InferredColumnSchema,
   InstallResult,
+  KeychainScope,
   LocalModelTag,
   PrivacyReceiptEntry,
   SanitizedBuilderPayload,
@@ -17,9 +18,17 @@ import type {
   StudioCancelOperationResult,
   StudioCommandErrorDto,
   StudioErrorCategory,
+  StudioEvaluateCandidateRequest,
+  StudioEvaluateCandidateResult,
+  StudioGenerateOrEditRequest,
+  StudioGenerateOrEditResult,
+  StudioJobStatusRequest,
+  StudioJobStatusResult,
   StudioListInstalledRecordsRequest,
   StudioListInstalledRecordsResult,
   StudioPersistentState,
+  StudioPrivacyPreviewRequest,
+  StudioPrivacyPreviewResult,
   TargetColumnRole,
 } from "./types.js";
 
@@ -442,6 +451,11 @@ export interface StudioBridge {
     provider: BuilderProvider,
     destinationLabel: string,
   ): Promise<{ ok: boolean; statusText: string; category?: StudioErrorCategory }>;
+  getKeychainStatus(opts: {
+    scope: KeychainScope;
+    provider: BuilderProvider | InAppProvider;
+    destinationLabel?: string;
+  }): Promise<{ ok: boolean; configured: boolean; backend: string; unlocked: boolean; statusText: string; category?: StudioErrorCategory }>;
   saveInAppKey(
     secret: string,
     provider: InAppProvider,
@@ -461,6 +475,16 @@ export interface StudioBridge {
     destinationLabel: string;
     pendingSecret?: string;
   }): Promise<{ ok: boolean; statusText: string; category?: StudioErrorCategory }>;
+  previewPrivacyDisclosure(
+    req: StudioPrivacyPreviewRequest,
+  ): Promise<StudioPrivacyPreviewResult>;
+  generateOrEditAppSpec(
+    req: StudioGenerateOrEditRequest,
+  ): Promise<StudioGenerateOrEditResult>;
+  getJobStatus(req: StudioJobStatusRequest): Promise<StudioJobStatusResult>;
+  evaluateCandidate(
+    req: StudioEvaluateCandidateRequest,
+  ): Promise<StudioEvaluateCandidateResult>;
   dispatchGenerateAppSpec(opts: {
     operationId?: string;
     provider: BuilderProvider;
@@ -477,9 +501,13 @@ export interface StudioBridge {
     candidateMode: CandidateMode;
     updateMode: boolean;
     recordCount: number;
+    installId?: string;
+    candidateId?: string;
     packagePath?: string;
     candidatePath?: string;
     expectedCandidateDigest?: string;
+    verdictPath?: string;
+    expectedBaseDigest?: string;
     importInitialRows?: Row[];
     importBatchId?: string;
   }): Promise<InstallResult>;

@@ -2,9 +2,10 @@ use std::fs::{self, File};
 use std::path::Path;
 
 use antropic_broker::{Redactor, resolve_default_vault};
-use antropic_contract::sha256_hex;
+use antropic_contract::{canonicalize_jcs_bytes, parse_strict_json, sha256_hex};
 use antropic_storage::{DataRoot, PrivacyReceiptRecord, open_writer, preview_csv_file};
 use rusqlite::params;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
@@ -17,11 +18,12 @@ use crate::budget::{
 use crate::error::RouterError;
 use crate::providers::{
     VerifiedLocalEngine, build_no_proxy_client, check_local_only_endpoint,
-    dispatch_inference_request, keychain_account_for_scope, load_local_only_state,
-    normalize_provider_key, vault_service_for_provider,
+    default_endpoint_for_provider, dispatch_inference_request, keychain_account_for_scope,
+    load_local_only_state, normalize_provider_key, vault_service_for_provider,
 };
 use crate::tariffs::{
-    default_model_for_provider, is_local_provider, lookup_tariff, price_from_tariff,
+    default_model_for_provider, estimate_worst_case, is_local_provider, lookup_tariff,
+    price_from_tariff,
 };
 
 pub fn policy_set_local_only(
@@ -133,6 +135,7 @@ pub fn privacy_preview_builder(
         expires_at: expires_at.clone(),
         consumed: false,
         created_at,
+        grant_epoch: None,
     };
     reg.record_privacy_receipt(&rec)?;
 
@@ -144,10 +147,267 @@ pub fn privacy_preview_builder(
         "destination": endpoint,
         "purpose": "builder-generate",
         "dataCategories": ["goal", "column_headers", "column_types", "synthetic_sample"],
+        "realRowsIncluded": 0,
         "payloadText": payload_text,
         "payloadDigest": payload_digest,
         "expiresAt": expires_at,
     }))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivacyPreviewSchemaField {
+    pub name: String,
+    pub role: String,
+    pub inferred_type: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PrivacyPreviewSchemaInput {
+    pub install_id: Option<String>,
+    pub goal: String,
+    pub fields: Vec<PrivacyPreviewSchemaField>,
+    pub provider: String,
+    pub model: Option<String>,
+    pub endpoint: Option<String>,
+    pub destination_label: Option<String>,
+    pub purpose: Option<String>,
+    pub ttl_seconds: Option<u64>,
+    pub cancel: bool,
+}
+
+fn synthetic_value_for_role(role: &str, inferred_type: &str, idx: usize) -> String {
+    match role {
+        "amountMinor" => "12.34".to_owned(),
+        "status" => "new".to_owned(),
+        "currency" => "USD".to_owned(),
+        "category" => "SampleCategory".to_owned(),
+        "id" => format!("SYNTH-{:03}", idx + 1),
+        "note" => "Synthetic example note".to_owned(),
+        _ => synthetic_value_for_type(inferred_type, idx),
+    }
+}
+
+pub fn build_canonical_builder_disclosure_payload(
+    goal: &str,
+    fields: &[PrivacyPreviewSchemaField],
+) -> Result<(Value, String, String), RouterError> {
+    let scrubbed_goal = scrub_diagnostic_text(goal).trim().to_owned();
+    let effective_goal = if scrubbed_goal.is_empty() {
+        "Build a verified offline ReviewTable application.".to_owned()
+    } else {
+        scrubbed_goal
+    };
+
+    let effective_fields: Vec<PrivacyPreviewSchemaField> = if fields.is_empty() {
+        vec![
+            PrivacyPreviewSchemaField {
+                name: "category".to_owned(),
+                role: "category".to_owned(),
+                inferred_type: "text".to_owned(),
+            },
+            PrivacyPreviewSchemaField {
+                name: "amount".to_owned(),
+                role: "amountMinor".to_owned(),
+                inferred_type: "money (USD, scale=2)".to_owned(),
+            },
+            PrivacyPreviewSchemaField {
+                name: "status".to_owned(),
+                role: "status".to_owned(),
+                inferred_type: "enum [new, approved, hold]".to_owned(),
+            },
+            PrivacyPreviewSchemaField {
+                name: "note".to_owned(),
+                role: "note".to_owned(),
+                inferred_type: "text (editable)".to_owned(),
+            },
+        ]
+    } else {
+        fields.to_vec()
+    };
+
+    let mut synthetic_row = Map::new();
+    let mut fields_json = Vec::with_capacity(effective_fields.len());
+    for (idx, f) in effective_fields.iter().enumerate() {
+        synthetic_row.insert(
+            f.name.clone(),
+            Value::String(synthetic_value_for_role(&f.role, &f.inferred_type, idx)),
+        );
+        fields_json.push(json!({
+            "inferredType": f.inferred_type,
+            "name": f.name,
+            "role": f.role,
+        }));
+    }
+
+    let payload_val = json!({
+        "archetype": "review-table",
+        "entity": "records",
+        "fields": fields_json,
+        "goal": effective_goal,
+        "realRowsIncluded": 0,
+        "syntheticExamples": [Value::Object(synthetic_row)],
+    });
+    let raw_str = serde_json::to_string(&payload_val)
+        .map_err(|e| RouterError::validation(format!("payload serialize error: {e}")))?;
+    let strict = parse_strict_json(&raw_str)?;
+    let canonical_bytes = canonicalize_jcs_bytes(&strict)?;
+    let payload_text = String::from_utf8(canonical_bytes)
+        .map_err(|e| RouterError::validation(format!("canonical payload UTF-8 error: {e}")))?;
+    let payload_digest = sha256_hex(payload_text.as_bytes());
+    Ok((payload_val, payload_text, payload_digest))
+}
+
+pub fn privacy_preview_builder_from_schema(
+    data_root: &DataRoot,
+    input: PrivacyPreviewSchemaInput,
+) -> Result<Value, RouterError> {
+    let norm_provider = normalize_provider_key(&input.provider);
+    let model = input
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_model_for_provider(&norm_provider))
+        .to_owned();
+    let endpoint = match input
+        .endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(ep) => ep.trim_end_matches('/').to_owned(),
+        None => default_endpoint_for_provider(&norm_provider)?.to_owned(),
+    };
+    let purpose = input
+        .purpose
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if input.install_id.is_some() {
+            "builder-edit"
+        } else {
+            "builder-generate"
+        })
+        .to_owned();
+
+    let (payload_val, payload_text, payload_digest) =
+        build_canonical_builder_disclosure_payload(&input.goal, &input.fields)?;
+
+    if !input.cancel {
+        check_local_only_endpoint(
+            data_root,
+            input.install_id.as_deref(),
+            &norm_provider,
+            &endpoint,
+        )?;
+    }
+
+    let _tariff = lookup_tariff(&norm_provider, &model)?;
+    let est = estimate_worst_case(&norm_provider, &model, 4000, 4000, 30_000)?;
+    let estimated_cost_usd = format!("${:.4}", (est.worst_case_micro_usd as f64) / 1_000_000.0);
+
+    let reg = ensure_registry(data_root)?;
+    let grant_epoch = match input.install_id.as_deref() {
+        Some(iid) => Some(reg.get_grant_epoch(iid)?),
+        None => None,
+    };
+
+    let receipt_id = format!("rcpt-{}", Uuid::new_v4());
+    let request_id = format!("req-{}", Uuid::new_v4());
+    let now = OffsetDateTime::now_utc();
+    let ttl = i64::try_from(input.ttl_seconds.unwrap_or(300).clamp(1, 3600)).unwrap_or(300);
+    let expires_at = (now + Duration::seconds(ttl))
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| utc_now_rfc3339());
+    let created_at = now.format(&Rfc3339).unwrap_or_else(|_| utc_now_rfc3339());
+
+    let decision = if input.cancel { "cancel" } else { "send_once" };
+    let route = if input.cancel {
+        "none"
+    } else if is_local_provider(&norm_provider) {
+        "local"
+    } else {
+        "cloud"
+    };
+
+    let rec = PrivacyReceiptRecord {
+        receipt_id: receipt_id.clone(),
+        install_id: input.install_id.clone(),
+        request_id,
+        scope: "cloud_builder".to_owned(),
+        provider: norm_provider.clone(),
+        model: model.clone(),
+        destination: endpoint.clone(),
+        purpose: purpose.clone(),
+        payload_digest: payload_digest.clone(),
+        decision: decision.to_owned(),
+        route: route.to_owned(),
+        expires_at: expires_at.clone(),
+        consumed: false,
+        created_at,
+        grant_epoch,
+    };
+    reg.record_privacy_receipt(&rec)?;
+
+    let destination_display = input
+        .destination_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|lbl| format!("{lbl} ({endpoint})"))
+        .unwrap_or_else(|| endpoint.clone());
+
+    Ok(json!({
+        "ok": true,
+        "canceled": input.cancel,
+        "receiptId": receipt_id,
+        "provider": norm_provider,
+        "model": model,
+        "destination": endpoint,
+        "destinationDisplay": destination_display,
+        "purpose": purpose,
+        "route": route,
+        "dataCategories": ["goal", "column_headers", "column_types", "synthetic_sample"],
+        "realRowsIncluded": 0,
+        "estimatedTokens": 4000,
+        "estimatedCostUsd": estimated_cost_usd,
+        "sanitizedPayload": payload_val,
+        "payloadText": payload_text,
+        "payloadDigest": payload_digest,
+        "expiresAt": expires_at,
+        "grantEpoch": grant_epoch,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn verify_and_consume_builder_receipt(
+    data_root: &DataRoot,
+    receipt_id: &str,
+    expected_payload_digest: &str,
+    provider: &str,
+    model: &str,
+    endpoint: &str,
+    install_id: Option<&str>,
+) -> Result<PrivacyReceiptRecord, RouterError> {
+    let norm_provider = normalize_provider_key(provider);
+    let norm_endpoint = endpoint.trim().trim_end_matches('/');
+    check_local_only_endpoint(data_root, install_id, &norm_provider, norm_endpoint)?;
+    let reg = ensure_registry(data_root)?;
+    let current_grant_epoch = match install_id {
+        Some(iid) => Some(reg.get_grant_epoch(iid)?),
+        None => None,
+    };
+    reg.consume_privacy_receipt_atomic(
+        receipt_id,
+        expected_payload_digest,
+        &norm_provider,
+        norm_endpoint,
+        model,
+        install_id,
+        current_grant_epoch,
+    )
+    .map_err(|e| RouterError::validation(e.to_string()).with_reason("CONSENT_EXPIRED"))
 }
 
 pub fn privacy_edit_preview(
@@ -199,6 +459,18 @@ pub async fn privacy_dispatch(
     override_purpose: Option<&str>,
     simulate_clock_advance_sec: Option<i64>,
 ) -> Result<Value, RouterError> {
+    #[cfg(all(not(debug_assertions), not(feature = "e2e"), not(test)))]
+    if override_payload.is_some()
+        || override_endpoint.is_some()
+        || override_provider.is_some()
+        || override_purpose.is_some()
+        || simulate_clock_advance_sec.is_some()
+    {
+        return Err(RouterError::validation(
+            "privacy_dispatch override and clock-simulation parameters are disabled in release builds",
+        ));
+    }
+
     if !approve {
         return Err(RouterError::validation(
             "privacy dispatch requires explicit --approve",
@@ -349,6 +621,7 @@ pub async fn in_app_suggest(
             expires_at,
             consumed: false,
             created_at,
+            grant_epoch: None,
         };
         reg.record_privacy_receipt(&rec)?;
         return Ok(json!({
@@ -412,6 +685,7 @@ pub async fn in_app_suggest(
         expires_at,
         consumed: false,
         created_at,
+        grant_epoch: None,
     };
     reg.record_privacy_receipt(&rec)?;
 

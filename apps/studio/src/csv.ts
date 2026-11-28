@@ -362,9 +362,13 @@ export function parseSpreadsheetContent(
   };
 }
 
-export function computePageTotals(rows: readonly Row[], categoryFilter = ""): Page {
-  const filtered = categoryFilter
-    ? rows.filter((r) => r.category === categoryFilter)
+export function computePageTotals(
+  rows: readonly Row[],
+  filterValue = "",
+  filterField: "category" | "status" = "category",
+): Page {
+  const filtered = filterValue
+    ? rows.filter((r) => (filterField === "status" ? r.status === filterValue : r.category === filterValue))
     : [...rows];
   const byCur: Record<string, bigint> = {};
   for (const r of filtered) {

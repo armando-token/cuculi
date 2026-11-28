@@ -29,6 +29,7 @@ import {
   sha256TextHex,
 } from "./specs.js";
 import type {
+  ActiveCandidateState,
   BuilderProvider,
   CandidateMode,
   DelimiterOption,
@@ -42,6 +43,7 @@ import type {
   StudioErrorCategory,
   StudioGrantDto,
   StudioPersistentState,
+  StudioPrivacyPreviewResult,
   TargetColumnRole,
   VersionHistoryEntry,
 } from "./types.js";
@@ -124,7 +126,12 @@ export function App() {
   const [showPayloadPreview, setShowPayloadPreview] = useState<boolean>(false);
   const [showPrivacyModal, setShowPrivacyModal] = useState<boolean>(false);
   const [modalReceiptDigest, setModalReceiptDigest] = useState<string>("sha256:pending");
+  const [privacyPreview, setPrivacyPreview] = useState<StudioPrivacyPreviewResult | null>(null);
+  const [activeCandidate, setActiveCandidate] = useState<ActiveCandidateState | null>(null);
+  const [editingInstallId, setEditingInstallId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const providerStatusSeqRef = useRef<number>(0);
+  const prevProviderRouteRef = useRef<string | null>(null);
 
   // Screen 3 Draft Preview (isolated ephemeral copy)
   const [draftSpec, setDraftSpec] = useState<AppSpecV1>(() =>
@@ -309,6 +316,31 @@ export function App() {
     // Mount bootstrap only; subsequent updates refresh explicitly via hydrateFromHost.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bridge.isAvailable]);
+
+  useEffect(() => {
+    const routeKey = `${persistent.builderProvider}|${persistent.destinationLabel.trim()}`;
+    if (prevProviderRouteRef.current === null) {
+      prevProviderRouteRef.current = routeKey;
+      return;
+    }
+    if (prevProviderRouteRef.current === routeKey || !bridge.isAvailable) return;
+    prevProviderRouteRef.current = routeKey;
+    const seq = ++providerStatusSeqRef.current;
+    void bridge
+      .getKeychainStatus({
+        scope: "builder",
+        provider: persistent.builderProvider,
+        destinationLabel: persistent.destinationLabel,
+      })
+      .then((res) => {
+        if (seq !== providerStatusSeqRef.current) return;
+        setBuilderStatus(res.statusText);
+        setBuilderStatusErr(!res.ok || (!res.configured && persistent.builderProvider !== "ollama"));
+      })
+      .catch(() => {
+        // Keep current banner on transient status lookup failure.
+      });
+  }, [bridge, persistent.builderProvider, persistent.destinationLabel]);
 
   const activeScreen = persistent.activeScreen;
   const activeLocalModel = LOCAL_MODEL_CATALOG[persistent.localModel];
@@ -598,6 +630,8 @@ export function App() {
     const file = ev.target.files?.[0];
     if (!file) return;
     const startEpoch = guardsRef.current.bumpDraftEpoch();
+    setActiveCandidate(null);
+    setPrivacyPreview(null);
     try {
       const buf = await file.arrayBuffer();
       if (guardsRef.current.draftEpoch !== startEpoch) return;
@@ -615,6 +649,8 @@ export function App() {
 
   const handleDelimiterChange = (nextDelim: DelimiterOption) => {
     guardsRef.current.bumpDraftEpoch();
+    setActiveCandidate(null);
+    setPrivacyPreview(null);
     if (rawCsvText) {
       applyParsedSpreadsheet(
         rawCsvText,
@@ -634,6 +670,8 @@ export function App() {
 
   const handleColumnRoleChange = (header: string, nextRole: TargetColumnRole) => {
     guardsRef.current.bumpDraftEpoch();
+    setActiveCandidate(null);
+    setPrivacyPreview(null);
     const nextMappings = {
       ...persistent.spreadsheetDraftMeta.columnMappings,
       [header]: nextRole,
@@ -688,10 +726,37 @@ export function App() {
 
   const handleOpenPrivacyReceiptModal = async () => {
     const startDraftEpoch = guardsRef.current.draftEpoch;
-    const digest = `sha256:${await sha256TextHex(JSON.stringify(sanitizedPayload))}`;
-    if (guardsRef.current.draftEpoch !== startDraftEpoch) return;
-    setModalReceiptDigest(digest);
-    setShowPrivacyModal(true);
+    try {
+      const preview = await bridge.previewPrivacyDisclosure({
+        goal: persistent.spreadsheetDraftMeta.goalPrompt,
+        provider: persistent.builderProvider,
+        ...(persistent.builderEndpoint.trim()
+          ? { endpoint: persistent.builderEndpoint.trim() }
+          : {}),
+        ...(persistent.destinationLabel.trim()
+          ? { destinationLabel: persistent.destinationLabel.trim() }
+          : {}),
+        ...(editingInstallId ? { installId: editingInstallId } : {}),
+        fields: persistent.spreadsheetDraftMeta.inferredSchemas.map((s) => ({
+          name: s.header,
+          role: s.role,
+          inferredType: s.inferredType,
+        })),
+        cancel: false,
+      });
+      if (guardsRef.current.draftEpoch !== startDraftEpoch) return;
+      setPrivacyPreview(preview);
+      setModalReceiptDigest(
+        preview.payloadDigest.startsWith("sha256:")
+          ? preview.payloadDigest
+          : `sha256:${preview.payloadDigest}`,
+      );
+      setShowPrivacyModal(true);
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setSpreadsheetError(true);
+      setSpreadsheetStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+    }
   };
 
   const handleApproveReceipt = async () => {
@@ -703,13 +768,92 @@ export function App() {
       persistent.builderEndpoint.trim() ||
       persistent.builderProvider;
     try {
+      if (bridge.mode === "tauri" && privacyPreview) {
+        const genRes = await bridge.generateOrEditAppSpec({
+          receiptId: privacyPreview.receiptId,
+          payloadDigest: privacyPreview.payloadDigest,
+          goal: persistent.spreadsheetDraftMeta.goalPrompt,
+          provider: persistent.builderProvider,
+          ...(persistent.builderEndpoint.trim()
+            ? { endpoint: persistent.builderEndpoint.trim() }
+            : {}),
+          ...(persistent.destinationLabel.trim()
+            ? { destinationLabel: persistent.destinationLabel.trim() }
+            : {}),
+          ...(editingInstallId ? { installId: editingInstallId } : {}),
+          appName: installNameInput,
+          operationId: slot.operationId,
+        });
+        if (
+          guardsRef.current.isStale({
+            slot: "generate",
+            startSeq: slot.seq,
+            operationId: slot.operationId,
+            startDraftEpoch,
+          })
+        ) {
+          return;
+        }
+        const evalRes = await bridge.evaluateCandidate({
+          candidateId: genRes.candidateId,
+          candidatePackagePath: genRes.candidatePackagePath,
+          installId: genRes.installId,
+          expectedSpecHash: genRes.specHash,
+          requirePinnedRenderer: true,
+          runWebviewCheck: true,
+        });
+        if (
+          guardsRef.current.isStale({
+            slot: "generate",
+            startSeq: slot.seq,
+            operationId: slot.operationId,
+            startDraftEpoch,
+          })
+        ) {
+          return;
+        }
+        const parsedSpec = validateAppSpec(genRes.spec);
+        setDraftSpec(parsedSpec);
+        setActiveCandidate({
+          candidateId: genRes.candidateId,
+          candidatePackagePath: genRes.candidatePackagePath,
+          releaseDigest: genRes.releaseDigest,
+          specHash: genRes.specHash,
+          treeDigest: genRes.treeDigest,
+          installId: genRes.installId,
+          evaluationReport: evalRes,
+        });
+        setReceiptAuditLog((prev) => [
+          {
+            receiptId: privacyPreview.receiptId,
+            timestamp: new Date().toISOString(),
+            purpose: privacyPreview.purpose,
+            destination: privacyPreview.destinationDisplay,
+            payloadDigest: privacyPreview.payloadDigest,
+            estimatedTokens: privacyPreview.estimatedTokens,
+            estimatedCostUsd: privacyPreview.estimatedCostUsd,
+            expiry: privacyPreview.expiresAt,
+            outcome: privacyPreview.route === "local" ? "LOCAL_ONLY" : "APPROVED",
+          },
+          ...prev,
+        ]);
+        setShowPrivacyModal(false);
+        setSpreadsheetError(!evalRes.accepted);
+        setSpreadsheetStatus(
+          evalRes.accepted
+            ? `Generated & verified candidate ${genRes.candidateId} (${evalRes.summary})`
+            : `Generated candidate ${genRes.candidateId}, but evaluator reported: ${evalRes.summary}`,
+        );
+        return;
+      }
+
       const res = await bridge.dispatchGenerateAppSpec({
         operationId: slot.operationId,
         provider: persistent.builderProvider,
         endpoint: persistent.builderEndpoint,
         strictLocalOnly: persistent.strictLocalOnly,
         payload: sanitizedPayload,
-        receiptId: `rcpt-build-${Date.now().toString(36)}`,
+        receiptId: privacyPreview?.receiptId ?? `rcpt-build-${Date.now().toString(36)}`,
         destination,
       });
       if (
@@ -740,16 +884,53 @@ export function App() {
 
   // --- Screen 3 Handlers ---
   const handleRebuildAppSpec = () => {
+    guardsRef.current.bumpDraftEpoch();
+    setActiveCandidate(null);
     setDraftSpec(bridge.mode === "browser-fixture" ? SPEC_V1_1 : SPEC_V1_0);
     setDraftPreviewStatus(
       bridge.mode === "browser-fixture"
         ? "AppSpec rebuilt cleanly — custom module work preserved."
-        : "Draft reset to baseline AppSpec v1 (live M3 compiler required for custom generation).",
+        : "Draft reset to baseline AppSpec v1 (run Generate / Edit + Evaluate Candidate to build a signed candidate).",
     );
+  };
+
+  const handleEvaluateCandidate = async () => {
+    if (!activeCandidate) {
+      setDraftPreviewStatus("Generate or edit a compiled candidate first before evaluating.");
+      return;
+    }
+    const slot = beginSlot("evaluate", false);
+    if (!slot) return;
+    const startDraftEpoch = guardsRef.current.draftEpoch;
+    try {
+      const evalRes = await bridge.evaluateCandidate({
+        candidateId: activeCandidate.candidateId,
+        candidatePackagePath: activeCandidate.candidatePackagePath,
+        installId: activeCandidate.installId,
+        expectedSpecHash: activeCandidate.specHash,
+        requirePinnedRenderer: true,
+        runWebviewCheck: true,
+      });
+      if (guardsRef.current.isStale({ slot: "evaluate", startSeq: slot.seq, startDraftEpoch })) {
+        return;
+      }
+      setActiveCandidate((prev) =>
+        prev ? { ...prev, evaluationReport: evalRes } : prev,
+      );
+      setDraftPreviewStatus(evalRes.summary);
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setDraftPreviewStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+    } finally {
+      endSlot("evaluate");
+    }
   };
 
   const handleDiscardPreview = () => {
     guardsRef.current.bumpDraftEpoch();
+    setActiveCandidate(null);
+    setPrivacyPreview(null);
+    setEditingInstallId(null);
     setDraftPreviewRows(bridge.mode === "browser-fixture" ? createGolden3Rows() : []);
     setDraftSpec(SPEC_V1_0);
     setDraftPreviewStatus(
@@ -770,6 +951,15 @@ export function App() {
         candidateMode: urlFlags.candidateMode,
         updateMode: urlFlags.updateMode,
         recordCount: draftPreviewRows.length,
+        installId: urlFlags.updateMode
+          ? activeInstalledApp?.installId
+          : activeCandidate?.installId,
+        candidateId: activeCandidate?.candidateId,
+        packagePath: activeCandidate?.candidatePackagePath,
+        candidatePath: activeCandidate?.candidatePackagePath,
+        expectedCandidateDigest: activeCandidate?.releaseDigest,
+        verdictPath: activeCandidate?.evaluationReport?.verdictPath,
+        expectedBaseDigest: urlFlags.updateMode ? activeInstalledApp?.activeDigest : undefined,
         importInitialRows:
           draftPreviewRows.length > 0 ? draftPreviewRows : undefined,
       });
@@ -832,6 +1022,13 @@ export function App() {
       setInstallStatus({ kind: "info", message: res.message });
       await refreshInstalledRecords(activeInstalledId);
       navigateTo("installed-app");
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setInstallStatus({
+        kind: "error",
+        category: parsed.category,
+        message: parsed.message,
+      });
     } finally {
       endSlot("open");
     }
@@ -894,6 +1091,90 @@ export function App() {
       setRecoveryStatus("No installed app selected.");
       return;
     }
+    if (bridge.mode === "tauri") {
+      const slot = beginSlot("generate", true);
+      if (!slot) return;
+      try {
+        const preview = await bridge.previewPrivacyDisclosure({
+          goal: nlEditPrompt,
+          provider: persistent.builderProvider,
+          ...(persistent.builderEndpoint.trim()
+            ? { endpoint: persistent.builderEndpoint.trim() }
+            : {}),
+          ...(persistent.destinationLabel.trim()
+            ? { destinationLabel: persistent.destinationLabel.trim() }
+            : {}),
+          installId: activeInstalledApp.installId,
+          purpose: "builder-edit",
+          fields: activeInstalledSpec.fields.map((f) => ({
+            name: f.id,
+            role: f.id,
+            inferredType: f.type,
+          })),
+        });
+        const genRes = await bridge.generateOrEditAppSpec({
+          receiptId: preview.receiptId,
+          payloadDigest: preview.payloadDigest,
+          goal: nlEditPrompt,
+          provider: persistent.builderProvider,
+          ...(persistent.builderEndpoint.trim()
+            ? { endpoint: persistent.builderEndpoint.trim() }
+            : {}),
+          ...(persistent.destinationLabel.trim()
+            ? { destinationLabel: persistent.destinationLabel.trim() }
+            : {}),
+          installId: activeInstalledApp.installId,
+          appName: activeInstalledApp.displayName,
+          operationId: slot.operationId,
+        });
+        const evalRes = await bridge.evaluateCandidate({
+          candidateId: genRes.candidateId,
+          candidatePackagePath: genRes.candidatePackagePath,
+          installId: activeInstalledApp.installId,
+          expectedSpecHash: genRes.specHash,
+          requirePinnedRenderer: true,
+          runWebviewCheck: true,
+        });
+        if (!evalRes.accepted) {
+          setRecoveryStatus(
+            `Update blocked by behavioral evaluator (${evalRes.summary}); previous version v${activeInstalledApp.version} untouched.`,
+          );
+          return;
+        }
+        const instRes = await bridge.installPackage({
+          operationId: createUuidLike(),
+          displayName: activeInstalledApp.displayName,
+          spec: validateAppSpec(genRes.spec),
+          candidateMode: urlFlags.candidateMode,
+          updateMode: true,
+          recordCount: liveRecordCount,
+          installId: activeInstalledApp.installId,
+          candidateId: genRes.candidateId,
+          packagePath: genRes.candidatePackagePath,
+          candidatePath: genRes.candidatePackagePath,
+          expectedCandidateDigest: genRes.releaseDigest,
+          verdictPath: evalRes.verdictPath,
+          expectedBaseDigest: activeInstalledApp.activeDigest,
+        });
+        if (!instRes.ok) {
+          const cat: StudioErrorCategory | undefined =
+            instRes.category === "Disk Capacity" ? "DiskCapacity" : instRes.category;
+          setRecoveryStatus(formatStudioCategoryBanner(cat, instRes.message));
+          return;
+        }
+        await hydrateFromHost(activeInstalledApp.installId);
+        setRecoveryStatus(
+          `Applied verified update (${genRes.releaseDigest.slice(0, 16)}…); all ${liveRecordCount} records preserved.`,
+        );
+      } catch (err) {
+        const parsed = parseStudioErrorPayload(err);
+        setRecoveryStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+      } finally {
+        endSlot("generate");
+      }
+      return;
+    }
+
     const nextDigest = `sha256:${(await sha256TextHex(nlEditPrompt + Date.now())).slice(0, 24)}`;
     const nextVersion = `1.${versionHistory.length}`;
     const entry: VersionHistoryEntry = {
@@ -1530,6 +1811,8 @@ export function App() {
                     value={persistent.spreadsheetDraftMeta.goalPrompt}
                     onChange={(e) => {
                       guardsRef.current.bumpDraftEpoch();
+                      setActiveCandidate(null);
+                      setPrivacyPreview(null);
                       updatePersistent((prev) => ({
                         ...prev,
                         spreadsheetDraftMeta: {
@@ -1666,6 +1949,24 @@ export function App() {
                   <span className="studio-badge studio-badge-err">
                     FAIL — totals mismatch / affected module: totals-footer
                   </span>
+                ) : bridge.mode === "tauri" ? (
+                  activeCandidate?.evaluationReport ? (
+                    <span
+                      className={`studio-badge ${
+                        activeCandidate.evaluationReport.accepted
+                          ? "studio-badge-pass"
+                          : "studio-badge-err"
+                      }`}
+                    >
+                      {activeCandidate.evaluationReport.accepted
+                        ? `PASS — ${activeCandidate.evaluationReport.publisherStatus}`
+                        : `FAIL — ${activeCandidate.evaluationReport.summary}`}
+                    </span>
+                  ) : (
+                    <span className="studio-badge studio-badge-warn">
+                      Pending evaluation — generate &amp; evaluate candidate
+                    </span>
+                  )
                 ) : (
                   <span className="studio-badge studio-badge-pass">
                     PASS — Evaluator verified
@@ -1681,6 +1982,17 @@ export function App() {
                 >
                   Rebuild AppSpec
                 </button>
+                {bridge.mode === "tauri" && (
+                  <button
+                    type="button"
+                    data-testid="evaluate-candidate-btn"
+                    className="studio-btn"
+                    disabled={!activeCandidate || Boolean(pendingOps.evaluate)}
+                    onClick={() => void handleEvaluateCandidate()}
+                  >
+                    Evaluate Candidate
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="discard-preview-btn"
@@ -1693,7 +2005,10 @@ export function App() {
                   type="button"
                   data-testid="preview-install-btn"
                   className="studio-btn studio-btn-primary"
-                  disabled={urlFlags.candidateMode === "failing_totals"}
+                  disabled={
+                    urlFlags.candidateMode === "failing_totals" ||
+                    (bridge.mode === "tauri" && !activeCandidate?.evaluationReport?.accepted)
+                  }
                   onClick={() => navigateTo("install")}
                 >
                   Install
@@ -1791,7 +2106,12 @@ export function App() {
                     type="button"
                     data-testid="sign-install-btn"
                     className="studio-btn studio-btn-primary"
-                    disabled={Boolean(pendingOps.install || pendingOps.bootstrap)}
+                    disabled={
+                      Boolean(pendingOps.install || pendingOps.bootstrap) ||
+                      (bridge.mode === "tauri" &&
+                        !activeCandidate?.evaluationReport?.accepted &&
+                        urlFlags.candidateMode !== "tampered_digest_after_verdict")
+                    }
                     onClick={() => void handleSignAndInstall()}
                   >
                     {urlFlags.updateMode ? "Sign & Update" : "Sign & Install"}
@@ -1887,7 +2207,7 @@ export function App() {
                     guardsRef.current.bumpInstallEpoch();
                     activeInstalledIdRef.current = nextId;
                     setActiveInstalledId(nextId);
-                    void refreshInstalledRecords(nextId);
+                    void hydrateFromHost(nextId);
                   }}
                 >
                   {installedApps.map((app) => (
@@ -2368,7 +2688,29 @@ export function App() {
                 <button
                   type="button"
                   className="studio-btn"
-                  onClick={() => setShowPrivacyModal(false)}
+                  onClick={() => {
+                    if (privacyPreview && bridge.mode === "tauri") {
+                      void bridge
+                        .previewPrivacyDisclosure({
+                          goal: persistent.spreadsheetDraftMeta.goalPrompt,
+                          provider: persistent.builderProvider,
+                          ...(persistent.builderEndpoint.trim()
+                            ? { endpoint: persistent.builderEndpoint.trim() }
+                            : {}),
+                          ...(persistent.destinationLabel.trim()
+                            ? { destinationLabel: persistent.destinationLabel.trim() }
+                            : {}),
+                          fields: persistent.spreadsheetDraftMeta.inferredSchemas.map((s) => ({
+                            name: s.header,
+                            role: s.role,
+                            inferredType: s.inferredType,
+                          })),
+                          cancel: true,
+                        })
+                        .catch(() => {});
+                    }
+                    setShowPrivacyModal(false);
+                  }}
                 >
                   Cancel
                 </button>

@@ -290,6 +290,8 @@ export type StudioInstallPackageResult = {
 export type StudioListInstalledRecordsRequest = {
   installId: string;
   category?: string;
+  filterField?: "category" | "status";
+  filterValue?: string;
   cursor?: string;
   limit: number;
 };
@@ -326,4 +328,155 @@ export type ParsedSpreadsheetResult = {
   mappedRows: Row[];
   warnings?: string[];
   error?: string;
+};
+
+
+export type StudioSchemaFieldInput = {
+  name: string;
+  role: string;
+  inferredType: string;
+};
+
+export type StudioPrivacyPreviewRequest = {
+  goal: string;
+  provider?: BuilderProvider;
+  model?: string;
+  endpoint?: string;
+  destinationLabel?: string;
+  installId?: string;
+  purpose?: string;
+  fields: StudioSchemaFieldInput[];
+  ttlSeconds?: number;
+  cancel?: boolean;
+};
+
+export type StudioPrivacyPreviewResult = {
+  ok: boolean;
+  canceled: boolean;
+  receiptId: string;
+  provider: string;
+  model: string;
+  destination: string;
+  destinationDisplay: string;
+  purpose: string;
+  route: string;
+  dataCategories: string[];
+  realRowsIncluded: number;
+  estimatedTokens: number;
+  estimatedCostUsd: string;
+  sanitizedPayload: Record<string, unknown>;
+  payloadText: string;
+  payloadDigest: string;
+  expiresAt: string;
+  grantEpoch?: number;
+};
+
+export type StudioGenerateOrEditRequest = {
+  receiptId: string;
+  payloadDigest: string;
+  goal: string;
+  provider?: BuilderProvider;
+  model?: string;
+  endpoint?: string;
+  destinationLabel?: string;
+  installId?: string;
+  appName?: string;
+  nextVersion?: string;
+  workClass?: string;
+  operationId?: string;
+  deadlineMs?: number;
+  specOverride?: Record<string, unknown>;
+  expectedColumns?: string[];
+  expectedFilterField?: string;
+  expectedFooterScope?: string;
+};
+
+export type StudioGenerateOrEditResult = {
+  ok: boolean;
+  jobId: string;
+  operationId: string;
+  status: string;
+  mode: string;
+  installId: string;
+  candidateId: string;
+  candidateDir: string;
+  candidatePackagePath: string;
+  releaseDigest: string;
+  specHash: string;
+  treeDigest: string;
+  spec: Record<string, unknown>;
+  provider: string;
+  model: string;
+  endpoint: string;
+  settledMicroUsd: number;
+  reservationHeld: boolean;
+  costStatus: string;
+  error?: StudioCommandErrorDto;
+};
+
+export type StudioJobStatusRequest = {
+  jobId?: string;
+  operationId?: string;
+};
+
+export type StudioJobStatusResult = {
+  ok: boolean;
+  found: boolean;
+  jobId: string;
+  operationId: string;
+  status: string;
+  mode: string;
+  installId?: string;
+  provider: string;
+  model: string;
+  destination: string;
+  candidateId?: string;
+  candidatePath?: string;
+  releaseDigest?: string;
+  specHash?: string;
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type StudioEvaluateCandidateRequest = {
+  candidateId: string;
+  candidatePackagePath: string;
+  installId?: string;
+  expectedColumns?: string[];
+  expectedFilterField?: string;
+  expectedFooterScope?: string;
+  expectedSpecHash?: string;
+  requirePinnedRenderer?: boolean;
+  runWebviewCheck?: boolean;
+};
+
+export type StudioEvaluateCandidateResult = {
+  ok: boolean;
+  verdictId: string;
+  candidateId: string;
+  releaseDigest: string;
+  specHash: string;
+  treeDigest: string;
+  evaluatorRevision: string;
+  publisherVerified: boolean;
+  publisherKeyId: string;
+  publisherStatus: string;
+  disposition: string;
+  accepted: boolean;
+  checksRun: string[];
+  summary: string;
+  failureSummary?: string;
+  verdictPath: string;
+  webviewVerified: boolean;
+};
+
+export type ActiveCandidateState = {
+  candidateId: string;
+  candidatePackagePath: string;
+  releaseDigest: string;
+  specHash: string;
+  treeDigest: string;
+  installId?: string;
+  evaluationReport: StudioEvaluateCandidateResult | null;
 };

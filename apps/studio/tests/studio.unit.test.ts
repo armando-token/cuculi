@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AsyncGuardTracker, formatStudioCategoryBanner } from "../src/asyncGuards.js";
+import { TauriStudioBridge } from "../src/bridge.tauri.js";
+import { BrowserFixtureBridge } from "../src/bridge.browser.js";
 import {
   isLoopbackEndpoint,
   normalizeEndpointUrl,
@@ -135,14 +137,30 @@ describe("@antropic/studio unit tests", () => {
 
   it("reports local model digests, measurement status, 8 GB warnings, and semantic diff", () => {
     expect(LOCAL_MODEL_CATALOG["qwen2.5-coder:3b"].digest).toMatch(/^sha256:/);
-    expect(LOCAL_MODEL_CATALOG["qwen2.5-coder:3b"].measurement).toBe("measured");
+    expect(LOCAL_MODEL_CATALOG["qwen2.5-coder:3b"].measurement).toBe("unmeasured recommendation");
+    expect(LOCAL_MODEL_CATALOG["qwen3.5:4b"].measurement).toBe("unmeasured recommendation");
     expect(getLocalModelMemoryWarning("qwen2.5-coder:3b", "8gb")).toBeNull();
     expect(getLocalModelMemoryWarning("qwen2.5-coder:9b-fp16", "8gb")).toMatch(/Memory warning/i);
 
     const diff = computeSemanticDiff(SPEC_V1_0, SPEC_V1_1);
     expect(diff.join(" ")).toContain("+1 filter: category");
     expect(diff.join(" ")).toContain("ai.suggest");
-    expect(diff.join(" ")).toContain("file.export");
+    expect(diff.join(" ")).not.toContain("file.export");
+
+    const reordered = {
+      ...SPEC_V1_1,
+      views: [
+        {
+          ...SPEC_V1_1.views[0]!,
+          columns: ["status", "category", "amountMinor", "note"],
+          filter: { field: "status" as const, operator: "equals" as const, optional: false },
+        },
+      ],
+    };
+    const reorderDiff = computeSemanticDiff(SPEC_V1_1, reordered);
+    expect(reorderDiff.join(" ")).toContain("reordered columns: status -> category -> amountMinor -> note");
+    expect(reorderDiff.join(" ")).toContain("filter changed: category -> status");
+    expect(computeSemanticDiff(SPEC_V1_0, SPEC_V1_0)).toEqual(["No behavioral or capability changes"]);
   });
 
   it("redacts POSIX and Windows host paths containing spaces", () => {
@@ -292,5 +310,187 @@ describe("@antropic/studio unit tests", () => {
 
     tracker.release("probe");
     expect(tracker.tryAcquire("probe")).toBe(2);
+  });
+
+  it("wires TauriStudioBridge M3 commands and BrowserFixtureBridge status filter cleanly", async () => {
+    const calls: Array<{ cmd: string; args: unknown }> = [];
+    const g = globalThis as unknown as {
+      __TAURI_INTERNALS__?: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
+    };
+    const prev = g.__TAURI_INTERNALS__;
+    g.__TAURI_INTERNALS__ = {
+      async invoke(cmd: string, args?: unknown) {
+        calls.push({ cmd, args });
+        if (cmd === "studio_keychain_status") {
+          return {
+            ok: true,
+            status: "succeeded",
+            keychain: {
+              backend: "macos-keychain",
+              unlocked: true,
+              builderConfigured: true,
+              inAppConfigured: false,
+            },
+          };
+        }
+        if (cmd === "studio_privacy_preview") {
+          return {
+            ok: true,
+            canceled: false,
+            receiptId: "rcpt-1",
+            provider: "openai",
+            model: "gpt-4o-mini",
+            destination: "https://api.openai.com/v1",
+            destinationDisplay: "https://api.openai.com/v1",
+            purpose: "builder-generate",
+            route: "cloud",
+            dataCategories: ["goal"],
+            realRowsIncluded: 0,
+            estimatedTokens: 4000,
+            estimatedCostUsd: "$0.0030",
+            sanitizedPayload: { realRowsIncluded: 0 },
+            payloadText: "{}",
+            payloadDigest: "abc",
+            expiresAt: "2026-11-29T00:00:00Z",
+          };
+        }
+        if (cmd === "studio_generate_or_edit") {
+          return {
+            ok: true,
+            jobId: "job-1",
+            operationId: "op-1",
+            status: "succeeded",
+            mode: "generate",
+            installId: "inst-1",
+            candidateId: "cand-1",
+            candidateDir: "/tmp/cand-1/build",
+            candidatePackagePath: "/tmp/cand-1/cand-1.deskpkg",
+            releaseDigest: "sha256:rel-1",
+            specHash: "spec-1",
+            treeDigest: "tree-1",
+            spec: SPEC_V1_1,
+            provider: "openai",
+            model: "gpt-4o-mini",
+            endpoint: "https://api.openai.com/v1",
+            settledMicroUsd: 100,
+            reservationHeld: false,
+            costStatus: "final",
+          };
+        }
+        if (cmd === "studio_evaluate_candidate") {
+          return {
+            ok: true,
+            verdictId: "verd-1",
+            candidateId: "cand-1",
+            releaseDigest: "sha256:rel-1",
+            specHash: "spec-1",
+            treeDigest: "tree-1",
+            evaluatorRevision: "cuculi-behavioral-eval-v1",
+            publisherVerified: true,
+            publisherKeyId: "pk-1",
+            publisherStatus: "verified publisher",
+            disposition: "ACCEPTED",
+            accepted: true,
+            checksRun: ["deskpkg_signature_and_manifest"],
+            summary: "PASS",
+            verdictPath: "/tmp/cand-1.verdict.json",
+            webviewVerified: true,
+          };
+        }
+        if (cmd === "studio_install_package") {
+          return {
+            ok: true,
+            status: "succeeded",
+            operationId: "op-inst-1",
+            requestHash: "rh",
+            installedApp: {
+              installId: "inst-1",
+              displayName: "Invoice Hold",
+              sanitizedName: "Invoice Hold",
+              launcherPath: "~/Applications/Invoice Hold.app",
+              version: "1.0.0",
+              activeDigest: "sha256:rel-1",
+              capabilities: ["records.read"],
+              installedAt: "2026-11-28T00:00:00Z",
+              pinned: false,
+              recordCount: 0,
+              backupTimestamp: "",
+              installState: "ACTIVE",
+            },
+          };
+        }
+        if (cmd === "studio_list_installed_records") {
+          return {
+            ok: true,
+            installId: "inst-1",
+            activeDigest: "sha256:rel-1",
+            rows: [],
+            totalRowCount: 0,
+            filteredTotalMinor: "0",
+          };
+        }
+        throw new Error(`Unexpected command ${cmd}`);
+      },
+    };
+    try {
+      const tb = new TauriStudioBridge();
+      const kc = await tb.getKeychainStatus({ scope: "builder", provider: "openai" });
+      expect(kc.configured).toBe(true);
+      const pv = await tb.previewPrivacyDisclosure({ goal: "test", fields: [] });
+      expect(pv.realRowsIncluded).toBe(0);
+      const gen = await tb.generateOrEditAppSpec({
+        receiptId: pv.receiptId,
+        payloadDigest: pv.payloadDigest,
+        goal: "test",
+      });
+      const ev = await tb.evaluateCandidate({
+        candidateId: gen.candidateId,
+        candidatePackagePath: gen.candidatePackagePath,
+      });
+      expect(ev.accepted).toBe(true);
+      const inst = await tb.installPackage({
+        operationId: "op-inst-1",
+        displayName: "Invoice Hold",
+        spec: SPEC_V1_1,
+        candidateMode: "normal",
+        updateMode: false,
+        recordCount: 0,
+        installId: gen.installId,
+        candidateId: gen.candidateId,
+        packagePath: gen.candidatePackagePath,
+        expectedCandidateDigest: gen.releaseDigest,
+        verdictPath: ev.verdictPath,
+      });
+      expect(inst.ok).toBe(true);
+      await tb.listInstalledRecords({
+        installId: "inst-1",
+        filterField: "status",
+        filterValue: "hold",
+        limit: 50,
+      });
+      expect(calls.map((c) => c.cmd)).toEqual([
+        "studio_keychain_status",
+        "studio_privacy_preview",
+        "studio_generate_or_edit",
+        "studio_evaluate_candidate",
+        "studio_install_package",
+        "studio_list_installed_records",
+      ]);
+      const instCall = calls[4]!.args as { request: Record<string, unknown> };
+      expect(instCall.request.verdictPath).toBe("/tmp/cand-1.verdict.json");
+      expect(instCall.request.expectedCandidateDigest).toBe("sha256:rel-1");
+    } finally {
+      if (prev === undefined) delete g.__TAURI_INTERNALS__;
+      else g.__TAURI_INTERNALS__ = prev;
+    }
+
+    const bb = new BrowserFixtureBridge();
+    const holdRes = await bb.listInstalledRecords({
+      installId: "11111111-1111-4111-8111-111111111111",
+      filterField: "status",
+      filterValue: "approved",
+      limit: 50,
+    });
+    expect(holdRes.rows.every((r) => r.status === "approved")).toBe(true);
   });
 });

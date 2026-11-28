@@ -29,6 +29,12 @@ pub fn reconcile_installs(
     install_id: Option<&str>,
     simulate_disk_full: bool,
 ) -> Result<ReconcileReport, InstallerError> {
+    #[cfg(all(not(debug_assertions), not(feature = "e2e"), not(test)))]
+    if simulate_disk_full {
+        return Err(InstallerError::InvalidInput(
+            "simulate_disk_full is disabled in release builds".to_owned(),
+        ));
+    }
     if let Some(iid) = install_id {
         let single = reconcile_single_install(data_root, reg, iid, simulate_disk_full)?;
         let cleaned = cleanup_orphaned_staging_for_install(data_root, reg, iid)?;

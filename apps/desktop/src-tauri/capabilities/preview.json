@@ -21,6 +21,10 @@
     "deny-studio-list-installed-records",
     "deny-studio-cancel-operation",
     "deny-studio-set-local-only-policy",
-    "deny-studio-install-package"
+    "deny-studio-install-package",
+    "deny-studio-privacy-preview",
+    "deny-studio-generate-or-edit",
+    "deny-studio-job-status",
+    "deny-studio-evaluate-candidate"
   ]
 }

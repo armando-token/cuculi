@@ -78,12 +78,24 @@ export function ReviewTableHost({
     setStatusBanner({ kind: "info", message: initialStatusMessage });
   }, [initialStatusMessage]);
 
+  const filterField: "category" | "status" =
+    spec.views[0]?.filter?.field === "status" ? "status" : "category";
+  const filterFieldRef = useRef<"category" | "status">(filterField);
+  filterFieldRef.current = filterField;
+
   const effectivePageSize = Math.max(1, pageSize);
   const filteredTotalCount = activeCategory
-    ? rows.filter((r) => r.category === activeCategory).length
+    ? rows.filter((r) =>
+        filterField === "status" ? r.status === activeCategory : r.category === activeCategory,
+      ).length
     : rows.length;
   const totalPages = Math.max(1, Math.ceil(filteredTotalCount / effectivePageSize));
   const safePageIndex = Math.min(pageIndex, totalPages - 1);
+
+  useEffect(() => {
+    setActiveCategory("");
+    setPageIndex(0);
+  }, [filterField]);
 
   useEffect(() => {
     if (pageIndex > totalPages - 1) {
@@ -93,17 +105,21 @@ export function ReviewTableHost({
 
   const buildTableState = (
     currentRows: Row[],
-    category: string,
+    filterVal: string,
     idx: number,
     banner: StatusBannerState,
     currentConflict: ConflictState | null,
     currentAi: AiSuggestionState | null,
   ) => {
+    const activeField: "category" | "status" =
+      spec.views[0]?.filter?.field === "status" ? "status" : "category";
     const categories = Array.from(new Set(currentRows.map((r) => r.category))).sort((a, b) =>
       a.localeCompare(b),
     );
-    const allTotalsPage = computePageTotals(currentRows, "");
-    const filteredPage = computePageTotals(currentRows, category);
+    const availableFilterValues =
+      activeField === "status" ? ["new", "approved", "hold"] : categories;
+    const allTotalsPage = computePageTotals(currentRows, "", activeField);
+    const filteredPage = computePageTotals(currentRows, filterVal, activeField);
     const size = pageSizeRef.current;
     const maxIdx = Math.max(0, Math.ceil(filteredPage.rows.length / size) - 1);
     const clampedIdx = Math.min(Math.max(0, idx), maxIdx);
@@ -124,7 +140,9 @@ export function ReviewTableHost({
         rowCount: currentRows.length,
       },
       availableCategories: categories,
-      activeCategory: category,
+      activeCategory: activeField === "category" ? filterVal : "",
+      availableFilterValues,
+      activeFilterValue: filterVal,
       drafts: draftsRef.current,
       selectedRowIds: selectedIdsRef.current,
       statusBanner: banner,
@@ -148,14 +166,15 @@ export function ReviewTableHost({
         aiSuggestion,
       ),
       {
-        onFilterChange(nextCategory) {
-          setActiveCategory(nextCategory);
+        onFilterChange(nextFilterValue) {
+          const fld = filterFieldRef.current;
+          setActiveCategory(nextFilterValue);
           setPageIndex(0);
           setStatusBanner({
             kind: "info",
-            message: nextCategory
-              ? `Filtered by category: ${nextCategory}`
-              : "Showing all categories",
+            message: nextFilterValue
+              ? `Filtered by ${fld}: ${nextFilterValue}`
+              : `Showing all ${fld === "status" ? "statuses" : "categories"}`,
           });
         },
         onDraftChange(rowId, draft) {
@@ -262,9 +281,12 @@ export function ReviewTableHost({
             message: "Use Screen 2 (Create from Spreadsheet) to import additional CSV/TSV files.",
           });
         },
-        onExportView(cat) {
-          const filtered = cat
-            ? rowsRef.current.filter((r) => r.category === cat)
+        onExportView(filterVal) {
+          const fld = filterFieldRef.current;
+          const filtered = filterVal
+            ? rowsRef.current.filter((r) =>
+                fld === "status" ? r.status === filterVal : r.category === filterVal,
+              )
             : rowsRef.current;
           const csv = exportRowsToSafeCsv(filtered);
           setStatusBanner({

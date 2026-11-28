@@ -136,5 +136,8 @@ describe("@antropic/component-registry", () => {
     };
     const d3 = await computeComponentRegistryDigest(modified);
     expect(d3).not.toBe(d1);
+    const reviewTable = COMPONENT_REGISTRY_CATALOG.primitives.find((p) => p.id === "ReviewTable");
+    expect(reviewTable?.selectors).toContain('[data-testid="status-filter"]');
+    expect(reviewTable?.selectors).toContain('[data-testid="category-filter"]');
   });
 });

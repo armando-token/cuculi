@@ -11,18 +11,24 @@ use antropic_broker::{
 use antropic_contract::{
     AiRoute, AiSuggestRequest, DesktopHostErrorReason, FilesExportViewRequest,
     FilesExportViewResult, FilesImportTableResult, Page, RecordsListRequest, RecordsUpdateRequest,
-    Row, parse_minor_units, sha256_hex,
+    Row, parse_and_validate_app_spec, parse_minor_units, read_and_verify_deskpkg_file, sha256_hex,
 };
 use antropic_installer::{InstallRequest, InstallerError};
 use antropic_model_router::error::RouterErrorCode;
+use antropic_model_router::tariffs::default_model_for_provider;
 use antropic_model_router::{
-    RouterError, keychain_account_for_scope, keychain_delete_scoped, keychain_set_scoped,
+    BehavioralEvalExpectations, EVALUATOR_REVISION, GenerateOptions, PrivacyPreviewSchemaField,
+    PrivacyPreviewSchemaInput, RouterError, SignCandidateMetadata, compile_local,
+    default_endpoint_for_provider, evaluate_candidate_package, generate_appspec,
+    keychain_account_for_scope, keychain_delete_scoped, keychain_set_scoped,
     keychain_status_scoped, load_local_only_state, lookup_provider_api_key_strict,
-    normalize_provider_key, policy_set_local_only, probe_endpoint_for_account,
+    normalize_provider_key, policy_set_local_only, privacy_preview_builder_from_schema,
+    probe_endpoint_for_account, sha256_tree, sha256_tree_digest, sign_candidate_with_metadata,
+    verify_and_consume_builder_receipt,
 };
 use antropic_storage::{
-    AppDatabase, REGISTRY_SCHEMA_VERSION, SeedRecord, StorageError, StudioOpBeginOutcome,
-    capability_to_str, validate_safe_id,
+    AppDatabase, GenerationJobRecord, REGISTRY_SCHEMA_VERSION, SeedRecord, StorageError,
+    StudioOpBeginOutcome, capability_to_str, validate_safe_id,
 };
 use serde_json::{Value, json};
 use tauri_plugin_dialog::DialogExt;
@@ -30,16 +36,22 @@ use uuid::Uuid;
 
 use crate::isolation::canonical_origin_from_url;
 use crate::launcher::sanitize_app_display_name;
-use crate::state::{HostState, WindowBinding, format_broker_error_json};
+use crate::state::{
+    HostState, WindowBinding, build_isolated_webview_window, format_broker_error_json,
+    prepare_preview_binding,
+};
 use crate::studio_dto::{
     InstalledAppRecordDto, KeychainScope, KeychainVaultStatusDto, LegacyLauncherEntryDto,
     PrivacyReceiptDto, StudioBootstrapDto, StudioBootstrapRequest, StudioCancelOperationRequest,
-    StudioCancelOperationResult, StudioCommandErrorDto, StudioErrorCategory, StudioGrantDto,
-    StudioInstallPackageRequest, StudioInstallPackageResult, StudioKeychainDeleteRequest,
-    StudioKeychainMutationResult, StudioKeychainSetRequest, StudioKeychainStatusRequest,
-    StudioListInstalledRecordsRequest, StudioListInstalledRecordsResult, StudioOpStatus,
-    StudioProbeEndpointRequest, StudioProbeEndpointResult, StudioSetLocalOnlyRequest,
-    StudioSetLocalOnlyResult, VersionHistoryEntryDto,
+    StudioCancelOperationResult, StudioCommandErrorDto, StudioErrorCategory,
+    StudioEvaluateCandidateRequest, StudioEvaluateCandidateResult, StudioGenerateOrEditRequest,
+    StudioGenerateOrEditResult, StudioGrantDto, StudioInstallPackageRequest,
+    StudioInstallPackageResult, StudioJobStatusRequest, StudioJobStatusResult,
+    StudioKeychainDeleteRequest, StudioKeychainMutationResult, StudioKeychainSetRequest,
+    StudioKeychainStatusRequest, StudioListInstalledRecordsRequest,
+    StudioListInstalledRecordsResult, StudioOpStatus, StudioPrivacyPreviewRequest,
+    StudioPrivacyPreviewResult, StudioProbeEndpointRequest, StudioProbeEndpointResult,
+    StudioSetLocalOnlyRequest, StudioSetLocalOnlyResult, VersionHistoryEntryDto,
 };
 
 fn resolve_and_verify_caller(
@@ -312,12 +324,16 @@ pub fn guest_files_export_view(
         });
     };
 
+    let filter = req
+        .resolved_filter()
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
     state
         .broker
-        .files_export(
+        .files_export_filtered(
             &binding.install_id,
             &out_path,
-            req.category.as_deref(),
+            filter.map(|(f, _)| f),
+            filter.map(|(_, v)| v),
             None,
             Some(&binding.label),
             Some(&actual_origin),
@@ -1148,6 +1164,8 @@ pub(crate) fn studio_list_installed_records_core(
     let page = app_db
         .records_list(&RecordsListRequest {
             category: req.category.clone(),
+            filter_field: req.filter_field.clone(),
+            filter_value: req.filter_value.clone(),
             cursor: req.cursor.clone(),
             limit,
         })
@@ -1385,12 +1403,104 @@ fn studio_install_package_with_apps_dir(
         }
     }
 
+    let verified_pkg = read_and_verify_deskpkg_file(&pkg_path).map_err(|e| {
+        let err_json = format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &format!("invalid package '{}': {e}", pkg_path.display()),
+        );
+        let _ = state.broker.registry().complete_studio_op(
+            &binding.label,
+            op_id,
+            "failed",
+            None,
+            None,
+            Some(&err_json),
+        );
+        err_json
+    })?;
+
+    let effective_verdict_path: PathBuf = if let Some(vp_str) = req.verdict_path.as_deref() {
+        let vp = PathBuf::from(vp_str);
+        let raw_v = fs::read_to_string(&vp).map_err(|e| {
+            let err_json = format_studio_error_json(
+                "CAPABILITY_UNAVAILABLE",
+                StudioErrorCategory::Compatibility,
+                false,
+                Some("BEHAVIORAL_EVAL_REQUIRED"),
+                &format!("failed reading behavioral verdict '{}': {e}", vp.display()),
+            );
+            let _ = state.broker.registry().complete_studio_op(
+                &binding.label,
+                op_id,
+                "failed",
+                None,
+                None,
+                Some(&err_json),
+            );
+            err_json
+        })?;
+        let val: Value = serde_json::from_str(&raw_v).unwrap_or(Value::Null);
+        let matches_digest = val.get("releaseDigest").and_then(Value::as_str)
+            == Some(verified_pkg.release_digest.as_str());
+        let matches_rev =
+            val.get("evaluatorRevision").and_then(Value::as_str) == Some(EVALUATOR_REVISION);
+        let accepted = val.get("accepted").and_then(Value::as_bool) == Some(true)
+            && val.get("disposition").and_then(Value::as_str) == Some("ACCEPTED");
+        if !(matches_digest && matches_rev && accepted) {
+            let err_json = format_studio_error_json(
+                "CAPABILITY_UNAVAILABLE",
+                StudioErrorCategory::Compatibility,
+                false,
+                Some("BEHAVIORAL_EVAL_REQUIRED"),
+                "Behavioral verdict did not PASS for this candidate releaseDigest and evaluatorRevision; install blocked.",
+            );
+            let _ = state.broker.registry().complete_studio_op(
+                &binding.label,
+                op_id,
+                "failed",
+                None,
+                None,
+                Some(&err_json),
+            );
+            return Err(err_json);
+        }
+        vp
+    } else if let Ok(Some(rec)) = state
+        .broker
+        .registry()
+        .get_latest_accepted_verdict_for_digest(&verified_pkg.release_digest, EVALUATOR_REVISION)
+        && let Some(vp_str) = rec.verdict_path
+        && PathBuf::from(&vp_str).is_file()
+    {
+        PathBuf::from(vp_str)
+    } else {
+        let err_json = format_studio_error_json(
+            "CAPABILITY_UNAVAILABLE",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("BEHAVIORAL_EVAL_REQUIRED"),
+            "Verified publisher signature alone cannot authorize install; a matching ACCEPTED behavioral verdict is required.",
+        );
+        let _ = state.broker.registry().complete_studio_op(
+            &binding.label,
+            op_id,
+            "failed",
+            None,
+            None,
+            Some(&err_json),
+        );
+        return Err(err_json);
+    };
+
     let install_req = InstallRequest {
         package_path: pkg_path,
         install_id: req.install_id.clone(),
         display_name: req.display_name.clone(),
         applications_dir: applications_dir_override.map(std::path::Path::to_path_buf),
-        verdict_path: req.verdict_path.as_deref().map(PathBuf::from),
+        verdict_path: Some(effective_verdict_path),
         capabilities_csv: None,
         approve: req.approve.unwrap_or(true),
         reject: false,
@@ -1850,6 +1960,1073 @@ pub async fn studio_install_package(
     .map_err(|e| format!("studio_install_package task panicked: {e}"))?
 }
 
+fn utc_now_string() -> String {
+    time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned())
+}
+
+fn bump_minor_version(current: &str) -> String {
+    let parts: Vec<&str> = current.trim().split('.').collect();
+    if parts.len() == 3
+        && let (Ok(maj), Ok(min)) = (parts[0].parse::<u64>(), parts[1].parse::<u64>())
+    {
+        return format!("{maj}.{}.0", min + 1);
+    }
+    "1.1.0".to_owned()
+}
+
+pub(crate) fn studio_privacy_preview_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioPrivacyPreviewRequest,
+) -> Result<StudioPrivacyPreviewResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_privacy_preview")?;
+    let provider = req
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("openai")
+        .to_owned();
+    let fields: Vec<PrivacyPreviewSchemaField> = req
+        .fields
+        .iter()
+        .map(|f| PrivacyPreviewSchemaField {
+            name: f.name.clone(),
+            role: f.role.clone(),
+            inferred_type: f.inferred_type.clone(),
+        })
+        .collect();
+    let val = privacy_preview_builder_from_schema(
+        &state.data_root,
+        PrivacyPreviewSchemaInput {
+            install_id: req.install_id.clone(),
+            goal: req.goal.clone(),
+            fields,
+            provider,
+            model: req.model.clone(),
+            endpoint: req.endpoint.clone(),
+            destination_label: req.destination_label.clone(),
+            purpose: req.purpose.clone(),
+            ttl_seconds: req.ttl_seconds,
+            cancel: req.cancel,
+        },
+    )
+    .map_err(|e| map_router_err_to_studio_json(&e))?;
+
+    Ok(StudioPrivacyPreviewResult {
+        ok: true,
+        canceled: val
+            .get("canceled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        receipt_id: val
+            .get("receiptId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        provider: val
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        model: val
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        destination: val
+            .get("destination")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        destination_display: val
+            .get("destinationDisplay")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        purpose: val
+            .get("purpose")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        route: val
+            .get("route")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        data_categories: val
+            .get("dataCategories")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        real_rows_included: val
+            .get("realRowsIncluded")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        estimated_tokens: val
+            .get("estimatedTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        estimated_cost_usd: val
+            .get("estimatedCostUsd")
+            .and_then(Value::as_str)
+            .unwrap_or("$0.0000")
+            .to_owned(),
+        sanitized_payload: val.get("sanitizedPayload").cloned().unwrap_or(Value::Null),
+        payload_text: val
+            .get("payloadText")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        payload_digest: val
+            .get("payloadDigest")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        expires_at: val
+            .get("expiresAt")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        grant_epoch: val.get("grantEpoch").and_then(Value::as_u64),
+    })
+}
+
+pub(crate) async fn studio_generate_or_edit_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioGenerateOrEditRequest,
+) -> Result<StudioGenerateOrEditResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_generate_or_edit")?;
+
+    let mode = if req.install_id.is_some() {
+        "edit"
+    } else {
+        "generate"
+    };
+    let provider = normalize_provider_key(req.provider.as_deref().unwrap_or("openai"));
+    let endpoint = match req
+        .endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(ep) => ep.trim_end_matches('/').to_owned(),
+        None => default_endpoint_for_provider(&provider)
+            .map_err(|e| map_router_err_to_studio_json(&e))?
+            .to_owned(),
+    };
+    let model = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_model_for_provider(&provider))
+        .to_owned();
+
+    let job_id = format!("job-{}", Uuid::new_v4());
+    let op_id = req
+        .operation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("op-gen-{}", Uuid::new_v4()));
+
+    let base_install = if let Some(ref iid) = req.install_id {
+        validate_safe_id(iid, "install_id")
+            .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+        Some(
+            state
+                .broker
+                .registry()
+                .get_install(iid)
+                .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?
+                .ok_or_else(|| {
+                    format_studio_error_json(
+                        "NOT_FOUND",
+                        StudioErrorCategory::Storage,
+                        false,
+                        Some("INVALID_DATA"),
+                        &format!("install '{iid}' not found for edit"),
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+
+    let req_hash = sha256_hex(
+        format!(
+            "{}|{}|{}|{}|{}|{}",
+            mode, req.receipt_id, req.payload_digest, provider, model, req.goal
+        )
+        .as_bytes(),
+    );
+
+    match state
+        .broker
+        .registry()
+        .begin_or_replay_studio_op(&binding.label, &op_id, "studio_generate_or_edit", &req_hash)
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?
+    {
+        StudioOpBeginOutcome::Accepted => {}
+        StudioOpBeginOutcome::Replay(existing) => {
+            if existing.status == "succeeded"
+                && let Some(ref res_json) = existing.result_json
+                && let Ok(parsed) = serde_json::from_str::<StudioGenerateOrEditResult>(res_json)
+            {
+                return Ok(parsed);
+            }
+            if existing.status == "failed"
+                && let Some(ref err_json) = existing.error_json
+            {
+                return Err(err_json.clone());
+            }
+            if existing.status == "running" || existing.status == "accepted" {
+                return Err(format_studio_error_json(
+                    "OPERATION_CONFLICT",
+                    StudioErrorCategory::Conflict,
+                    true,
+                    None,
+                    &format!("generation operation '{op_id}' is already in flight"),
+                ));
+            }
+        }
+        StudioOpBeginOutcome::Conflict { .. } => {
+            return Err(format_studio_error_json(
+                "OPERATION_CONFLICT",
+                StudioErrorCategory::Conflict,
+                false,
+                None,
+                &format!("operationId '{op_id}' was already used with a different request"),
+            ));
+        }
+    }
+
+    let created_at = utc_now_string();
+    let mut job_rec = GenerationJobRecord {
+        job_id: job_id.clone(),
+        caller_label: binding.label.clone(),
+        operation_id: op_id.clone(),
+        draft_id: req
+            .install_id
+            .clone()
+            .unwrap_or_else(|| "new-app".to_owned()),
+        request_hash: req_hash,
+        status: "running".to_owned(),
+        install_id: req.install_id.clone(),
+        base_digest: base_install.as_ref().and_then(|i| i.active_digest.clone()),
+        receipt_id: Some(req.receipt_id.clone()),
+        candidate_id: None,
+        candidate_path: None,
+        release_digest: None,
+        spec_hash: None,
+        result_json: None,
+        error_json: None,
+        created_at: created_at.clone(),
+        updated_at: created_at,
+    };
+    let _ = state.broker.registry().upsert_generation_job(&job_rec);
+
+    let fail_job = |state: &HostState,
+                    binding: &WindowBinding,
+                    op_id: &str,
+                    job_rec: &mut GenerationJobRecord,
+                    err_json: String|
+     -> String {
+        job_rec.status = "failed".to_owned();
+        job_rec.error_json = Some(err_json.clone());
+        job_rec.updated_at = utc_now_string();
+        let _ = state.broker.registry().upsert_generation_job(job_rec);
+        let _ = state.broker.registry().complete_studio_op(
+            &binding.label,
+            op_id,
+            "failed",
+            None,
+            None,
+            Some(&err_json),
+        );
+        err_json
+    };
+
+    if let Err(e) = verify_and_consume_builder_receipt(
+        &state.data_root,
+        &req.receipt_id,
+        &req.payload_digest,
+        &provider,
+        &model,
+        &endpoint,
+        req.install_id.as_deref(),
+    ) {
+        return Err(fail_job(
+            state,
+            binding,
+            &op_id,
+            &mut job_rec,
+            map_router_err_to_studio_json(&e),
+        ));
+    }
+
+    let keychain_account =
+        match keychain_account_for_scope("builder", &provider, req.destination_label.as_deref()) {
+            Ok(acct) => acct,
+            Err(e) => {
+                return Err(fail_job(
+                    state,
+                    binding,
+                    &op_id,
+                    &mut job_rec,
+                    map_router_err_to_studio_json(&e),
+                ));
+            }
+        };
+
+    let (spec, settled_micro_usd, reservation_held, cost_status) =
+        if let Some(ref spec_val) = req.spec_override {
+            let raw = serde_json::to_string(spec_val).map_err(|e| {
+                fail_job(
+                    state,
+                    binding,
+                    &op_id,
+                    &mut job_rec,
+                    format_studio_error_json(
+                        "VALIDATION_ERROR",
+                        StudioErrorCategory::Compatibility,
+                        false,
+                        Some("INVALID_DATA"),
+                        &format!("invalid specOverride JSON: {e}"),
+                    ),
+                )
+            })?;
+            let parsed = parse_and_validate_app_spec(&raw).map_err(|e| {
+                fail_job(
+                    state,
+                    binding,
+                    &op_id,
+                    &mut job_rec,
+                    format_studio_error_json(
+                        "VALIDATION_ERROR",
+                        StudioErrorCategory::Compatibility,
+                        false,
+                        Some("INVALID_DATA"),
+                        &format!("specOverride AppSpecV1 validation failed: {e}"),
+                    ),
+                )
+            })?;
+            (parsed, 0i64, false, "deterministic-local".to_owned())
+        } else {
+            let gen_res = generate_appspec(
+                &state.data_root,
+                GenerateOptions {
+                    goal: req.goal.clone(),
+                    provider: Some(provider.clone()),
+                    endpoint: Some(endpoint.clone()),
+                    model: Some(model.clone()),
+                    app_id: req.install_id.clone(),
+                    work_class: req.work_class.clone().or_else(|| {
+                        Some(if req.install_id.is_some() {
+                            "template-edit".to_owned()
+                        } else {
+                            "standard-template".to_owned()
+                        })
+                    }),
+                    deadline_ms: req.deadline_ms,
+                    max_attempts: 2,
+                    no_repair: false,
+                    stream: false,
+                    cancel_after_ms: None,
+                    keychain_account: Some(keychain_account),
+                },
+            )
+            .await;
+            match gen_res {
+                Ok(res) => (
+                    res.output,
+                    res.settled_micro_usd,
+                    res.reservation_held,
+                    res.cost_status,
+                ),
+                Err(e) => {
+                    return Err(fail_job(
+                        state,
+                        binding,
+                        &op_id,
+                        &mut job_rec,
+                        map_router_err_to_studio_json(&e),
+                    ));
+                }
+            }
+        };
+
+    let candidate_id = format!("cand-{}", Uuid::new_v4());
+    let cand_dir = match state.data_root.candidate_dir(&candidate_id) {
+        Ok(d) => d,
+        Err(e) => {
+            return Err(fail_job(
+                state,
+                binding,
+                &op_id,
+                &mut job_rec,
+                format_broker_error_json(&BrokerError::from(e)),
+            ));
+        }
+    };
+    if let Err(e) = fs::create_dir_all(&cand_dir) {
+        return Err(fail_job(
+            state,
+            binding,
+            &op_id,
+            &mut job_rec,
+            format_studio_error_json(
+                "STORAGE_ERROR",
+                StudioErrorCategory::Storage,
+                false,
+                None,
+                &format!("failed creating candidate dir: {e}"),
+            ),
+        ));
+    }
+
+    let spec_json_str = serde_json::to_string_pretty(&spec).unwrap_or_default();
+    let spec_file = cand_dir.join("input_spec.json");
+    if let Err(e) = fs::write(&spec_file, &spec_json_str) {
+        return Err(fail_job(
+            state,
+            binding,
+            &op_id,
+            &mut job_rec,
+            format_studio_error_json(
+                "STORAGE_ERROR",
+                StudioErrorCategory::Storage,
+                false,
+                None,
+                &format!("failed writing spec file: {e}"),
+            ),
+        ));
+    }
+    let build_dir = cand_dir.join("build");
+    let compiled = compile_local(
+        &state.data_root,
+        &spec_file,
+        &build_dir,
+        None,
+        None,
+        None,
+        true,
+    );
+    let _ = fs::remove_file(&spec_file);
+    let compile_val = match compiled {
+        Ok(v) => v,
+        Err(e) => {
+            return Err(fail_job(
+                state,
+                binding,
+                &op_id,
+                &mut job_rec,
+                map_router_err_to_studio_json(&e),
+            ));
+        }
+    };
+
+    let tree_digest = compile_val
+        .get("treeDigest")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let spec_hash = compile_val
+        .get("specHash")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            fs::read(build_dir.join("app").join("spec.json"))
+                .map(|b| sha256_hex(&b))
+                .unwrap_or_else(|_| sha256_hex(spec_json_str.as_bytes()))
+        });
+
+    let target_install_id = req
+        .install_id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let app_id_meta = base_install
+        .as_ref()
+        .map(|i| i.app_id.clone())
+        .unwrap_or_else(|| target_install_id.clone());
+    let app_name_meta = req
+        .app_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| base_install.as_ref().map(|i| i.display_name.clone()))
+        .unwrap_or_else(|| "Verified Review App".to_owned());
+    let version_meta = req
+        .next_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            base_install
+                .as_ref()
+                .and_then(|i| i.active_version.as_deref())
+                .map(bump_minor_version)
+        })
+        .unwrap_or_else(|| "1.0.0".to_owned());
+
+    let pkg_path = cand_dir.join(format!("{candidate_id}.deskpkg"));
+    let sign_meta = SignCandidateMetadata {
+        app_id: Some(app_id_meta),
+        name: Some(app_name_meta),
+        version: Some(version_meta),
+        data_family: base_install.as_ref().map(|i| i.data_family.clone()),
+        schema_min_read: base_install.as_ref().map(|i| i.schema_min_read),
+        schema_write_version: base_install.as_ref().map(|i| i.schema_write_version),
+    };
+    let sign_val = match sign_candidate_with_metadata(
+        &state.data_root,
+        &build_dir,
+        None,
+        &pkg_path,
+        &sign_meta,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            return Err(fail_job(
+                state,
+                binding,
+                &op_id,
+                &mut job_rec,
+                map_router_err_to_studio_json(&e),
+            ));
+        }
+    };
+    let release_digest = sign_val
+        .get("releaseDigest")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let computed_tree_digest = if tree_digest.is_empty() {
+        sha256_tree(&build_dir)
+            .and_then(|t| sha256_tree_digest(&t))
+            .unwrap_or_default()
+    } else {
+        tree_digest
+    };
+
+    let spec_value = serde_json::to_value(&spec).unwrap_or(Value::Null);
+    let result = StudioGenerateOrEditResult {
+        ok: true,
+        job_id: job_id.clone(),
+        operation_id: op_id.clone(),
+        status: "succeeded".to_owned(),
+        mode: mode.to_owned(),
+        install_id: target_install_id,
+        candidate_id: candidate_id.clone(),
+        candidate_dir: build_dir.display().to_string(),
+        candidate_package_path: pkg_path.display().to_string(),
+        release_digest: release_digest.clone(),
+        spec_hash: spec_hash.clone(),
+        tree_digest: computed_tree_digest,
+        spec: spec_value,
+        provider,
+        model,
+        endpoint,
+        settled_micro_usd,
+        reservation_held,
+        cost_status,
+        error: None,
+    };
+    let result_json = serde_json::to_string(&result).unwrap_or_default();
+
+    job_rec.status = "succeeded".to_owned();
+    job_rec.candidate_id = Some(candidate_id);
+    job_rec.candidate_path = Some(pkg_path.display().to_string());
+    job_rec.release_digest = Some(release_digest.clone());
+    job_rec.spec_hash = Some(spec_hash);
+    job_rec.result_json = Some(result_json.clone());
+    job_rec.updated_at = utc_now_string();
+    let _ = state.broker.registry().upsert_generation_job(&job_rec);
+    let _ = state.broker.registry().complete_studio_op(
+        &binding.label,
+        &op_id,
+        "succeeded",
+        Some(result.install_id.as_str()),
+        Some(&release_digest),
+        Some(&result_json),
+    );
+
+    Ok(result)
+}
+
+pub(crate) fn studio_job_status_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioJobStatusRequest,
+) -> Result<StudioJobStatusResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_job_status")?;
+    let rec = if let Some(ref jid) = req.job_id {
+        state
+            .broker
+            .registry()
+            .get_generation_job_by_id(jid)
+            .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?
+    } else if let Some(ref op_id) = req.operation_id {
+        state
+            .broker
+            .registry()
+            .get_generation_job_by_op(&binding.label, op_id)
+            .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?
+    } else {
+        return Err(format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            "studio_job_status requires jobId or operationId",
+        ));
+    };
+
+    let Some(job) = rec else {
+        return Ok(StudioJobStatusResult {
+            ok: true,
+            found: false,
+            job_id: req.job_id.clone().unwrap_or_default(),
+            operation_id: req.operation_id.clone().unwrap_or_default(),
+            status: "not_found".to_owned(),
+            mode: String::new(),
+            install_id: None,
+            provider: String::new(),
+            model: String::new(),
+            destination: String::new(),
+            candidate_id: None,
+            candidate_path: None,
+            release_digest: None,
+            spec_hash: None,
+            error_message: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        });
+    };
+
+    let err_msg = job.error_json.as_deref().map(|raw| {
+        serde_json::from_str::<Value>(raw)
+            .ok()
+            .and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_else(|| raw.to_owned())
+    });
+
+    Ok(StudioJobStatusResult {
+        ok: true,
+        found: true,
+        job_id: job.job_id,
+        operation_id: job.operation_id,
+        status: job.status,
+        mode: if job.install_id.is_some() {
+            "edit".to_owned()
+        } else {
+            "generate".to_owned()
+        },
+        install_id: job.install_id,
+        provider: String::new(),
+        model: String::new(),
+        destination: String::new(),
+        candidate_id: job.candidate_id,
+        candidate_path: job.candidate_path,
+        release_digest: job.release_digest,
+        spec_hash: job.spec_hash,
+        error_message: err_msg,
+        created_at: job.created_at,
+        updated_at: job.updated_at,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn run_isolated_preview_webview_eval(
+    app_handle: &tauri::AppHandle,
+    state: &Arc<HostState>,
+    pkg_path: &std::path::Path,
+    expected_columns: Option<&[String]>,
+    expected_filter_field: Option<&str>,
+) -> Result<(), String> {
+    let preview_label = format!("preview-eval-{}", Uuid::new_v4());
+    let (prev_binding, view_prefs) = prepare_preview_binding(state, pkg_path, &preview_label)?;
+    let Some(ref preview_db) = prev_binding.preview_db else {
+        state.close_window_binding(&preview_label);
+        return Err("preview binding missing isolated preview_db".to_owned());
+    };
+
+    let seeds = vec![
+        ("R01", "Parts", 1234i64),
+        ("R02", "Labor", 2005i64),
+        ("R03", "Parts", 10i64),
+        ("R04", "Freight", 849i64),
+        ("R05", "Labor", 1102i64),
+        ("R06", "Parts", 375i64),
+        ("R07", "Freight", 25i64),
+    ]
+    .into_iter()
+    .map(|(id, cat, amt)| SeedRecord {
+        id: id.to_owned(),
+        external_id: Some(id.to_owned()),
+        category: cat.to_owned(),
+        amount_minor: amt,
+        currency: "USD".to_owned(),
+        status: antropic_contract::Status::New,
+        note: String::new(),
+        source_fields_json: "{}".to_owned(),
+    })
+    .collect::<Vec<_>>();
+    preview_db
+        .seed_records(&seeds)
+        .map_err(|e| format!("preview DB seed failed: {e}"))?;
+    for (rid, op) in [("R02", "prev-eval-hold-r02"), ("R06", "prev-eval-hold-r06")] {
+        preview_db
+            .records_update(&RecordsUpdateRequest {
+                id: rid.to_owned(),
+                expected_revision: 0,
+                patch: antropic_contract::ReviewPatch {
+                    status: Some(antropic_contract::Status::Hold),
+                    note: None,
+                },
+                operation_id: op.to_owned(),
+            })
+            .map_err(|e| format!("preview DB hold update failed: {e}"))?;
+    }
+
+    let win = build_isolated_webview_window(app_handle, state, &prev_binding, &view_prefs, false)?;
+    let outcome: Result<(), String> = (|| {
+        let deadline = std::time::Instant::now() + Duration::from_millis(6000);
+        let mut initial_dom: Option<Value> = None;
+        while std::time::Instant::now() < deadline {
+            if let Ok(val) = crate::webkit_mac::eval_wkwebview_json_sync(
+                &win,
+                r#"(() => {
+                    const ths = Array.from(document.querySelectorAll('thead th')).map(th => (th.dataset.colKey || th.textContent || '').trim());
+                    const footer = document.querySelector('[data-testid="totals-footer"]');
+                    const statusSel = document.querySelector('[data-testid="status-filter"]');
+                    const catSel = document.querySelector('[data-testid="category-filter"]');
+                    const rows = document.querySelectorAll('tbody tr').length;
+                    return JSON.stringify({
+                        ready: document.readyState === 'complete' && ths.length > 0 && !!footer && rows >= 7,
+                        ths,
+                        footerText: footer ? footer.textContent : '',
+                        hasStatusFilter: !!statusSel,
+                        hasCategoryFilter: !!catSel,
+                        rows
+                    });
+                })()"#,
+                1000,
+            ) && val.get("ready").and_then(Value::as_bool) == Some(true)
+            {
+                initial_dom = Some(val);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let dom = initial_dom.ok_or_else(|| {
+            "timed out waiting for hidden Preview WKWebView DOM render".to_owned()
+        })?;
+        let footer_text = dom
+            .get("footerText")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !footer_text.contains("56.00") {
+            return Err(format!(
+                "preview WKWebView unfiltered footer expected '$56.00', got '{footer_text}'"
+            ));
+        }
+        if let Some(exp_cols) = expected_columns {
+            let ths: Vec<String> = dom
+                .get("ths")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut last_idx = 0usize;
+            for col in exp_cols {
+                let needle = match col.as_str() {
+                    "category" => "Category",
+                    "amountMinor" => "Amount",
+                    "status" => "Status",
+                    "note" => "Note",
+                    other => other,
+                };
+                let found = ths[last_idx..]
+                    .iter()
+                    .position(|h| h == col || h.contains(needle));
+                match found {
+                    Some(rel) => last_idx += rel + 1,
+                    None => {
+                        return Err(format!(
+                            "preview WKWebView header order {:?} missing expected column '{}' in sequence",
+                            ths, col
+                        ));
+                    }
+                }
+            }
+        }
+        if expected_filter_field == Some("status") {
+            if dom.get("hasStatusFilter").and_then(Value::as_bool) != Some(true) {
+                return Err("preview WKWebView missing [data-testid=\"status-filter\"]".to_owned());
+            }
+            let _ = crate::webkit_mac::eval_wkwebview_json_sync(
+                &win,
+                r#"(() => {
+                    const sel = document.querySelector('[data-testid="status-filter"]');
+                    if (!sel) return JSON.stringify({ ok: false });
+                    sel.value = 'hold';
+                    sel.dispatchEvent(new Event('change', { bubbles: true }));
+                    return JSON.stringify({ ok: true });
+                })()"#,
+                1500,
+            )?;
+            let f_deadline = std::time::Instant::now() + Duration::from_millis(4000);
+            let mut hold_ok = false;
+            while std::time::Instant::now() < f_deadline {
+                if let Ok(val) = crate::webkit_mac::eval_wkwebview_json_sync(
+                    &win,
+                    r#"JSON.stringify({ rows: document.querySelectorAll('tbody tr').length, footerText: (document.querySelector('[data-testid="totals-footer"]') || {}).textContent || '' })"#,
+                    1000,
+                ) && val.get("rows").and_then(Value::as_u64) == Some(2)
+                    && val
+                        .get("footerText")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| t.contains("23.80"))
+                {
+                    hold_ok = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            if !hold_ok {
+                return Err(
+                    "preview WKWebView status='hold' filter did not render 2 rows / '$23.80'"
+                        .to_owned(),
+                );
+            }
+        }
+        Ok(())
+    })();
+
+    let _ = win.close();
+    state.close_window_binding(&preview_label);
+    outcome
+}
+
+pub(crate) fn studio_evaluate_candidate_core(
+    state: &Arc<HostState>,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    #[allow(unused_variables)] app_handle: Option<&tauri::AppHandle>,
+    req: &StudioEvaluateCandidateRequest,
+) -> Result<StudioEvaluateCandidateResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_evaluate_candidate")?;
+    validate_safe_id(&req.candidate_id, "candidate_id")
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+
+    let pkg_path = PathBuf::from(&req.candidate_package_path);
+    let cand_dir = state.data_root.candidates_dir();
+    let _ = fs::create_dir_all(&cand_dir);
+    let verdict_out_path = cand_dir.join(format!("{}.verdict.json", req.candidate_id));
+
+    let expectations = BehavioralEvalExpectations {
+        expected_columns: req.expected_columns.clone(),
+        expected_filter_field: req.expected_filter_field.clone(),
+        expected_footer_scope: req.expected_footer_scope.clone(),
+        expected_spec_hash: req.expected_spec_hash.clone(),
+        require_pinned_renderer: req.require_pinned_renderer,
+        extra_checks: Vec::new(),
+    };
+
+    let mut report = evaluate_candidate_package(
+        &state.data_root,
+        &pkg_path,
+        &req.candidate_id,
+        &expectations,
+        Some(&verdict_out_path),
+    )
+    .map_err(|e| map_router_err_to_studio_json(&e))?;
+
+    let mut webview_verified = false;
+    #[cfg(target_os = "macos")]
+    if report.accepted
+        && req.run_webview_check
+        && let Some(handle) = app_handle
+    {
+        match run_isolated_preview_webview_eval(
+            handle,
+            state,
+            &pkg_path,
+            req.expected_columns.as_deref(),
+            req.expected_filter_field.as_deref(),
+        ) {
+            Ok(()) => {
+                webview_verified = true;
+                let mut checks = report.checks_run.clone();
+                checks.push("isolated_wkwebview_dom_preview".to_owned());
+                let exp2 = BehavioralEvalExpectations {
+                    extra_checks: vec!["isolated_wkwebview_dom_preview".to_owned()],
+                    ..expectations
+                };
+                if let Ok(updated) = evaluate_candidate_package(
+                    &state.data_root,
+                    &pkg_path,
+                    &req.candidate_id,
+                    &exp2,
+                    Some(&verdict_out_path),
+                ) {
+                    report = updated;
+                } else {
+                    report.checks_run = checks;
+                }
+            }
+            Err(wv_err) => {
+                report.accepted = false;
+                report.disposition = "REJECTED".to_owned();
+                report.summary = format!("Isolated Preview WKWebView check FAILED: {wv_err}");
+                let rejected_rec = antropic_storage::BehavioralVerdictRecord {
+                    verdict_id: report.verdict_id.clone(),
+                    candidate_id: report.candidate_id.clone(),
+                    release_digest: report.release_digest.clone(),
+                    spec_hash: report.spec_hash.clone(),
+                    tree_digest: report.tree_digest.clone(),
+                    evaluator_revision: report.evaluator_revision.clone(),
+                    checks_run_json: serde_json::to_string(&report.checks_run)
+                        .unwrap_or_else(|_| "[]".to_owned()),
+                    disposition: "REJECTED".to_owned(),
+                    accepted: false,
+                    summary: report.summary.clone(),
+                    verdict_path: Some(verdict_out_path.display().to_string()),
+                    created_at: utc_now_string(),
+                };
+                let _ = state
+                    .broker
+                    .registry()
+                    .record_behavioral_verdict(&rejected_rec);
+                if let Ok(raw) = fs::read_to_string(&verdict_out_path)
+                    && let Ok(mut v) = serde_json::from_str::<Value>(&raw)
+                    && let Some(obj) = v.as_object_mut()
+                {
+                    obj.insert("accepted".to_owned(), Value::Bool(false));
+                    obj.insert(
+                        "disposition".to_owned(),
+                        Value::String("REJECTED".to_owned()),
+                    );
+                    obj.insert("summary".to_owned(), Value::String(report.summary.clone()));
+                    let _ = fs::write(
+                        &verdict_out_path,
+                        serde_json::to_string_pretty(&v).unwrap_or_default(),
+                    );
+                }
+            }
+        }
+    }
+
+    let failure_summary = if report.accepted {
+        None
+    } else {
+        Some(report.summary.clone())
+    };
+
+    Ok(StudioEvaluateCandidateResult {
+        ok: true,
+        verdict_id: report.verdict_id,
+        candidate_id: report.candidate_id,
+        release_digest: report.release_digest,
+        spec_hash: report.spec_hash,
+        tree_digest: report.tree_digest,
+        evaluator_revision: report.evaluator_revision,
+        publisher_verified: !report.publisher_key_id.is_empty(),
+        publisher_key_id: report.publisher_key_id,
+        publisher_status: report.publisher_status,
+        disposition: report.disposition,
+        accepted: report.accepted,
+        checks_run: report.checks_run,
+        summary: report.summary,
+        failure_summary,
+        verdict_path: report.verdict_path,
+        webview_verified,
+    })
+}
+
+#[tauri::command]
+pub async fn studio_privacy_preview(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioPrivacyPreviewRequest,
+) -> Result<StudioPrivacyPreviewResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_privacy_preview_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_privacy_preview task panicked: {e}"))?
+}
+
+#[tauri::command]
+pub async fn studio_generate_or_edit(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioGenerateOrEditRequest,
+) -> Result<StudioGenerateOrEditResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    studio_generate_or_edit_core(&state_bg, &binding, &actual_origin, &request).await
+}
+
+#[tauri::command]
+pub async fn studio_job_status(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioJobStatusRequest,
+) -> Result<StudioJobStatusResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_job_status_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_job_status task panicked: {e}"))?
+}
+
+#[tauri::command]
+pub async fn studio_evaluate_candidate(
+    app_handle: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioEvaluateCandidateRequest,
+) -> Result<StudioEvaluateCandidateResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_evaluate_candidate_core(
+            &state_bg,
+            &binding,
+            &actual_origin,
+            Some(&app_handle),
+            &request,
+        )
+    })
+    .await
+    .map_err(|e| format!("studio_evaluate_candidate task panicked: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2026,6 +3203,26 @@ mod tests {
             approve: Some(true),
         };
 
+        let eval_res = studio_evaluate_candidate_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            None,
+            &StudioEvaluateCandidateRequest {
+                candidate_id: "csv-review-template".to_owned(),
+                candidate_package_path: pkg_path.display().to_string(),
+                install_id: None,
+                expected_columns: None,
+                expected_filter_field: None,
+                expected_footer_scope: None,
+                expected_spec_hash: None,
+                require_pinned_renderer: false,
+                run_webview_check: false,
+            },
+        )
+        .unwrap();
+        assert!(eval_res.accepted);
+
         let res1 = studio_install_package_with_apps_dir(
             &state,
             &binding,
@@ -2089,6 +3286,8 @@ mod tests {
             &StudioListInstalledRecordsRequest {
                 install_id: app.install_id.clone(),
                 category: None,
+                filter_field: None,
+                filter_value: None,
                 cursor: None,
                 limit: 50,
             },
@@ -2161,6 +3360,371 @@ mod tests {
                 &guest_binding,
                 &guest_origin,
                 &StudioBootstrapRequest::default(),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn m3_privacy_generate_evaluate_install_gate_status_filter_and_guest_denials() {
+        let tmp = TmpRoot::new("m3_pkg_c");
+        let dr_path = tmp.0.join("data_root");
+        let apps_dir = tmp.0.join("Applications");
+        fs::create_dir_all(&apps_dir).unwrap();
+
+        let state = Arc::new(HostState::open(Some(&dr_path), HostMode::Studio, false).unwrap());
+        let binding = studio_binding_for(&state, "studio", "tauri://localhost");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        // 1. Privacy preview includes 0 real rows and can cancel cleanly
+        let prev_cancel = studio_privacy_preview_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioPrivacyPreviewRequest {
+                goal: "Move Status before Category and filter Hold".to_owned(),
+                provider: Some("openai".to_owned()),
+                model: Some("gpt-4o-mini".to_owned()),
+                endpoint: None,
+                destination_label: Some("OpenAI".to_owned()),
+                install_id: None,
+                purpose: None,
+                fields: vec![],
+                ttl_seconds: None,
+                cancel: true,
+            },
+        )
+        .unwrap();
+        assert!(prev_cancel.canceled);
+        assert_eq!(prev_cancel.real_rows_included, 0);
+
+        // Using a canceled receipt must be rejected pre-dispatch
+        let canceled_err = rt
+            .block_on(studio_generate_or_edit_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioGenerateOrEditRequest {
+                    receipt_id: prev_cancel.receipt_id.clone(),
+                    payload_digest: prev_cancel.payload_digest.clone(),
+                    goal: "Move Status before Category".to_owned(),
+                    provider: Some("openai".to_owned()),
+                    model: Some("gpt-4o-mini".to_owned()),
+                    endpoint: None,
+                    destination_label: Some("OpenAI".to_owned()),
+                    install_id: None,
+                    app_name: None,
+                    next_version: None,
+                    work_class: None,
+                    operation_id: Some("op-gen-canceled".to_owned()),
+                    deadline_ms: None,
+                    spec_override: None,
+                    expected_columns: None,
+                    expected_filter_field: None,
+                    expected_footer_scope: None,
+                },
+            ))
+            .unwrap_err();
+        assert!(
+            canceled_err.contains("CONSENT_EXPIRED") || canceled_err.contains("VALIDATION_ERROR")
+        );
+
+        // 2. Approved privacy preview + deterministic compile + behavioral evaluate + install
+        let prev = studio_privacy_preview_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioPrivacyPreviewRequest {
+                goal: "Move Status before Category and filter by status".to_owned(),
+                provider: Some("openai".to_owned()),
+                model: Some("gpt-4o-mini".to_owned()),
+                endpoint: None,
+                destination_label: Some("OpenAI".to_owned()),
+                install_id: None,
+                purpose: None,
+                fields: vec![],
+                ttl_seconds: Some(300),
+                cancel: false,
+            },
+        )
+        .unwrap();
+        assert!(!prev.canceled);
+        assert_eq!(prev.real_rows_included, 0);
+
+        let reordered_spec = json!({
+            "specVersion": 1,
+            "archetype": "review-table",
+            "entity": "records",
+            "fields": [
+                { "id": "category", "type": "text" },
+                { "id": "amountMinor", "type": "money", "currency": "USD", "scale": 2 },
+                { "id": "status", "type": "enum", "values": ["new", "approved", "hold"] },
+                { "id": "note", "type": "text", "editable": true }
+            ],
+            "views": [{
+                "id": "ledger",
+                "component": "ReviewTable",
+                "columns": ["status", "category", "amountMinor", "note"],
+                "filter": { "field": "status", "operator": "equals", "optional": false },
+                "footer": { "aggregate": "sum", "field": "amountMinor", "scope": "filtered" }
+            }],
+            "actions": [{ "id": "save-review", "kind": "update", "fields": ["status", "note"] }]
+        });
+
+        let gen_res = rt
+            .block_on(studio_generate_or_edit_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioGenerateOrEditRequest {
+                    receipt_id: prev.receipt_id.clone(),
+                    payload_digest: prev.payload_digest.clone(),
+                    goal: "Move Status before Category and filter by status".to_owned(),
+                    provider: Some("openai".to_owned()),
+                    model: Some("gpt-4o-mini".to_owned()),
+                    endpoint: None,
+                    destination_label: Some("OpenAI".to_owned()),
+                    install_id: None,
+                    app_name: Some("Invoice Hold Review".to_owned()),
+                    next_version: Some("1.0.0".to_owned()),
+                    work_class: None,
+                    operation_id: Some("op-gen-pass".to_owned()),
+                    deadline_ms: None,
+                    spec_override: Some(reordered_spec),
+                    expected_columns: Some(vec![
+                        "status".to_owned(),
+                        "category".to_owned(),
+                        "amountMinor".to_owned(),
+                        "note".to_owned(),
+                    ]),
+                    expected_filter_field: Some("status".to_owned()),
+                    expected_footer_scope: Some("filtered".to_owned()),
+                },
+            ))
+            .unwrap();
+        assert!(gen_res.ok);
+        assert!(Path::new(&gen_res.candidate_package_path).is_file());
+
+        let job = studio_job_status_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioJobStatusRequest {
+                job_id: Some(gen_res.job_id.clone()),
+                operation_id: None,
+            },
+        )
+        .unwrap();
+        assert!(job.found);
+        assert_eq!(job.status, "succeeded");
+
+        // Install before behavioral evaluation MUST fail with BEHAVIORAL_EVAL_REQUIRED
+        let pre_eval_install = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-install-pre-eval".to_owned(),
+                request_hash: String::new(),
+                package_path: Some(gen_res.candidate_package_path.clone()),
+                display_name: Some("Invoice Hold Review".to_owned()),
+                install_id: None,
+                candidate_id: Some(gen_res.candidate_id.clone()),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen_res.release_digest.clone()),
+                verdict_path: None,
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap_err();
+        assert!(pre_eval_install.contains("BEHAVIORAL_EVAL_REQUIRED"));
+
+        // Evaluate candidate -> PASS, then install -> succeeds, and status=hold filters rows
+        let eval_ok = studio_evaluate_candidate_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            None,
+            &StudioEvaluateCandidateRequest {
+                candidate_id: gen_res.candidate_id.clone(),
+                candidate_package_path: gen_res.candidate_package_path.clone(),
+                install_id: Some(gen_res.install_id.clone()),
+                expected_columns: Some(vec![
+                    "status".to_owned(),
+                    "category".to_owned(),
+                    "amountMinor".to_owned(),
+                    "note".to_owned(),
+                ]),
+                expected_filter_field: Some("status".to_owned()),
+                expected_footer_scope: Some("filtered".to_owned()),
+                expected_spec_hash: Some(gen_res.spec_hash.clone()),
+                require_pinned_renderer: true,
+                run_webview_check: false,
+            },
+        )
+        .unwrap();
+        assert!(eval_ok.accepted, "eval rejected: {}", eval_ok.summary);
+        assert!(eval_ok.publisher_verified);
+        assert_eq!(eval_ok.publisher_status, "verified publisher");
+
+        let installed = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-install-post-eval".to_owned(),
+                request_hash: String::new(),
+                package_path: Some(gen_res.candidate_package_path.clone()),
+                display_name: Some("Invoice Hold Review".to_owned()),
+                install_id: None,
+                candidate_id: Some(gen_res.candidate_id.clone()),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen_res.release_digest.clone()),
+                verdict_path: Some(eval_ok.verdict_path.clone()),
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: Some(vec![
+                    Row {
+                        id: "H1".to_owned(),
+                        category: "Parts".to_owned(),
+                        amount_minor: "1500".to_owned(),
+                        currency: "USD".to_owned(),
+                        status: Status::Hold,
+                        note: "Damaged".to_owned(),
+                        revision: 0,
+                    },
+                    Row {
+                        id: "N1".to_owned(),
+                        category: "Labor".to_owned(),
+                        amount_minor: "4100".to_owned(),
+                        currency: "USD".to_owned(),
+                        status: Status::New,
+                        note: "Pending".to_owned(),
+                        revision: 0,
+                    },
+                ]),
+                import_batch_id: Some("batch-m3-1".to_owned()),
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap();
+        let app = installed.installed_app.unwrap();
+        let hold_page = studio_list_installed_records_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioListInstalledRecordsRequest {
+                install_id: app.install_id.clone(),
+                category: None,
+                filter_field: Some("status".to_owned()),
+                filter_value: Some("hold".to_owned()),
+                cursor: None,
+                limit: 50,
+            },
+        )
+        .unwrap();
+        assert_eq!(hold_page.rows.len(), 1);
+        assert_eq!(hold_page.rows[0].id, "H1");
+        assert_eq!(hold_page.filtered_total_minor, "1500");
+
+        // Guest caller is denied on all 4 new M3 studio commands
+        let guest_iid = "22222222-2222-4222-8222-222222222222";
+        let guest_origin = format!("antropic-app://{guest_iid}.localhost");
+        let guest_binding = WindowBinding {
+            label: "guest-m3".to_owned(),
+            role: WindowRole::Guest,
+            install_id: guest_iid.to_owned(),
+            origin: guest_origin.clone(),
+            webkit_store_id: [0x03; 16],
+            webkit_store_u64: 3,
+            asset_source: Arc::new(GuestAssetSource::EmbeddedFallback {
+                title: "Guest".to_owned(),
+                spec_json: crate::assets::DEFAULT_SPEC_JSON.to_owned(),
+            }),
+            preview_db: None,
+        };
+        assert!(
+            studio_privacy_preview_core(
+                &state,
+                &guest_binding,
+                &guest_origin,
+                &StudioPrivacyPreviewRequest {
+                    goal: "test".to_owned(),
+                    provider: None,
+                    model: None,
+                    endpoint: None,
+                    destination_label: None,
+                    install_id: None,
+                    purpose: None,
+                    fields: vec![],
+                    ttl_seconds: None,
+                    cancel: false,
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            rt.block_on(studio_generate_or_edit_core(
+                &state,
+                &guest_binding,
+                &guest_origin,
+                &StudioGenerateOrEditRequest {
+                    receipt_id: "r".to_owned(),
+                    payload_digest: "d".to_owned(),
+                    goal: "test".to_owned(),
+                    provider: None,
+                    model: None,
+                    endpoint: None,
+                    destination_label: None,
+                    install_id: None,
+                    app_name: None,
+                    next_version: None,
+                    work_class: None,
+                    operation_id: None,
+                    deadline_ms: None,
+                    spec_override: None,
+                    expected_columns: None,
+                    expected_filter_field: None,
+                    expected_footer_scope: None,
+                }
+            ))
+            .is_err()
+        );
+        assert!(
+            studio_job_status_core(
+                &state,
+                &guest_binding,
+                &guest_origin,
+                &StudioJobStatusRequest {
+                    job_id: Some(gen_res.job_id),
+                    operation_id: None,
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            studio_evaluate_candidate_core(
+                &state,
+                &guest_binding,
+                &guest_origin,
+                None,
+                &StudioEvaluateCandidateRequest {
+                    candidate_id: "x".to_owned(),
+                    candidate_package_path: gen_res.candidate_package_path,
+                    install_id: None,
+                    expected_columns: None,
+                    expected_filter_field: None,
+                    expected_footer_scope: None,
+                    expected_spec_hash: None,
+                    require_pinned_renderer: true,
+                    run_webview_check: false,
+                }
             )
             .is_err()
         );

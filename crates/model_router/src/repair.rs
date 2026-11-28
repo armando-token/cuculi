@@ -9,8 +9,9 @@ use crate::budget::{
 };
 use crate::error::{RouterError, RouterErrorCode};
 use crate::providers::{
-    build_no_proxy_client, check_local_only_endpoint, dispatch_inference_request,
-    normalize_app_spec_json,
+    build_no_proxy_client, check_local_only_endpoint, default_endpoint_for_provider,
+    dispatch_inference_request_with_key, lookup_provider_api_key_strict, normalize_app_spec_json,
+    normalize_provider_key,
 };
 use crate::tariffs::{
     default_model_for_provider, estimate_worst_case, is_cloud_provider, is_local_provider,
@@ -42,6 +43,7 @@ pub struct RepairLoopOptions {
     pub mock_response_kind: Option<String>,
     pub remaining_budget_micro_usd: Option<i64>,
     pub distinct_failures: bool,
+    pub keychain_account: Option<String>,
 }
 
 fn load_repair_job(
@@ -200,6 +202,13 @@ pub async fn run_repair_loop(
     data_root: &DataRoot,
     opts: RepairLoopOptions,
 ) -> Result<Value, RouterError> {
+    #[cfg(all(not(debug_assertions), not(feature = "e2e"), not(test)))]
+    if opts.mock_response_kind.is_some() || opts.seed_fault.is_some() || opts.simulate_infra_flake {
+        return Err(RouterError::validation(
+            "repair simulation flags are disabled in release builds",
+        ));
+    }
+
     let reg = ensure_registry(data_root)?;
     let conn = open_writer(reg.db_path())?;
 
@@ -274,20 +283,35 @@ pub async fn run_repair_loop(
         .unwrap_or_else(|| job.work_class.clone());
     let wc_spec = resolve_work_class(Some(&wc_name))?;
 
-    let provider = opts.provider.clone().unwrap_or_else(|| {
+    let provider = normalize_provider_key(&opts.provider.clone().unwrap_or_else(|| {
         if wc_spec.cap_micro_usd == 0 {
             "ollama".to_owned()
         } else {
             "openai".to_owned()
         }
-    });
-    let endpoint = opts
+    }));
+    let endpoint = match opts
         .endpoint
-        .clone()
-        .unwrap_or_else(|| "http://127.0.0.1:11434".to_owned());
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(ep) => ep.to_owned(),
+        None => default_endpoint_for_provider(&provider)?.to_owned(),
+    };
     let model = default_model_for_provider(&provider).to_owned();
 
     check_local_only_endpoint(data_root, None, &provider, &endpoint)?;
+    let account = opts.keychain_account.as_deref().unwrap_or("default");
+    let api_key = if is_local_provider(&provider) {
+        match lookup_provider_api_key_strict(&provider, account) {
+            Ok(k) => k,
+            Err(e) if e.code() == RouterErrorCode::CapabilityUnavailable => None,
+            Err(e) => return Err(e),
+        }
+    } else {
+        lookup_provider_api_key_strict(&provider, account)?
+    };
     let tariff = lookup_tariff(&provider, &model)?;
     let est = estimate_worst_case(&provider, &model, 1000, 500, wc_spec.deadline_ms)?;
     let call_est = est.worst_case_micro_usd;
@@ -386,7 +410,7 @@ pub async fn run_repair_loop(
             wc_name,
             job.attempts_used + 1
         );
-        let call_res = dispatch_inference_request(
+        let call_res = dispatch_inference_request_with_key(
             &client,
             &provider,
             &endpoint,
@@ -396,6 +420,7 @@ pub async fn run_repair_loop(
             None,
             wc_spec.deadline_ms,
             http_retries,
+            api_key.clone(),
         )
         .await;
 

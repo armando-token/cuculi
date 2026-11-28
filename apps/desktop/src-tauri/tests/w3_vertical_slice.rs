@@ -126,6 +126,8 @@ fn w3_offline_vertical_slice_and_code_only_rollback() {
             install_id,
             &RecordsListRequest {
                 category: None,
+                filter_field: None,
+                filter_value: None,
                 cursor: None,
                 limit: 50,
             },
@@ -200,6 +202,8 @@ fn w3_offline_vertical_slice_and_code_only_rollback() {
             install_id,
             &RecordsListRequest {
                 category: Some("Parts".to_owned()),
+                filter_field: None,
+                filter_value: None,
                 cursor: None,
                 limit: 50,
             },
@@ -270,6 +274,8 @@ fn w3_offline_vertical_slice_and_code_only_rollback() {
             install_id,
             &RecordsListRequest {
                 category: None,
+                filter_field: None,
+                filter_value: None,
                 cursor: None,
                 limit: 50,
             },

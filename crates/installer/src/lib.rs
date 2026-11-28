@@ -230,6 +230,22 @@ impl InstallerService {
         export::export_csv(&self.data_root, install_id, out_path, category)
     }
 
+    pub fn export_csv_filtered(
+        &self,
+        install_id: &str,
+        out_path: &Path,
+        filter_field: Option<&str>,
+        filter_value: Option<&str>,
+    ) -> Result<FilesExportViewResult, InstallerError> {
+        export::export_csv_filtered(
+            &self.data_root,
+            install_id,
+            out_path,
+            filter_field,
+            filter_value,
+        )
+    }
+
     pub fn export_source(
         &self,
         install_id: &str,

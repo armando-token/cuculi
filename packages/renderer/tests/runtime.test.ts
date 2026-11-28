@@ -4,7 +4,9 @@ import {
   formatHostError,
   loadValidatedAppSpec,
   persistCategoryFilter,
+  persistFilter,
   readPersistedCategoryFilter,
+  readPersistedFilter,
 } from "../src/index.js";
 
 describe("@antropic/renderer unit contracts", () => {
@@ -114,5 +116,11 @@ describe("@antropic/renderer unit contracts", () => {
 
     persistCategoryFilter(fakeWin, "ledger", "");
     expect(readPersistedCategoryFilter(fakeWin, "ledger")).toBe("");
+
+    persistFilter(fakeWin, "ledger", "status", "hold");
+    expect(readPersistedFilter(fakeWin, "ledger", "status", ["new", "approved", "hold"])).toBe("hold");
+    expect(readPersistedFilter(fakeWin, "ledger", "status", ["new", "approved"])).toBe("");
+    persistFilter(fakeWin, "ledger", "status", "");
+    expect(readPersistedFilter(fakeWin, "ledger", "status", ["new", "approved", "hold"])).toBe("");
   });
 });

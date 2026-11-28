@@ -247,6 +247,10 @@ pub struct StudioListInstalledRecordsRequest {
     #[serde(default)]
     pub category: Option<String>,
     #[serde(default)]
+    pub filter_field: Option<String>,
+    #[serde(default)]
+    pub filter_value: Option<String>,
+    #[serde(default)]
     pub cursor: Option<String>,
     #[serde(default = "default_list_limit")]
     pub limit: u32,
@@ -345,4 +349,198 @@ pub struct StudioInstallPackageResult {
     pub installed_app: Option<InstalledAppRecordDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<StudioCommandErrorDto>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioSchemaFieldInput {
+    pub name: String,
+    pub role: String,
+    pub inferred_type: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioPrivacyPreviewRequest {
+    pub goal: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub destination_label: Option<String>,
+    #[serde(default)]
+    pub install_id: Option<String>,
+    #[serde(default)]
+    pub purpose: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<StudioSchemaFieldInput>,
+    #[serde(default)]
+    pub ttl_seconds: Option<u64>,
+    #[serde(default)]
+    pub cancel: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioPrivacyPreviewResult {
+    pub ok: bool,
+    pub canceled: bool,
+    pub receipt_id: String,
+    pub provider: String,
+    pub model: String,
+    pub destination: String,
+    pub destination_display: String,
+    pub purpose: String,
+    pub route: String,
+    pub data_categories: Vec<String>,
+    pub real_rows_included: u64,
+    pub estimated_tokens: u64,
+    pub estimated_cost_usd: String,
+    pub sanitized_payload: serde_json::Value,
+    pub payload_text: String,
+    pub payload_digest: String,
+    pub expires_at: String,
+    pub grant_epoch: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioGenerateOrEditRequest {
+    pub receipt_id: String,
+    pub payload_digest: String,
+    pub goal: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub destination_label: Option<String>,
+    #[serde(default)]
+    pub install_id: Option<String>,
+    #[serde(default)]
+    pub app_name: Option<String>,
+    #[serde(default)]
+    pub next_version: Option<String>,
+    #[serde(default)]
+    pub work_class: Option<String>,
+    #[serde(default)]
+    pub operation_id: Option<String>,
+    #[serde(default)]
+    pub deadline_ms: Option<u64>,
+    #[serde(default)]
+    pub spec_override: Option<serde_json::Value>,
+    #[serde(default)]
+    pub expected_columns: Option<Vec<String>>,
+    #[serde(default)]
+    pub expected_filter_field: Option<String>,
+    #[serde(default)]
+    pub expected_footer_scope: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioGenerateOrEditResult {
+    pub ok: bool,
+    pub job_id: String,
+    pub operation_id: String,
+    pub status: String,
+    pub mode: String,
+    pub install_id: String,
+    pub candidate_id: String,
+    pub candidate_dir: String,
+    pub candidate_package_path: String,
+    pub release_digest: String,
+    pub spec_hash: String,
+    pub tree_digest: String,
+    pub spec: serde_json::Value,
+    pub provider: String,
+    pub model: String,
+    pub endpoint: String,
+    pub settled_micro_usd: i64,
+    pub reservation_held: bool,
+    pub cost_status: String,
+    pub error: Option<StudioCommandErrorDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioJobStatusRequest {
+    #[serde(default)]
+    pub job_id: Option<String>,
+    #[serde(default)]
+    pub operation_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioJobStatusResult {
+    pub ok: bool,
+    pub found: bool,
+    pub job_id: String,
+    pub operation_id: String,
+    pub status: String,
+    pub mode: String,
+    pub install_id: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub destination: String,
+    pub candidate_id: Option<String>,
+    pub candidate_path: Option<String>,
+    pub release_digest: Option<String>,
+    pub spec_hash: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+fn default_true_dto() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioEvaluateCandidateRequest {
+    pub candidate_id: String,
+    pub candidate_package_path: String,
+    #[serde(default)]
+    pub install_id: Option<String>,
+    #[serde(default)]
+    pub expected_columns: Option<Vec<String>>,
+    #[serde(default)]
+    pub expected_filter_field: Option<String>,
+    #[serde(default)]
+    pub expected_footer_scope: Option<String>,
+    #[serde(default)]
+    pub expected_spec_hash: Option<String>,
+    #[serde(default = "default_true_dto")]
+    pub require_pinned_renderer: bool,
+    #[serde(default = "default_true_dto")]
+    pub run_webview_check: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioEvaluateCandidateResult {
+    pub ok: bool,
+    pub verdict_id: String,
+    pub candidate_id: String,
+    pub release_digest: String,
+    pub spec_hash: String,
+    pub tree_digest: String,
+    pub evaluator_revision: String,
+    pub publisher_verified: bool,
+    pub publisher_key_id: String,
+    pub publisher_status: String,
+    pub disposition: String,
+    pub accepted: bool,
+    pub checks_run: Vec<String>,
+    pub summary: String,
+    pub failure_summary: Option<String>,
+    pub verdict_path: String,
+    pub webview_verified: bool,
 }

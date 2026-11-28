@@ -329,6 +329,12 @@ pub fn rollback_code_only(
     reason: Option<&str>,
     simulate_forward_schema_version: Option<u32>,
 ) -> Result<RollbackReport, InstallerError> {
+    #[cfg(all(not(debug_assertions), not(feature = "e2e"), not(test)))]
+    if simulate_forward_schema_version.is_some() {
+        return Err(InstallerError::InvalidInput(
+            "simulate_forward_schema_version is disabled in release builds".to_owned(),
+        ));
+    }
     let lock = try_acquire_lock(data_root, install_id, LockMode::ExclusiveMaintenance)?;
     let res = rollback_under_lock(
         data_root,
@@ -489,6 +495,12 @@ pub fn restore_backup(
     backup_path: &Path,
     simulate_disk_full: bool,
 ) -> Result<RestoreReport, InstallerError> {
+    #[cfg(all(not(debug_assertions), not(feature = "e2e"), not(test)))]
+    if simulate_disk_full {
+        return Err(InstallerError::InvalidInput(
+            "simulate_disk_full is disabled in release builds".to_owned(),
+        ));
+    }
     let lock = try_acquire_lock(data_root, install_id, LockMode::ExclusiveMaintenance)?;
     let res =
         restore_backup_under_lock(data_root, reg, install_id, backup_path, simulate_disk_full);

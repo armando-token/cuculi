@@ -13,7 +13,7 @@ use antropic_storage::{
     AppDatabase, BackupReceipt, BackupVerifyReport, CsvColumnMapping, CsvPreview, DataRoot,
     EffectivePragmas, GrantRecord, GrantScopeState, InitAppParams, InstallRecord, LockLeaseInfo,
     RecoveryInspection, RegistryDb, WindowSessionRecord, acquire_cli_lease, create_verified_backup,
-    default_digest_hex, default_publisher_key_id, export_app_view_csv, import_csv_to_app,
+    default_digest_hex, default_publisher_key_id, export_app_view_csv_filtered, import_csv_to_app,
     inspect_recovery_state, parse_capability_str, preview_csv_file, release_cli_lease,
     verify_backup_for_install,
 };
@@ -303,6 +303,28 @@ impl BrokerService {
         window_label: Option<&str>,
         origin: Option<&str>,
     ) -> Result<FilesExportViewResult, BrokerError> {
+        self.files_export_filtered(
+            install_id,
+            out_path,
+            category.map(|_| "category"),
+            category,
+            stale_handle_id,
+            window_label,
+            origin,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn files_export_filtered(
+        &self,
+        install_id: &str,
+        out_path: &Path,
+        filter_field: Option<&str>,
+        filter_value: Option<&str>,
+        stale_handle_id: Option<&str>,
+        window_label: Option<&str>,
+        origin: Option<&str>,
+    ) -> Result<FilesExportViewResult, BrokerError> {
         if let Some(wlabel) = window_label {
             let _ = authenticate_caller(
                 &self.registry,
@@ -340,7 +362,7 @@ impl BrokerService {
         recheck_at_irreversible_boundary(&self.registry, &token)?;
 
         let app_db = self.open_app_db(install_id)?;
-        let rep = export_app_view_csv(&app_db, out_file, category)?;
+        let rep = export_app_view_csv_filtered(&app_db, out_file, filter_field, filter_value)?;
 
         let res = FilesExportViewResult {
             written: rep.written,
@@ -617,6 +639,8 @@ impl BrokerService {
                         install_id,
                         &RecordsListRequest {
                             category: None,
+                            filter_field: None,
+                            filter_value: None,
                             cursor: None,
                             limit: 50,
                         },

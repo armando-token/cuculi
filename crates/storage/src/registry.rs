@@ -14,7 +14,7 @@ use crate::locks::utc_now_rfc3339;
 use crate::paths::{DataRoot, validate_digest_hex, validate_safe_id};
 use crate::sqlite_env::open_writer;
 
-pub const REGISTRY_SCHEMA_VERSION: u32 = 2;
+pub const REGISTRY_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -205,6 +205,57 @@ pub struct PrivacyReceiptRecord {
     pub expires_at: String,
     pub consumed: bool,
     pub created_at: String,
+    #[serde(default)]
+    pub grant_epoch: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BehavioralVerdictRecord {
+    pub verdict_id: String,
+    pub candidate_id: String,
+    pub release_digest: String,
+    pub spec_hash: String,
+    pub tree_digest: String,
+    pub evaluator_revision: String,
+    pub checks_run_json: String,
+    pub disposition: String,
+    pub accepted: bool,
+    pub summary: String,
+    #[serde(default)]
+    pub verdict_path: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerationJobRecord {
+    pub job_id: String,
+    pub caller_label: String,
+    pub operation_id: String,
+    pub draft_id: String,
+    pub request_hash: String,
+    pub status: String,
+    #[serde(default)]
+    pub install_id: Option<String>,
+    #[serde(default)]
+    pub base_digest: Option<String>,
+    #[serde(default)]
+    pub receipt_id: Option<String>,
+    #[serde(default)]
+    pub candidate_id: Option<String>,
+    #[serde(default)]
+    pub candidate_path: Option<String>,
+    #[serde(default)]
+    pub release_digest: Option<String>,
+    #[serde(default)]
+    pub spec_hash: Option<String>,
+    #[serde(default)]
+    pub result_json: Option<String>,
+    #[serde(default)]
+    pub error_json: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -875,14 +926,20 @@ impl RegistryDb {
 
     pub fn record_privacy_receipt(&self, rec: &PrivacyReceiptRecord) -> Result<(), StorageError> {
         let conn = self.writer_lock()?;
+        let grant_epoch_i64 = rec
+            .grant_epoch
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| StorageError::NumericOverflow("grant_epoch exceeds i64".to_owned()))?;
         conn.execute(
             "INSERT INTO privacy_receipts (
                 receipt_id, install_id, request_id, scope, provider, model, destination,
-                purpose, payload_digest, decision, route, expires_at, consumed, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                purpose, payload_digest, decision, route, expires_at, consumed, created_at, grant_epoch
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
             ON CONFLICT(receipt_id) DO UPDATE SET
                 decision = excluded.decision,
-                consumed = excluded.consumed",
+                consumed = excluded.consumed,
+                grant_epoch = excluded.grant_epoch",
             params![
                 rec.receipt_id,
                 rec.install_id,
@@ -898,6 +955,7 @@ impl RegistryDb {
                 rec.expires_at,
                 i64::from(rec.consumed),
                 rec.created_at,
+                grant_epoch_i64,
             ],
         )?;
         Ok(())
@@ -910,10 +968,11 @@ impl RegistryDb {
         let conn = self.writer_lock()?;
         conn.query_row(
             "SELECT receipt_id, install_id, request_id, scope, provider, model, destination,
-                    purpose, payload_digest, decision, route, expires_at, consumed, created_at
+                    purpose, payload_digest, decision, route, expires_at, consumed, created_at, grant_epoch
              FROM privacy_receipts WHERE receipt_id = ?1",
             params![receipt_id],
             |r| {
+                let ge: Option<i64> = r.get(14)?;
                 Ok(PrivacyReceiptRecord {
                     receipt_id: r.get(0)?,
                     install_id: r.get(1)?,
@@ -929,11 +988,141 @@ impl RegistryDb {
                     expires_at: r.get(11)?,
                     consumed: r.get::<_, i64>(12)? != 0,
                     created_at: r.get(13)?,
+                    grant_epoch: ge.and_then(|v| u64::try_from(v).ok()),
                 })
             },
         )
         .optional()
         .map_err(StorageError::from)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn consume_privacy_receipt_atomic(
+        &self,
+        receipt_id: &str,
+        expected_payload_digest: &str,
+        expected_provider: &str,
+        expected_destination: &str,
+        expected_model: &str,
+        expected_install_id: Option<&str>,
+        current_grant_epoch: Option<u64>,
+    ) -> Result<PrivacyReceiptRecord, StorageError> {
+        use time::OffsetDateTime;
+        use time::format_description::well_known::Rfc3339;
+
+        let conn = self.writer_lock()?;
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let res = (|| -> Result<PrivacyReceiptRecord, StorageError> {
+            let stored = conn
+                .query_row(
+                    "SELECT receipt_id, install_id, request_id, scope, provider, model, destination,
+                            purpose, payload_digest, decision, route, expires_at, consumed, created_at, grant_epoch
+                     FROM privacy_receipts WHERE receipt_id = ?1",
+                    params![receipt_id],
+                    |r| {
+                        let ge: Option<i64> = r.get(14)?;
+                        Ok(PrivacyReceiptRecord {
+                            receipt_id: r.get(0)?,
+                            install_id: r.get(1)?,
+                            request_id: r.get(2)?,
+                            scope: r.get(3)?,
+                            provider: r.get(4)?,
+                            model: r.get(5)?,
+                            destination: r.get(6)?,
+                            purpose: r.get(7)?,
+                            payload_digest: r.get(8)?,
+                            decision: r.get(9)?,
+                            route: r.get(10)?,
+                            expires_at: r.get(11)?,
+                            consumed: r.get::<_, i64>(12)? != 0,
+                            created_at: r.get(13)?,
+                            grant_epoch: ge.and_then(|v| u64::try_from(v).ok()),
+                        })
+                    },
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    StorageError::NotFound(format!("privacy receipt '{receipt_id}' not found"))
+                })?;
+
+            if stored.decision != "send_once" {
+                return Err(StorageError::InvalidData(format!(
+                    "privacy receipt '{receipt_id}' decision '{}' is not send_once",
+                    stored.decision
+                )));
+            }
+            if stored.consumed {
+                return Err(StorageError::InvalidData(format!(
+                    "privacy receipt '{receipt_id}' has already been consumed"
+                )));
+            }
+            if stored.payload_digest != expected_payload_digest {
+                return Err(StorageError::InvalidData(
+                    "payload digest mismatch against approved privacy receipt".to_owned(),
+                ));
+            }
+            if !stored.provider.eq_ignore_ascii_case(expected_provider) {
+                return Err(StorageError::InvalidData(
+                    "provider mismatch against approved privacy receipt".to_owned(),
+                ));
+            }
+            let norm_stored_dest = stored.destination.trim_end_matches('/');
+            let norm_exp_dest = expected_destination.trim_end_matches('/');
+            if norm_stored_dest != norm_exp_dest {
+                return Err(StorageError::InvalidData(
+                    "destination mismatch against approved privacy receipt".to_owned(),
+                ));
+            }
+            if stored.model != expected_model {
+                return Err(StorageError::InvalidData(
+                    "model mismatch against approved privacy receipt".to_owned(),
+                ));
+            }
+            if stored.install_id.as_deref() != expected_install_id {
+                return Err(StorageError::InvalidData(
+                    "install_id mismatch against approved privacy receipt".to_owned(),
+                ));
+            }
+            if expected_install_id.is_some() && stored.grant_epoch != current_grant_epoch {
+                return Err(StorageError::InvalidData(
+                    "grant epoch changed since privacy disclosure was approved".to_owned(),
+                ));
+            }
+
+            let expires_at = OffsetDateTime::parse(&stored.expires_at, &Rfc3339).map_err(|e| {
+                StorageError::InvalidData(format!("invalid receipt expires_at: {e}"))
+            })?;
+            if OffsetDateTime::now_utc() >= expires_at {
+                return Err(StorageError::InvalidData(
+                    "privacy receipt expired; re-approve disclosure before dispatch".to_owned(),
+                ));
+            }
+
+            let changed = conn.execute(
+                "UPDATE privacy_receipts SET consumed = 1 WHERE receipt_id = ?1 AND consumed = 0",
+                params![receipt_id],
+            )?;
+            if changed != 1 {
+                return Err(StorageError::InvalidData(format!(
+                    "privacy receipt '{receipt_id}' could not be consumed atomically"
+                )));
+            }
+
+            let mut out = stored;
+            out.consumed = true;
+            Ok(out)
+        })();
+
+        match res {
+            Ok(out) => {
+                conn.execute_batch("COMMIT")?;
+                Ok(out)
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
     }
 
     pub fn check_and_reserve_ai_budget(
@@ -1273,7 +1462,7 @@ impl RegistryDb {
         let lim = i64::try_from(limit.min(500)).unwrap_or(500);
         let mut stmt = conn.prepare(
             "SELECT receipt_id, install_id, request_id, scope, provider, model, destination,
-                    purpose, payload_digest, decision, route, expires_at, consumed, created_at
+                    purpose, payload_digest, decision, route, expires_at, consumed, created_at, grant_epoch
              FROM privacy_receipts
              ORDER BY created_at DESC, rowid DESC
              LIMIT ?1",
@@ -1281,6 +1470,7 @@ impl RegistryDb {
         let mut rows = stmt.query(params![lim])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
+            let ge: Option<i64> = r.get(14)?;
             out.push(PrivacyReceiptRecord {
                 receipt_id: r.get(0)?,
                 install_id: r.get(1)?,
@@ -1296,6 +1486,7 @@ impl RegistryDb {
                 expires_at: r.get(11)?,
                 consumed: r.get::<_, i64>(12)? != 0,
                 created_at: r.get(13)?,
+                grant_epoch: ge.and_then(|v| u64::try_from(v).ok()),
             });
         }
         Ok(out)
@@ -1442,6 +1633,172 @@ impl RegistryDb {
         let conn = self.writer_lock()?;
         get_studio_op_conn(&conn, caller_label, operation_id)
     }
+
+    pub fn record_behavioral_verdict(
+        &self,
+        rec: &BehavioralVerdictRecord,
+    ) -> Result<(), StorageError> {
+        let conn = self.writer_lock()?;
+        conn.execute(
+            "INSERT INTO behavioral_verdicts (
+                verdict_id, candidate_id, release_digest, spec_hash, tree_digest,
+                evaluator_revision, checks_run_json, disposition, accepted,
+                summary, verdict_path, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(verdict_id) DO UPDATE SET
+                disposition = excluded.disposition,
+                accepted = excluded.accepted,
+                summary = excluded.summary,
+                verdict_path = excluded.verdict_path",
+            params![
+                rec.verdict_id,
+                rec.candidate_id,
+                rec.release_digest,
+                rec.spec_hash,
+                rec.tree_digest,
+                rec.evaluator_revision,
+                rec.checks_run_json,
+                rec.disposition,
+                i64::from(rec.accepted),
+                rec.summary,
+                rec.verdict_path,
+                rec.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_latest_accepted_verdict_for_digest(
+        &self,
+        release_digest: &str,
+        evaluator_revision: &str,
+    ) -> Result<Option<BehavioralVerdictRecord>, StorageError> {
+        let conn = self.writer_lock()?;
+        conn.query_row(
+            "SELECT verdict_id, candidate_id, release_digest, spec_hash, tree_digest,
+                    evaluator_revision, checks_run_json, disposition, accepted,
+                    summary, verdict_path, created_at
+             FROM behavioral_verdicts
+             WHERE release_digest = ?1 AND evaluator_revision = ?2 AND accepted = 1 AND disposition = 'ACCEPTED'
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            params![release_digest, evaluator_revision],
+            |r| {
+                Ok(BehavioralVerdictRecord {
+                    verdict_id: r.get(0)?,
+                    candidate_id: r.get(1)?,
+                    release_digest: r.get(2)?,
+                    spec_hash: r.get(3)?,
+                    tree_digest: r.get(4)?,
+                    evaluator_revision: r.get(5)?,
+                    checks_run_json: r.get(6)?,
+                    disposition: r.get(7)?,
+                    accepted: r.get::<_, i64>(8)? != 0,
+                    summary: r.get(9)?,
+                    verdict_path: r.get(10)?,
+                    created_at: r.get(11)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
+
+    pub fn upsert_generation_job(&self, rec: &GenerationJobRecord) -> Result<(), StorageError> {
+        let conn = self.writer_lock()?;
+        conn.execute(
+            "INSERT INTO generation_jobs (
+                job_id, caller_label, operation_id, draft_id, request_hash, status,
+                install_id, base_digest, receipt_id, candidate_id, candidate_path,
+                release_digest, spec_hash, result_json, error_json, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             ON CONFLICT(job_id) DO UPDATE SET
+                status = excluded.status,
+                candidate_id = COALESCE(excluded.candidate_id, generation_jobs.candidate_id),
+                candidate_path = COALESCE(excluded.candidate_path, generation_jobs.candidate_path),
+                release_digest = COALESCE(excluded.release_digest, generation_jobs.release_digest),
+                spec_hash = COALESCE(excluded.spec_hash, generation_jobs.spec_hash),
+                result_json = COALESCE(excluded.result_json, generation_jobs.result_json),
+                error_json = COALESCE(excluded.error_json, generation_jobs.error_json),
+                updated_at = excluded.updated_at",
+            params![
+                rec.job_id,
+                rec.caller_label,
+                rec.operation_id,
+                rec.draft_id,
+                rec.request_hash,
+                rec.status,
+                rec.install_id,
+                rec.base_digest,
+                rec.receipt_id,
+                rec.candidate_id,
+                rec.candidate_path,
+                rec.release_digest,
+                rec.spec_hash,
+                rec.result_json,
+                rec.error_json,
+                rec.created_at,
+                rec.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_generation_job_by_id(
+        &self,
+        job_id: &str,
+    ) -> Result<Option<GenerationJobRecord>, StorageError> {
+        let conn = self.writer_lock()?;
+        conn.query_row(
+            "SELECT job_id, caller_label, operation_id, draft_id, request_hash, status,
+                    install_id, base_digest, receipt_id, candidate_id, candidate_path,
+                    release_digest, spec_hash, result_json, error_json, created_at, updated_at
+             FROM generation_jobs WHERE job_id = ?1",
+            params![job_id],
+            map_generation_job_row,
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
+
+    pub fn get_generation_job_by_op(
+        &self,
+        caller_label: &str,
+        operation_id: &str,
+    ) -> Result<Option<GenerationJobRecord>, StorageError> {
+        let conn = self.writer_lock()?;
+        conn.query_row(
+            "SELECT job_id, caller_label, operation_id, draft_id, request_hash, status,
+                    install_id, base_digest, receipt_id, candidate_id, candidate_path,
+                    release_digest, spec_hash, result_json, error_json, created_at, updated_at
+             FROM generation_jobs WHERE caller_label = ?1 AND operation_id = ?2",
+            params![caller_label, operation_id],
+            map_generation_job_row,
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
+}
+
+fn map_generation_job_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GenerationJobRecord> {
+    Ok(GenerationJobRecord {
+        job_id: r.get(0)?,
+        caller_label: r.get(1)?,
+        operation_id: r.get(2)?,
+        draft_id: r.get(3)?,
+        request_hash: r.get(4)?,
+        status: r.get(5)?,
+        install_id: r.get(6)?,
+        base_digest: r.get(7)?,
+        receipt_id: r.get(8)?,
+        candidate_id: r.get(9)?,
+        candidate_path: r.get(10)?,
+        release_digest: r.get(11)?,
+        spec_hash: r.get(12)?,
+        result_json: r.get(13)?,
+        error_json: r.get(14)?,
+        created_at: r.get(15)?,
+        updated_at: r.get(16)?,
+    })
 }
 
 pub fn inspect_recovery_state(
@@ -1793,8 +2150,12 @@ fn migrate_registry_schema(conn: &Connection) -> Result<(), StorageError> {
         if current_ver == 0 {
             ensure_v1_tables(conn)?;
             ensure_v2_tables(conn)?;
+            ensure_v3_tables(conn)?;
         } else if current_ver == 1 {
             ensure_v2_tables(conn)?;
+            ensure_v3_tables(conn)?;
+        } else if current_ver == 2 {
+            ensure_v3_tables(conn)?;
         }
         conn.execute_batch(&format!("PRAGMA user_version = {REGISTRY_SCHEMA_VERSION};"))?;
         Ok(())
@@ -2035,6 +2396,70 @@ fn ensure_v2_tables(conn: &Connection) -> Result<(), StorageError> {
         ) STRICT;
         CREATE INDEX IF NOT EXISTS idx_studio_operations_install
             ON studio_operations(install_id, updated_at);
+        ",
+    )?;
+    Ok(())
+}
+
+fn ensure_v3_tables(conn: &Connection) -> Result<(), StorageError> {
+    ensure_v1_tables(conn)?;
+    let mut has_grant_epoch = false;
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(privacy_receipts)")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let name: String = r.get(1)?;
+            if name == "grant_epoch" {
+                has_grant_epoch = true;
+                break;
+            }
+        }
+    }
+    if !has_grant_epoch {
+        conn.execute_batch("ALTER TABLE privacy_receipts ADD COLUMN grant_epoch INTEGER;")?;
+    }
+
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS behavioral_verdicts (
+            verdict_id TEXT PRIMARY KEY,
+            candidate_id TEXT NOT NULL,
+            release_digest TEXT NOT NULL,
+            spec_hash TEXT NOT NULL,
+            tree_digest TEXT NOT NULL,
+            evaluator_revision TEXT NOT NULL,
+            checks_run_json TEXT NOT NULL,
+            disposition TEXT NOT NULL CHECK (disposition IN ('ACCEPTED', 'REJECTED', 'INCONCLUSIVE')),
+            accepted INTEGER NOT NULL CHECK (accepted IN (0, 1)),
+            summary TEXT NOT NULL,
+            verdict_path TEXT,
+            created_at TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS idx_behavioral_verdicts_digest
+            ON behavioral_verdicts(release_digest, evaluator_revision, created_at);
+
+        CREATE TABLE IF NOT EXISTS generation_jobs (
+            job_id TEXT PRIMARY KEY,
+            caller_label TEXT NOT NULL,
+            operation_id TEXT NOT NULL,
+            draft_id TEXT NOT NULL,
+            request_hash TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('accepted','running','succeeded','failed','blocked','canceled','unknown_billing')),
+            install_id TEXT,
+            base_digest TEXT,
+            receipt_id TEXT,
+            candidate_id TEXT,
+            candidate_path TEXT,
+            release_digest TEXT,
+            spec_hash TEXT,
+            result_json TEXT,
+            error_json TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (caller_label, operation_id)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS idx_generation_jobs_op
+            ON generation_jobs(caller_label, operation_id);
         ",
     )?;
     Ok(())

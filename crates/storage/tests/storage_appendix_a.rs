@@ -117,6 +117,8 @@ fn appendix_a_sqlite_wal_backup_and_code_only_rollback() {
     let all_page = app_db
         .records_list(&RecordsListRequest {
             category: None,
+            filter_field: None,
+            filter_value: None,
             cursor: None,
             limit: 50,
         })
@@ -144,6 +146,8 @@ fn appendix_a_sqlite_wal_backup_and_code_only_rollback() {
     let parts_page = app_db
         .records_list(&RecordsListRequest {
             category: Some("Parts".to_owned()),
+            filter_field: None,
+            filter_value: None,
             cursor: None,
             limit: 50,
         })
@@ -180,6 +184,8 @@ fn appendix_a_sqlite_wal_backup_and_code_only_rollback() {
     let after_page = reopened
         .records_list(&RecordsListRequest {
             category: None,
+            filter_field: None,
+            filter_value: None,
             cursor: None,
             limit: 50,
         })
@@ -255,6 +261,8 @@ fn multi_currency_totals_and_query_bound_cursor_pagination() {
     let page1 = app_db
         .records_list(&RecordsListRequest {
             category: Some("Travel".to_owned()),
+            filter_field: None,
+            filter_value: None,
             cursor: None,
             limit: 1,
         })
@@ -272,16 +280,30 @@ fn multi_currency_totals_and_query_bound_cursor_pagination() {
     // Using cursor with a DIFFERENT category fails
     let cross_cat = app_db.records_list(&RecordsListRequest {
         category: Some("Parts".to_owned()),
+        filter_field: None,
+        filter_value: None,
         cursor: Some(cursor.clone()),
         limit: 1,
     });
     assert!(cross_cat.is_err());
+
+    // Using cursor with a status filter fails
+    let cross_status = app_db.records_list(&RecordsListRequest {
+        category: None,
+        filter_field: Some("status".to_owned()),
+        filter_value: Some("hold".to_owned()),
+        cursor: Some(cursor.clone()),
+        limit: 1,
+    });
+    assert!(cross_status.is_err());
 
     // Using cursor on a DIFFERENT install fails
     let other_id = Uuid::new_v4().hyphenated().to_string();
     let other_db = AppDatabase::open(&data_root, &other_id).unwrap();
     let cross_app = other_db.records_list(&RecordsListRequest {
         category: Some("Travel".to_owned()),
+        filter_field: None,
+        filter_value: None,
         cursor: Some(cursor.clone()),
         limit: 1,
     });
@@ -291,6 +313,8 @@ fn multi_currency_totals_and_query_bound_cursor_pagination() {
     let page2 = app_db
         .records_list(&RecordsListRequest {
             category: Some("Travel".to_owned()),
+            filter_field: None,
+            filter_value: None,
             cursor: Some(cursor),
             limit: 1,
         })
@@ -528,7 +552,7 @@ fn registry_v1_migrates_to_v2_preserving_existing_rows() {
         .unwrap();
     }
 
-    let registry = RegistryDb::open(&data_root).expect("v1 registry must migrate cleanly to v2");
+    let registry = RegistryDb::open(&data_root).expect("v1 registry must migrate cleanly to v3");
     let rec = registry
         .get_install(&install_id)
         .unwrap()
@@ -545,7 +569,7 @@ fn registry_v1_migrates_to_v2_preserving_existing_rows() {
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(ver, antropic_storage::REGISTRY_SCHEMA_VERSION);
-    assert_eq!(ver, 2);
+    assert_eq!(ver, 3);
 
     let lease_count: i64 = con
         .query_row(
@@ -573,6 +597,184 @@ fn registry_v1_migrates_to_v2_preserving_existing_rows() {
         )
         .unwrap();
     assert_eq!(studio_ops_exists, 1);
+
+    let verdicts_exists: i64 = con
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'behavioral_verdicts'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(verdicts_exists, 1);
+
+    let gen_jobs_exists: i64 = con
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'generation_jobs'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(gen_jobs_exists, 1);
+}
+
+#[test]
+fn registry_v2_migrates_to_v3_idempotently() {
+    let td = TestDir::new("v2_to_v3_migration");
+    let data_root = DataRoot::resolve(Some(td.path())).unwrap();
+    data_root.ensure_layout().unwrap();
+    let db_path = data_root.registry_db_path();
+
+    {
+        let con = Connection::open(&db_path).unwrap();
+        con.execute_batch(
+            "
+            CREATE TABLE privacy_receipts (
+                receipt_id TEXT PRIMARY KEY,
+                install_id TEXT,
+                request_id TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL,
+                destination TEXT NOT NULL,
+                purpose TEXT NOT NULL,
+                payload_digest TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                route TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                consumed INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            ) STRICT;
+            INSERT INTO privacy_receipts (
+                receipt_id, install_id, request_id, scope, provider, model, destination,
+                purpose, payload_digest, decision, route, expires_at, consumed, created_at
+            ) VALUES ('rcpt-v2', NULL, 'req-1', 'cloud_builder', 'openai', 'gpt-4o-mini', 'https://api.openai.com', 'builder-generate', 'abc', 'send_once', 'cloud', '2099-01-01T00:00:00Z', 0, '2026-11-01T00:00:00Z');
+            PRAGMA user_version = 2;
+            ",
+        )
+        .unwrap();
+    }
+
+    let registry = RegistryDb::open(&data_root).expect("v2 must migrate cleanly to v3");
+    let rcpt = registry
+        .get_privacy_receipt("rcpt-v2")
+        .unwrap()
+        .expect("v2 privacy receipt must survive migration");
+    assert_eq!(rcpt.grant_epoch, None);
+
+    // Reopening at v3 is idempotent
+    drop(registry);
+    let _reopened = RegistryDb::open(&data_root).expect("v3 reopen must succeed");
+}
+
+#[test]
+fn status_hold_and_category_filtering_with_seven_row_totals_and_csv_export() {
+    let td = TestDir::new("status_hold_filter");
+    let data_root = DataRoot::resolve(Some(td.path())).unwrap();
+    let app_db = AppDatabase::open(&data_root, "status-filter-app").unwrap();
+
+    let rows_data = [
+        ("R01", "Parts", 1234, Status::New),
+        ("R02", "Labor", 2005, Status::Hold),
+        ("R03", "Parts", 10, Status::New),
+        ("R04", "Freight", 849, Status::New),
+        ("R05", "Labor", 1102, Status::New),
+        ("R06", "Parts", 375, Status::Hold),
+        ("R07", "Freight", 25, Status::New),
+    ];
+    let seeds: Vec<SeedRecord> = rows_data
+        .iter()
+        .map(|(id, cat, amt, st)| SeedRecord {
+            id: (*id).to_owned(),
+            external_id: Some((*id).to_owned()),
+            category: (*cat).to_owned(),
+            amount_minor: *amt,
+            currency: "USD".to_owned(),
+            status: *st,
+            note: String::new(),
+            source_fields_json: "{}".to_owned(),
+        })
+        .collect();
+    app_db.seed_records(&seeds).unwrap();
+
+    let all = app_db
+        .records_list(&RecordsListRequest {
+            category: None,
+            filter_field: None,
+            filter_value: None,
+            cursor: None,
+            limit: 50,
+        })
+        .unwrap();
+    assert_eq!(all.rows.len(), 7);
+    assert_eq!(all.filtered_total_minor, "5600");
+
+    let hold_p1 = app_db
+        .records_list(&RecordsListRequest {
+            category: None,
+            filter_field: Some("status".to_owned()),
+            filter_value: Some("hold".to_owned()),
+            cursor: None,
+            limit: 1,
+        })
+        .unwrap();
+    assert_eq!(hold_p1.rows.len(), 1);
+    assert_eq!(hold_p1.rows[0].id, "R02");
+    assert_eq!(hold_p1.filtered_total_minor, "2380");
+    let cur = hold_p1.next.clone().unwrap();
+
+    let hold_p2 = app_db
+        .records_list(&RecordsListRequest {
+            category: None,
+            filter_field: Some("status".to_owned()),
+            filter_value: Some("hold".to_owned()),
+            cursor: Some(cur.clone()),
+            limit: 1,
+        })
+        .unwrap();
+    assert_eq!(hold_p2.rows.len(), 1);
+    assert_eq!(hold_p2.rows[0].id, "R06");
+    assert_eq!(hold_p2.filtered_total_minor, "2380");
+    assert!(hold_p2.next.is_none());
+
+    // Cursor from status=hold cannot be reused on status=new
+    assert!(
+        app_db
+            .records_list(&RecordsListRequest {
+                category: None,
+                filter_field: Some("status".to_owned()),
+                filter_value: Some("new".to_owned()),
+                cursor: Some(cur),
+                limit: 1,
+            })
+            .is_err()
+    );
+
+    let parts = app_db
+        .records_list(&RecordsListRequest {
+            category: None,
+            filter_field: Some("category".to_owned()),
+            filter_value: Some("Parts".to_owned()),
+            cursor: None,
+            limit: 50,
+        })
+        .unwrap();
+    assert_eq!(parts.rows.len(), 3);
+    assert_eq!(parts.filtered_total_minor, "1619");
+
+    let export_path = td.path().join("hold_export.csv");
+    let out_file = fs::File::create(&export_path).unwrap();
+    let rep = antropic_storage::export_app_view_csv_filtered(
+        &app_db,
+        out_file,
+        Some("status"),
+        Some("hold"),
+    )
+    .unwrap();
+    assert_eq!(rep.written, 2);
+    let csv_text = fs::read_to_string(&export_path).unwrap();
+    assert!(csv_text.contains("R02"));
+    assert!(csv_text.contains("R06"));
+    assert!(!csv_text.contains("R01"));
 }
 
 #[test]

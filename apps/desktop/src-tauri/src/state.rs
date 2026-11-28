@@ -507,10 +507,12 @@ fn load_view_prefs_json(broker: &BrokerService, install_id: &str) -> String {
         return "{}".to_owned();
     };
     let mut map = serde_json::Map::new();
-    if let Ok(Some(raw)) = app_db.get_view_pref("category_filter")
-        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
-    {
-        map.insert("category_filter".to_owned(), val);
+    for key in ["category_filter", "status_filter", "active_filter"] {
+        if let Ok(Some(raw)) = app_db.get_view_pref(key)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+        {
+            map.insert(key.to_owned(), val);
+        }
     }
     serde_json::Value::Object(map).to_string()
 }

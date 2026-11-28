@@ -131,6 +131,10 @@ fn main() {
             antropic_desktop::commands::studio_cancel_operation,
             antropic_desktop::commands::studio_set_local_only_policy,
             antropic_desktop::commands::studio_install_package,
+            antropic_desktop::commands::studio_privacy_preview,
+            antropic_desktop::commands::studio_generate_or_edit,
+            antropic_desktop::commands::studio_job_status,
+            antropic_desktop::commands::studio_evaluate_candidate,
         ])
         .setup(move |app| {
             #[cfg(feature = "e2e")]

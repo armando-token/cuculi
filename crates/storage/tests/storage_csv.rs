@@ -60,6 +60,8 @@ fn csv_bom_crlf_multiline_quotes_and_tsv_preview() {
     let page = app_db
         .records_list(&RecordsListRequest {
             category: None,
+            filter_field: None,
+            filter_value: None,
             cursor: None,
             limit: 50,
         })
@@ -230,6 +232,8 @@ fn csv_500_row_responsiveness_and_formula_safe_export() {
     let page = app_db
         .records_list(&RecordsListRequest {
             category: Some("=CMD".to_owned()),
+            filter_field: None,
+            filter_value: None,
             cursor: None,
             limit: 10,
         })

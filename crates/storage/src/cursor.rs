@@ -8,8 +8,12 @@ pub struct SortKey {
     pub id: String,
 }
 
-fn query_binding_hash(install_id: &str, category: Option<&str>) -> String {
-    let payload = format!("{install_id}\0{}", category.unwrap_or(""));
+fn query_binding_hash_filtered(install_id: &str, filter: Option<(&str, &str)>) -> String {
+    let payload = match filter {
+        None => format!("{install_id}\0"),
+        Some(("category", v)) => format!("{install_id}\0{v}"),
+        Some((f, v)) => format!("{install_id}\0{f}\0{v}"),
+    };
     let full = sha256_hex(payload.as_bytes());
     full[..16].to_owned()
 }
@@ -19,7 +23,15 @@ pub fn encode_cursor(
     category: Option<&str>,
     key: &SortKey,
 ) -> Result<String, StorageError> {
-    let hash = query_binding_hash(install_id, category);
+    encode_cursor_filtered(install_id, category.map(|c| ("category", c)), key)
+}
+
+pub fn encode_cursor_filtered(
+    install_id: &str,
+    filter: Option<(&str, &str)>,
+    key: &SortKey,
+) -> Result<String, StorageError> {
+    let hash = query_binding_hash_filtered(install_id, filter);
     let encoded_id = hex::encode(key.id.as_bytes());
     let token = format!("v1:{hash}:{}:{encoded_id}", key.sort_order);
     if token.len() > 1024 {
@@ -35,6 +47,18 @@ pub fn decode_cursor(
     expected_install_id: &str,
     expected_category: Option<&str>,
 ) -> Result<SortKey, StorageError> {
+    decode_cursor_filtered(
+        token,
+        expected_install_id,
+        expected_category.map(|c| ("category", c)),
+    )
+}
+
+pub fn decode_cursor_filtered(
+    token: &str,
+    expected_install_id: &str,
+    expected_filter: Option<(&str, &str)>,
+) -> Result<SortKey, StorageError> {
     if token.is_empty() || token.len() > 1024 {
         return Err(StorageError::InvalidData(
             "cursor token must be 1..=1024 bytes".to_owned(),
@@ -47,7 +71,7 @@ pub fn decode_cursor(
         ));
     }
 
-    let expected_hash = query_binding_hash(expected_install_id, expected_category);
+    let expected_hash = query_binding_hash_filtered(expected_install_id, expected_filter);
     if parts[1] != expected_hash {
         return Err(StorageError::InvalidData(
             "cursor is not bound to this app installation and query filter".to_owned(),

@@ -1,17 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
-use antropic_broker::{BrokerService, CanaryGuard, resolve_default_vault};
+use antropic_broker::{BrokerError, BrokerService, CanaryGuard, resolve_default_vault};
 use antropic_contract::{
-    PackageManifest, build_deskpkg, canonicalize_jcs_bytes, parse_and_validate_manifest,
-    parse_strict_json, read_and_verify_deskpkg_file, sha256_hex, validate_package_extension,
+    DesktopHostErrorReason, PackageManifest, build_deskpkg, canonicalize_jcs_bytes,
+    parse_and_validate_manifest, parse_strict_json, read_and_verify_deskpkg_file, sha256_hex,
+    validate_package_extension,
 };
 use antropic_storage::{AppDatabase, DataRoot, export_app_view_csv};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::db::InstallerRegistry;
 use crate::error::InstallerError;
@@ -251,9 +251,33 @@ pub fn export_csv(
     out_path: &Path,
     category: Option<&str>,
 ) -> Result<antropic_contract::FilesExportViewResult, InstallerError> {
+    export_csv_filtered(
+        data_root,
+        install_id,
+        out_path,
+        category.map(|_| "category"),
+        category,
+    )
+}
+
+pub fn export_csv_filtered(
+    data_root: &DataRoot,
+    install_id: &str,
+    out_path: &Path,
+    filter_field: Option<&str>,
+    filter_value: Option<&str>,
+) -> Result<antropic_contract::FilesExportViewResult, InstallerError> {
     let broker = BrokerService::open(Some(data_root.root()))?;
     broker
-        .files_export(install_id, out_path, category, None, None, None)
+        .files_export_filtered(
+            install_id,
+            out_path,
+            filter_field,
+            filter_value,
+            None,
+            None,
+            None,
+        )
         .map_err(InstallerError::from)
 }
 
@@ -435,6 +459,8 @@ fn collect_export_canaries(
         loop {
             let page = app_db.records_list(&antropic_contract::RecordsListRequest {
                 category: None,
+                filter_field: None,
+                filter_value: None,
                 cursor,
                 limit: 500,
             })?;
@@ -602,19 +628,42 @@ fn resolve_signing_key(key_arg: Option<&str>) -> Result<SigningKey, InstallerErr
         return Ok(SigningKey::from_bytes(&arr));
     }
 
-    // Check vault for stored author signing key, else derive deterministic local export key
+    // Resolve durable Ed25519 signing key from vault; fail closed on Keychain lock/denial.
     let vault = resolve_default_vault();
-    if let Ok(Some(hex_secret)) = vault.get_secret("antropic.author.ed25519", "default")
-        && hex_secret.trim().len() == 64
-        && let Ok(decoded) = hex::decode(hex_secret.trim())
-        && let Ok(arr) = <[u8; 32]>::try_from(decoded)
-    {
+    let existing = vault
+        .get_secret("antropic.author.ed25519", "default")
+        .map_err(|e| match e {
+            BrokerError::CapabilityUnavailable {
+                reason: DesktopHostErrorReason::UserDenied,
+                message,
+            } => InstallerError::KeychainLocked(message),
+            other => InstallerError::Broker(other),
+        })?;
+    if let Some(hex_secret) = existing {
+        let trimmed = hex_secret.trim();
+        let bytes = hex::decode(trimmed).map_err(|e| {
+            InstallerError::InvalidInput(format!("stored author signing key is invalid hex: {e}"))
+        })?;
+        let arr: [u8; 32] = bytes.try_into().map_err(|_| {
+            InstallerError::InvalidInput(
+                "stored author signing key must decode to 32 bytes".to_owned(),
+            )
+        })?;
         return Ok(SigningKey::from_bytes(&arr));
     }
 
-    let mut hasher = Sha256::new();
-    hasher.update(b"antropic-local-export-author-v1");
-    let seed: [u8; 32] = hasher.finalize().into();
+    let mut seed = [0u8; 32];
+    let mut urandom = File::open("/dev/urandom")?;
+    urandom.read_exact(&mut seed)?;
+    vault
+        .set_secret("antropic.author.ed25519", "default", &hex::encode(seed))
+        .map_err(|e| match e {
+            BrokerError::CapabilityUnavailable {
+                reason: DesktopHostErrorReason::UserDenied,
+                message,
+            } => InstallerError::KeychainLocked(message),
+            other => InstallerError::Broker(other),
+        })?;
     Ok(SigningKey::from_bytes(&seed))
 }
 

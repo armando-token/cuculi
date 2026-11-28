@@ -18,6 +18,10 @@ fn main() {
             "studio_cancel_operation",
             "studio_set_local_only_policy",
             "studio_install_package",
+            "studio_privacy_preview",
+            "studio_generate_or_edit",
+            "studio_job_status",
+            "studio_evaluate_candidate",
         ]));
     tauri_build::try_build(attrs).expect("failed to run tauri-build");
 }

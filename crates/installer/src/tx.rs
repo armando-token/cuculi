@@ -190,6 +190,12 @@ pub fn install_package(
     req: &InstallRequest,
 ) -> Result<InstallOutcome, InstallerError> {
     let _ = req.offline;
+    #[cfg(all(not(debug_assertions), not(feature = "e2e"), not(test)))]
+    if req.simulate_free_bytes.is_some() || req.pause_at_state.is_some() {
+        return Err(InstallerError::InvalidInput(
+            "simulation and pause_at_state flags are disabled in release builds".to_owned(),
+        ));
+    }
     if req.reject {
         return Err(InstallerError::UserRejected(
             "user rejected package import".to_owned(),
@@ -571,6 +577,16 @@ pub fn update_package(
     reg: &InstallerRegistry,
     req: &UpdateRequest,
 ) -> Result<InstallOutcome, InstallerError> {
+    #[cfg(all(not(debug_assertions), not(feature = "e2e"), not(test)))]
+    if req.pause_at_state.is_some()
+        || req.simulate_open_window
+        || req.simulate_incompatible_migration
+        || req.simulate_free_bytes_shortfall.is_some()
+    {
+        return Err(InstallerError::InvalidInput(
+            "simulation and pause_at_state flags are disabled in release builds".to_owned(),
+        ));
+    }
     let verified = read_and_verify_deskpkg_file(&req.package_path)?;
     let host_ver = req.host_version.as_deref().unwrap_or(DEFAULT_HOST_VERSION);
     check_host_compatibility(&verified.manifest, host_ver)?;
@@ -1111,11 +1127,29 @@ fn check_verdict_if_present(
             digest, verified.release_digest
         )));
     }
-    if let Some(accepted) = val.get("accepted").and_then(|v| v.as_bool())
-        && !accepted
-    {
+    let accepted = val
+        .get("accepted")
+        .and_then(|v| v.as_bool())
+        .ok_or_else(|| {
+            InstallerError::UserRejected("preview verdict missing accepted=true".to_owned())
+        })?;
+    if !accepted {
         return Err(InstallerError::UserRejected(
             "preview verdict marked accepted=false".to_owned(),
+        ));
+    }
+    if let Some(disp) = val.get("disposition").and_then(|v| v.as_str())
+        && disp != "ACCEPTED"
+    {
+        return Err(InstallerError::UserRejected(format!(
+            "behavioral verdict disposition '{disp}' is not ACCEPTED"
+        )));
+    }
+    if let Some(rev) = val.get("evaluatorRevision")
+        && rev.as_str().is_none_or(|s| s.trim().is_empty())
+    {
+        return Err(InstallerError::InvalidInput(
+            "behavioral verdict evaluatorRevision must be non-empty".to_owned(),
         ));
     }
     Ok(())
