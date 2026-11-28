@@ -1,0 +1,24 @@
+{
+  "cases": [
+    {
+      "name": "utf16_key_sort_supplementary_vs_bmp_private_use",
+      "input": "{\"\\uE000\":1,\"\\uD83D\\uDE00\":2,\"a\":3,\"b\":4}",
+      "expectedJcs": "{\"a\":3,\"b\":4,\"😀\":2,\"\uE000\":1}"
+    },
+    {
+      "name": "numbers_and_negative_zero",
+      "input": "{\"negZero\":-0,\"exp\":1e2,\"floatTrim\":1.00,\"pi\":3.141592653589793,\"small\":0.000001,\"tiny\":1e-7,\"big\":1e21,\"maxSafe\":9007199254740991}",
+      "expectedJcs": "{\"big\":1e+21,\"exp\":100,\"floatTrim\":1,\"maxSafe\":9007199254740991,\"negZero\":0,\"pi\":3.141592653589793,\"small\":0.000001,\"tiny\":1e-7}"
+    },
+    {
+      "name": "string_escaping_rfc8785",
+      "input": "{\"slash\":\"a/b\",\"ctrl\":\"\\u0000\\b\\f\\n\\r\\t\\u001f\",\"quote\":\"\\\"\\\\\",\"emoji\":\"🚀\"}",
+      "expectedJcs": "{\"ctrl\":\"\\u0000\\b\\f\\n\\r\\t\\u001f\",\"emoji\":\"🚀\",\"quote\":\"\\\"\\\\\",\"slash\":\"a/b\"}"
+    },
+    {
+      "name": "nested_arrays_and_objects",
+      "input": "[{\"z\":true,\"a\":null},{\"b\":[3,2,1],\"a\":false}]",
+      "expectedJcs": "[{\"a\":null,\"z\":true},{\"a\":false,\"b\":[3,2,1]}]"
+    }
+  ]
+}

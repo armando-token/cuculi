@@ -1,0 +1,6 @@
+{
+  "name": "@antropic/template-source-export",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Editable standalone developer source export template placeholder (M4 target)"
+}

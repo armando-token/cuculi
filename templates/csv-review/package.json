@@ -1,0 +1,6 @@
+{
+  "name": "@antropic/template-csv-review",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Golden CSV Review template placeholder (M3 target)"
+}

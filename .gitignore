@@ -1,0 +1,17 @@
+target/
+node_modules/
+dist/
+.vite/
+artifacts/
+.pnpm-store/
+*.tsbuildinfo
+*.sqlite
+*.sqlite-*
+*.dmg
+*.app
+.DS_Store
+._*
+.env
+.env*
+*.key
+*.pem

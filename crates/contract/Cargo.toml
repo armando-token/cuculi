@@ -1,0 +1,22 @@
+[package]
+name = "antropic-contract"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "antropic-pkg"
+path = "src/bin/antropic_pkg.rs"
+
+[dependencies]
+ed25519-dalek = { version = "2.2.0", features = ["pkcs8"] }
+hex.workspace = true
+ryu-js = "1.0.4"
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs", "time"] }

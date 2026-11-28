@@ -1,0 +1,6 @@
+{
+  "name": "@antropic/renderer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Static guest runtime shell placeholder (M3 target)"
+}

@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/contract",
+  "crates/storage",
+  "crates/broker",
+  "crates/installer",
+  "crates/model_router",
+  "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.0"
+license = "UNLICENSED"
+
+[workspace.dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+thiserror = "2.0.21"
+sha2 = "0.10.9"
+hex = "0.4.3"
+semver = { version = "1.0.28", features = ["serde"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }

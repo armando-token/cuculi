@@ -1,0 +1,10 @@
+{
+  "appId": "4a8410cc-4132-47c7-8bbb-91a96b62863c",
+  "oldPublicKeyHex": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+  "oldPublisherKeyId": "10ba682c8ad13513971e8b56881aab8bd702bb807796eca81932c735a94d6e6d",
+  "newPublicKeyHex": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+  "newPublisherKeyId": "1325b850c2871916eae203f0efc3c8987f64e5e3cdb27679e6d1fa97808357e6",
+  "signatureHex": "496ef23f5a383f45f37a27a99544a60c82615671f60fd7595bc574756e27e275236781838eed8aac9c2fdafc6036d363b0e2bbd85f0135e0f18cefd1f143d60b",
+  "sequence": 1,
+  "effectiveRelease": "1.2.0"
+}

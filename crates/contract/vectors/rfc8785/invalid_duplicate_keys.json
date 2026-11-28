@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {
+      "name": "top_level_duplicate",
+      "rawJson": "{\"a\":1,\"a\":2}"
+    },
+    {
+      "name": "nested_object_duplicate",
+      "rawJson": "{\"outer\":{\"k\":\"v1\",\"k\":\"v2\"}}"
+    },
+    {
+      "name": "array_element_duplicate",
+      "rawJson": "[1,{\"x\":true,\"x\":false}]"
+    },
+    {
+      "name": "escaped_key_duplicate",
+      "rawJson": "{\"a\":1,\"\\u0061\":2}"
+    }
+  ]
+}
