@@ -1,0 +1,5285 @@
+{
+  "schema_version": 1,
+  "project": "Antropic_Apps",
+  "total_cases": 380,
+  "tier_counts": {
+    "1": 165,
+    "2": 165,
+    "3": 38,
+    "4": 12
+  },
+  "suites": {
+    "tier1_contracts_pkg": "suites/tier1_contracts_pkg/run_suite.sh",
+    "tier1_storage_broker": "suites/tier1_storage_broker/run_suite.sh",
+    "tier2_webui_playwright": "suites/tier2_webui_playwright/run_suite.sh",
+    "tier3_native_installer": "suites/tier3_native_installer/run_suite.sh",
+    "tier4_release_holdout": "suites/tier4_release_holdout/run_suite.sh"
+  },
+  "cases": [
+    {
+      "id": "T1-F01-01",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F01"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Launch Studio fresh -> Try Sample App works with zero credential prompt"
+    },
+    {
+      "id": "T1-F01-02",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F01"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Select distinct Builder and In-App AI models -> persisted independently"
+    },
+    {
+      "id": "T1-F01-03",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F01"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Enter BYOK API key -> masked status badge without secret leakage in DOM/logs"
+    },
+    {
+      "id": "T1-F01-04",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F01"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Select local model -> displays pinned tag+digest and measured vs unmeasured status"
+    },
+    {
+      "id": "T1-F01-05",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F01"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Delete Builder API key -> only cloud Builder route unavailable; manual & sample keep working"
+    },
+    {
+      "id": "T2-F01-01",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F01"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Malformed/401 API key -> actionable settings-repair error without logging key material"
+    },
+    {
+      "id": "T2-F01-02",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F01"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Canary secret sk-CANARY-SECRET-F01-9999 absent from DOM, storage, registry, and runs logs"
+    },
+    {
+      "id": "T2-F01-03",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F01"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Over-sized local model on 8 GB Mac -> explicit memory warning, no silent auto-download"
+    },
+    {
+      "id": "T2-F01-04",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F01"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "In-App AI refuses silent inheritance of Builder credential"
+    },
+    {
+      "id": "T2-F01-05",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F01"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Custom OpenAI-compatible relay requires distinct destination label & separate Keychain item"
+    },
+    {
+      "id": "T1-F02-01",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F02"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Pick 3-row CSV -> preview renders raw rows, inferred money USD scale=2, default mapping"
+    },
+    {
+      "id": "T1-F02-02",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F02"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Pick TSV with custom headers -> remap to schema fields cleanly"
+    },
+    {
+      "id": "T1-F02-03",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F02"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Enter goal + synthetic preview -> displays Sample Data badge and 0 real rows egress disclosure"
+    },
+    {
+      "id": "T1-F02-04",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F02"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Restart Studio mid-mapping -> partial draft preserved with 0 records committed"
+    },
+    {
+      "id": "T1-F02-05",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F02"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Confirm mapping and import 500-row CSV -> responsive preview and exact transactional count"
+    },
+    {
+      "id": "T2-F02-01",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F02"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Cancel OS file picker mid-mapping -> partial mapping retained, 0 rows mutated"
+    },
+    {
+      "id": "T2-F02-02",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F02"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "CSV with >2 decimals, unknown currency, or locale punctuation -> flagged; raw strings preserved"
+    },
+    {
+      "id": "T2-F02-03",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F02"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Duplicate CSV headers or missing required mapping -> blocked pre-commit with exact diagnostic"
+    },
+    {
+      "id": "T2-F02-04",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F02"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "CSV exceeding 10,001 rows, 10 MiB+1B, or 64 KiB+1B cell -> streaming preflight rejects cleanly"
+    },
+    {
+      "id": "T2-F02-05",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F02"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Canary CSV row literal absent from outgoing Builder context unless user edits it in"
+    },
+    {
+      "id": "T1-F03-01",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F03"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Validate golden CSV Review v1.0 AppSpec across TS and Rust validators identically"
+    },
+    {
+      "id": "T1-F03-02",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F03"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Validate golden CSV Review v1.1 AppSpec with filter and footer across TS and Rust"
+    },
+    {
+      "id": "T1-F03-03",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F03"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Generate AppSpec from goal via Studio Builder -> schema-valid JSON + plain-language summary"
+    },
+    {
+      "id": "T1-F03-04",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F03"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Generate same AppSpec from two non-Anthropic providers -> both normalize to valid v1"
+    },
+    {
+      "id": "T1-F03-05",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F03"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Validate AppSpec money USD scale=2 and enum [new,approved,hold] -> maps cleanly to SDK"
+    },
+    {
+      "id": "T2-F03-01",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F03"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "AppSpec referencing unknown field in view columns/filter -> rejected with cross-reference error"
+    },
+    {
+      "id": "T2-F03-02",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F03"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "AppSpec requesting unsupported action kind or component -> rejected with host requirement note"
+    },
+    {
+      "id": "T2-F03-03",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F03"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "AppSpec with unsupported money scale or duplicate IDs -> rejected by TS and Rust"
+    },
+    {
+      "id": "T2-F03-04",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F03"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "AppSpec with unsupported specVersion or missing entity -> fails strict schema validation"
+    },
+    {
+      "id": "T2-F03-05",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F03"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "UI editable:true on non-writable field -> broker enforces write restriction independently"
+    },
+    {
+      "id": "T1-F04-01",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F04"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L1",
+      "description": "Typed template ops addFilter + setFooter produce valid v1.1 AppSpec"
+    },
+    {
+      "id": "T1-F04-02",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F04"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Bounded replaceFile with matching baseDigest & expectedFileDigest logs pre/postimage digests"
+    },
+    {
+      "id": "T1-F04-03",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F04"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Bounded replaceUniqueSpan updates exact anchor span preserving surrounding custom code"
+    },
+    {
+      "id": "T1-F04-04",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F04"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Multi-op atomic batch across two approved files emits single candidate digest"
+    },
+    {
+      "id": "T1-F04-05",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F04"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Rebuild AppSpec after custom module edit preserves custom module work"
+    },
+    {
+      "id": "T2-F04-01",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F04"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Stale baseDigest rejected for direct overwrite and rebased onto active v1.2 draft"
+    },
+    {
+      "id": "T2-F04-02",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F04"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "replaceUniqueSpan with 0 or >=2 anchor matches rejects entire batch atomically"
+    },
+    {
+      "id": "T2-F04-03",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F04"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Edit targeting disallowed path (broker, Cargo.lock, signature, ../) rejected immediately"
+    },
+    {
+      "id": "T2-F04-04",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F04"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Two conflicting edits to same file in one batch rejected atomically"
+    },
+    {
+      "id": "T2-F04-05",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F04"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Mismatched expectedFileDigest with valid baseDigest rejected pre-apply"
+    },
+    {
+      "id": "T1-F05-01",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F05"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L1",
+      "description": "Compile CSV Review v1.0 twice -> 100% byte-identical output and SHA-256 output_digest"
+    },
+    {
+      "id": "T1-F05-02",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F05"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L1",
+      "description": "Compile offline -> resolves from digest-pinned vendor catalog with 0 network fetches"
+    },
+    {
+      "id": "T1-F05-03",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F05"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L1",
+      "description": "Compiler outputs app/index.html, app/spec.json, schema/records.json (no SQL), sbom, notices"
+    },
+    {
+      "id": "T1-F05-04",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F05"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Successful compile writes host validation receipt bound to spec/generator/catalog/output digests"
+    },
+    {
+      "id": "T1-F05-05",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F05"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L1",
+      "description": "End-user assembly runs without Node, Rust, or Xcode installed"
+    },
+    {
+      "id": "T2-F05-01",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F05"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L1",
+      "description": "Candidate importing remote https:// URL or unpinned dep rejected before receipt emission"
+    },
+    {
+      "id": "T2-F05-02",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F05"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L1",
+      "description": "Candidate altering tsconfig/vite.config/Cargo.toml or adding postinstall rejected"
+    },
+    {
+      "id": "T2-F05-03",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F05"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L1",
+      "description": "Syntax/type error in editable module returns sanitized excerpt without row data or host paths"
+    },
+    {
+      "id": "T2-F05-04",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F05"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L1",
+      "description": "1-byte tamper in offline vendor catalog aborts compilation on catalog digest mismatch"
+    },
+    {
+      "id": "T2-F05-05",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F05"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Studio publisher signing refused if candidate digest lacks matching validation receipt"
+    },
+    {
+      "id": "T1-F06-01",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F06"
+      ],
+      "tcs": [
+        "TC03"
+      ],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Open Draft Preview v1.1 -> renders ReviewTable, Sample Data badge, PASS verdict, semantic diff"
+    },
+    {
+      "id": "T1-F06-02",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F06"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Filter and update row in Draft Preview -> installed app.sqlite remains 100% untouched"
+    },
+    {
+      "id": "T1-F06-03",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F06"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Candidate adds capability -> Semantic Diff highlights added capability and destination"
+    },
+    {
+      "id": "T1-F06-04",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F06"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Click Discard in Draft Preview -> deletes ephemeral store, preserves installed app & draft"
+    },
+    {
+      "id": "T1-F06-05",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F06"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Evaluator signs acceptance verdict bound to candidate digest -> Install button enabled"
+    },
+    {
+      "id": "T2-F06-01",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F06"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Candidate fails evaluator check -> Install button disabled, affected module shown"
+    },
+    {
+      "id": "T2-F06-02",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F06"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Candidate calls lifecycle.ready() while failing totals -> host refuses self-promotion"
+    },
+    {
+      "id": "T2-F06-03",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F06"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Preview JS invoking Studio-only command blocked by disjoint preview capability"
+    },
+    {
+      "id": "T2-F06-04",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F06"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Kill Studio during Draft Preview -> 0 preview writes in installed app.sqlite; draft recoverable"
+    },
+    {
+      "id": "T2-F06-05",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F06"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Candidate digest changes after verdict signed -> Install rejects mismatched verdict"
+    },
+    {
+      "id": "T1-F07-01",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F07"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Small edit repair succeeds on attempt #2 within 3 calls / 90s / $0.06"
+    },
+    {
+      "id": "T1-F07-02",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F07"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Multi-file repair succeeds via hash-anchored patch on attempt #2 within 3 calls / 180s / $0.15"
+    },
+    {
+      "id": "T1-F07-03",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F07"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Strict local Builder repair completes within 3 calls / 300s / $0 external micro-USD"
+    },
+    {
+      "id": "T1-F07-04",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F07"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Restart Studio after attempt #1 fails -> reloads attempts_used=1 without resetting counter"
+    },
+    {
+      "id": "T1-F07-05",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F07"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Transient harness flake retries same candidate digest without incrementing attempts_used"
+    },
+    {
+      "id": "T2-F07-01",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F07"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Two consecutive identical normalized failure signatures stop loop immediately (REPEAT_FAILURE)"
+    },
+    {
+      "id": "T2-F07-02",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F07"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Empty diff, disallowed path, or unsupported capability stops loop immediately"
+    },
+    {
+      "id": "T2-F07-03",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F07"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Revoking AI consent mid-repair halts immediately (CONSENT_CHANGED) with 0 further calls"
+    },
+    {
+      "id": "T2-F07-04",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F07"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Insufficient budget or exceeded deadline short-circuits cleanly keeping last-known-good"
+    },
+    {
+      "id": "T2-F07-05",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F07"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Attempt #3 failing refuses attempt #4 and never downgrades tests, schema, or privacy"
+    },
+    {
+      "id": "T1-F08-01",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F08"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Screen 4 Install signs candidate with Keychain key, registers UUID install-id, creates launcher"
+    },
+    {
+      "id": "T1-F08-02",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F08"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Install second app with same display name -> distinct UUID install-ids and app.sqlite stores"
+    },
+    {
+      "id": "T1-F08-03",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F08"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Open installed app from Screen 4 launches guest independently of Studio"
+    },
+    {
+      "id": "T1-F08-04",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F08"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Install re-checks candidate digest against validation receipt and verifies Ed25519 signature"
+    },
+    {
+      "id": "T1-F08-05",
+      "tier": 1,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F08"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L4",
+      "description": "Update install displays capability diff and retains existing install-id and app.sqlite"
+    },
+    {
+      "id": "T2-F08-01",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F08"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Insufficient disk space fails cleanly identifying disk capacity while preserving draft"
+    },
+    {
+      "id": "T2-F08-02",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F08"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Locked/missing Keychain signing key fails cleanly identifying signing error, no broken launcher"
+    },
+    {
+      "id": "T2-F08-03",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F08"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Incompatible hostRange or sdkMajor != 1 fails cleanly identifying compatibility error"
+    },
+    {
+      "id": "T2-F08-04",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F08"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Display name with ../ traversal or null bytes sanitized/rejected pre-bundle-creation"
+    },
+    {
+      "id": "T2-F08-05",
+      "tier": 2,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F08"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Mid-install kill cleans up partial entry; never leaves silent broken Finder/Dock icon"
+    },
+    {
+      "id": "T1-F09-01",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F09"
+      ],
+      "tcs": [
+        "TC06"
+      ],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Studio + appA + appB -> distinct origins and distinct nonzero WKWebsiteDataStore IDs"
+    },
+    {
+      "id": "T1-F09-02",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F09"
+      ],
+      "tcs": [
+        "TC06"
+      ],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Cookies/localStorage/IndexedDB written in appA are invisible in appB"
+    },
+    {
+      "id": "T1-F09-03",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F09"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Quit Studio while appA is open -> appA continues running and writing app.sqlite"
+    },
+    {
+      "id": "T1-F09-04",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F09"
+      ],
+      "tcs": [
+        "TC01"
+      ],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Release build binary audit -> zero embedded WDIO driver, zero withGlobalTauri, zero test ports"
+    },
+    {
+      "id": "T1-F09-05",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F09"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Measure idle memory <=110MB (1 app), <=260MB (4 apps), and <=400ms render time"
+    },
+    {
+      "id": "T2-F09-01",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F09"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Kill WebKit renderer child of appA -> committed app.sqlite intact and app reopens cleanly"
+    },
+    {
+      "id": "T2-F09-02",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F09"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Guest JS window.__TAURI__ undefined and Studio-only IPC command denied"
+    },
+    {
+      "id": "T2-F09-03",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F09"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Guest window.open/target=_blank/download/asset traversal blocked by host"
+    },
+    {
+      "id": "T2-F09-04",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F09"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Guest external script/img tags blocked by host CSP and WebKit resource policy"
+    },
+    {
+      "id": "T2-F09-05",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F09"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Two forked apps sharing appId get distinct install-ids, origins, and WebKit data stores"
+    },
+    {
+      "id": "T1-F10-01",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F10"
+      ],
+      "tcs": [
+        "TC09"
+      ],
+      "milestone": "M3",
+      "level": "L4",
+      "description": "Inspect per-app .app launcher Info.plist, icon, and unique bundle ID in Applications"
+    },
+    {
+      "id": "T1-F10-02",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F10"
+      ],
+      "tcs": [
+        "TC09"
+      ],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Quit Studio -> launch via Finder & pinned Dock -> expected identity and persisted rows"
+    },
+    {
+      "id": "T1-F10-03",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F10"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Second launch of same install-id focuses existing window instead of duplicate writer"
+    },
+    {
+      "id": "T1-F10-04",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F10"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Launcher validates UUID install-id and host code-signing requirement before forwarding"
+    },
+    {
+      "id": "T1-F10-05",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F10"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L4",
+      "description": "Studio Recovery recreates deleted launcher bundle bound to existing install-id & app.sqlite"
+    },
+    {
+      "id": "T2-F10-01",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F10"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Launcher rejects shell metacharacters, remote URLs, file paths, and non-UUID args"
+    },
+    {
+      "id": "T2-F10-02",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F10"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L4",
+      "description": "Missing/relocated @antropic/desktop host triggers clean recovery UI instead of crash"
+    },
+    {
+      "id": "T2-F10-03",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F10"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L4",
+      "description": "Tampered/differently signed @antropic/desktop rejected by launcher signing check"
+    },
+    {
+      "id": "T2-F10-04",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F10"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L3",
+      "description": "Double-open during WAITING_FOR_CLOSE update respects per-install lock cleanly"
+    },
+    {
+      "id": "T2-F10-05",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F10"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Restricted environment blocking .app creation falls back and marks internal preview"
+    },
+    {
+      "id": "T1-F11-01",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F11"
+      ],
+      "tcs": [
+        "TC08"
+      ],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Studio closed + network disabled -> launch, filter, edit, export with 0 AI/network calls"
+    },
+    {
+      "id": "T1-F11-02",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F11"
+      ],
+      "tcs": [
+        "TC08"
+      ],
+      "milestone": "M3",
+      "level": "L4",
+      "description": "Kill & cold-relaunch offline -> all committed statuses, notes, and totals survive"
+    },
+    {
+      "id": "T1-F11-03",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F11"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Two open windows for same install-id -> edit in Window 1 syncs to Window 2 <= 100 ms"
+    },
+    {
+      "id": "T1-F11-04",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F11"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Concurrent non-conflicting updates serialized cleanly with 0 SQLITE_BUSY errors"
+    },
+    {
+      "id": "T1-F11-05",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F11"
+      ],
+      "tcs": [
+        "TC08"
+      ],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "30 consecutive offline cold launches -> p95 launch-to-interactive <= 2.0 s"
+    },
+    {
+      "id": "T2-F11-01",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F11"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "500 concurrent conflicting/non-conflicting ops + post-commit kill -> 0 dups/losses/SQLITE_BUSY"
+    },
+    {
+      "id": "T2-F11-02",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F11"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Stale expectedRevision across 2 windows returns REVISION_CONFLICT with currentRevision"
+    },
+    {
+      "id": "T2-F11-03",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F11"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Window 2 misses broadcast -> explicit refetch reconciles DB state without clobbering draft"
+    },
+    {
+      "id": "T2-F11-04",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F11"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Unreachable/timed-out model endpoint causes 0 blocking waits on ordinary table ops"
+    },
+    {
+      "id": "T2-F11-05",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F11"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Concurrent read queries during write burst see consistent WAL snapshot without starvation"
+    },
+    {
+      "id": "T1-F12-01",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F12"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Rust and TS RFC 8785 JCS canonicalization yield identical bytes and SHA-256 digests"
+    },
+    {
+      "id": "T1-F12-02",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F12"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Ed25519 sign/verify with AntropicApps.Package.v1\\0 prefix passes across Rust and TS"
+    },
+    {
+      "id": "T1-F12-03",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F12"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Valid .deskpkg with sorted ASCII / paths and exact 3 metadata files passes verification"
+    },
+    {
+      "id": "T1-F12-04",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F12"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Manifest schema validates format, appId UUID, SemVer, sdkMajor, data, capabilities, files"
+    },
+    {
+      "id": "T1-F12-05",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F12"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Packager deterministic build produces identical .deskpkg bytes and digest twice"
+    },
+    {
+      "id": "T2-F12-01",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F12"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Manifest with duplicate JSON keys rejected prior to JCS canonicalization"
+    },
+    {
+      "id": "T2-F12-02",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F12"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "1-byte tamper in app/index.html rejected with file digest mismatch pre-extraction"
+    },
+    {
+      "id": "T2-F12-03",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F12"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Unlisted extra ZIP member or missing files[] member rejected pre-extraction"
+    },
+    {
+      "id": "T2-F12-04",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F12"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Unsorted ZIP entries, case collisions, or backslash/non-ASCII paths rejected"
+    },
+    {
+      "id": "T2-F12-05",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F12"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Signature missing domain prefix, 1-bit flip, or publisherKeyId mismatch rejected"
+    },
+    {
+      "id": "T1-F13-01",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F13"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Ingest .deskpkg at exact safe bounds (16MiB/64MiB/8MiB/1024 entries/100:1) succeeds"
+    },
+    {
+      "id": "T1-F13-02",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F13"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Ingest allowlisted static files (app/, schema/, assets/icon.png, notices/, sbom, src/)"
+    },
+    {
+      "id": "T1-F13-03",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F13"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Valid PNG assets/icon.png within pixel dimension bounds decoded cleanly"
+    },
+    {
+      "id": "T1-F13-04",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F13"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Successful ingestion commits verified files in staging/<txn-id>/ without temp leaks"
+    },
+    {
+      "id": "T1-F13-05",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F13"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Directories + regular files matching normalized ASCII / rules accepted"
+    },
+    {
+      "id": "T2-F13-01",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F13"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Exceed 16MiB+1B zip, 64MiB+1B expanded, 8MiB+1B entry, or 1025 entries aborted"
+    },
+    {
+      "id": "T2-F13-02",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F13"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Spoofed-header zip bomb >100:1 ratio caught mid-stream without OOM, staging discarded"
+    },
+    {
+      "id": "T2-F13-03",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F13"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Path traversal (../), absolute path, symlink, FIFO, or .DS_Store/__MACOSX rejected"
+    },
+    {
+      "id": "T2-F13-04",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F13"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Nested archive, .dylib/.node/Mach-O executable, or .pkg/.dmg installer rejected"
+    },
+    {
+      "id": "T2-F13-05",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F13"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "50,000x50,000 PNG decompression bomb or corrupt PNG header rejected pre-allocation"
+    },
+    {
+      "id": "T1-F14-01",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F14"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "First offline import displays fingerprint & caps -> approval records publisher_pins"
+    },
+    {
+      "id": "T1-F14-02",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F14"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Import v1.1.0 with same appId and pinned publisherKeyId targets existing install-id"
+    },
+    {
+      "id": "T1-F14-03",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F14"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Import with old-key-signed rotation statement updates publisher_pins & keeps app.sqlite"
+    },
+    {
+      "id": "T1-F14-04",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F14"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Import with unrotated different key + Fork creates new install-id & empty app.sqlite"
+    },
+    {
+      "id": "T1-F14-05",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F14"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Rejecting first import approval leaves 0 rows in publisher_pins/installs and cleans staging"
+    },
+    {
+      "id": "T2-F14-01",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F14"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Different key without rotation proof forbids binding to existing store (Fork/Cancel only)"
+    },
+    {
+      "id": "T2-F14-02",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F14"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Stale/replayed rotation sequence, wrong appId, or wrong effectiveRelease rejected"
+    },
+    {
+      "id": "T2-F14-03",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F14"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Rotation statement signed by new key instead of old pinned key rejected"
+    },
+    {
+      "id": "T2-F14-04",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F14"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Lost publisher key without prior rotation proof forces isolated Fork"
+    },
+    {
+      "id": "T2-F14-05",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F14"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L3",
+      "description": "Offline first import still requires explicit user approval of unknown fingerprint"
+    },
+    {
+      "id": "T1-F15-01",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F15"
+      ],
+      "tcs": [
+        "TC02",
+        "TC04"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "records.list on 3-row fixture returns 3 rows and filteredTotalMinor='3575'"
+    },
+    {
+      "id": "T1-F15-02",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F15"
+      ],
+      "tcs": [
+        "TC02",
+        "TC05"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "records.list({category:'Parts'}) returns 2 rows and filteredTotalMinor='1575'"
+    },
+    {
+      "id": "T1-F15-03",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F15"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Paginate 50 rows with limit=20 via cursor -> exact 50 rows, 0 skips/dups"
+    },
+    {
+      "id": "T1-F15-04",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F15"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Query empty table returns rows=[] and filteredTotalMinor='0'"
+    },
+    {
+      "id": "T1-F15-05",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F15"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "SDK/Contract serialization preserves decimal string minor units > MAX_SAFE_INTEGER"
+    },
+    {
+      "id": "T2-F15-01",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F15"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Cross-app or mismatched-filter cursor rejected with VALIDATION_ERROR"
+    },
+    {
+      "id": "T2-F15-02",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F15"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Mixed USD/EUR currencies refuse blind single sum (per-currency buckets or error)"
+    },
+    {
+      "id": "T2-F15-03",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F15"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Checked i64::MAX sum overflow returns structured error without wraparound or panic"
+    },
+    {
+      "id": "T2-F15-04",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F15"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Invalid limit (0/-5/1000000) or SQL injection category string rejected/bound safely"
+    },
+    {
+      "id": "T2-F15-05",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F15"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Unsupported decimal scale (scale=3) rejected explicitly without silent truncation"
+    },
+    {
+      "id": "T1-F16-01",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F16"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "records.update increments revision 0->1 and records audit row in mutations"
+    },
+    {
+      "id": "T1-F16-02",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F16"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Retry identical operationId + payload returns revision=1 idempotently (0 duplicate mutation)"
+    },
+    {
+      "id": "T1-F16-03",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F16"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Patching note only leaves status and source_fields_json intact"
+    },
+    {
+      "id": "T1-F16-04",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F16"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Update status new->approved->hold advances revision 0->1->2->3 with 3 audit rows"
+    },
+    {
+      "id": "T1-F16-05",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F16"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Committed records.update in Window 1 emits broadcast event to Window 2"
+    },
+    {
+      "id": "T2-F16-01",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F16"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Reuse operationId with different patch/id returns OPERATION_CONFLICT; DB unchanged"
+    },
+    {
+      "id": "T2-F16-02",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F16"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Stale expectedRevision returns REVISION_CONFLICT with currentRevision; 0 mutations"
+    },
+    {
+      "id": "T2-F16-03",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F16"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Non-existent record id, invalid status, or SQL-injected note returns VALIDATION_ERROR"
+    },
+    {
+      "id": "T2-F16-04",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F16"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Kill right after COMMIT before ACK -> retry same operationId returns committed Row"
+    },
+    {
+      "id": "T2-F16-05",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F16"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Disallowed patch fields (amountMinor, id, revision) rejected/stripped before write"
+    },
+    {
+      "id": "T1-F17-01",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F17"
+      ],
+      "tcs": [
+        "TC02",
+        "TC04"
+      ],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "files.importTable 3-row CSV via OS picker returns {batchId, rows:3} without OS path"
+    },
+    {
+      "id": "T1-F17-02",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F17"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Import RFC CSV with UTF-8 BOM, CRLF/LF, quotes, accents, multiline notes losslessly"
+    },
+    {
+      "id": "T1-F17-03",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F17"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Import TSV with custom header mapping records mapping_hash in import_batches"
+    },
+    {
+      "id": "T1-F17-04",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F17"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Import 500-row CSV commits all 500 rows atomically"
+    },
+    {
+      "id": "T1-F17-05",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F17"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Import exact boundary (10,000 rows, <=10MiB, 64KiB cell) succeeds atomically"
+    },
+    {
+      "id": "T2-F17-01",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F17"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Exceed 10,001 rows, 10MiB+1B, or 64KiB+1B cell aborts cleanly with 0 rows committed"
+    },
+    {
+      "id": "T2-F17-02",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F17"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Invalid UTF-8, unclosed quote, or bad column count on row 250 rolls back all 0 rows"
+    },
+    {
+      "id": "T2-F17-03",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F17"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Duplicate CSV headers or duplicate external_id within batch rejected pre-commit"
+    },
+    {
+      "id": "T2-F17-04",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F17"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Re-import identical CSV (input_hash+mapping_hash) flags duplicate batch cleanly"
+    },
+    {
+      "id": "T2-F17-05",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F17"
+      ],
+      "tcs": [
+        "TC06"
+      ],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Cancel OS file picker returns clean cancel with 0 rows added"
+    },
+    {
+      "id": "T1-F18-01",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F18"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "files.exportView({}) writes 3 rows with exact decimal amounts, statuses, notes"
+    },
+    {
+      "id": "T1-F18-02",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F18"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "files.exportView({category:'Parts'}) exports 2 Parts rows only"
+    },
+    {
+      "id": "T1-F18-03",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F18"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Negative monetary value -15.75 exports as numeric -15.75 without DB mutation"
+    },
+    {
+      "id": "T1-F18-04",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F18"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Multiline/comma/quote note exports RFC-quoted and round-trips identically"
+    },
+    {
+      "id": "T1-F18-05",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F18"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Guest receives only {written: N} and never observes chosen OS filesystem path"
+    },
+    {
+      "id": "T2-F18-01",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F18"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Formula cells (=CMD, +SUM, -1+1, @SUM, \\t=, \\r=) neutralized on export, unmutated in DB"
+    },
+    {
+      "id": "T2-F18-02",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F18"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Negative -15.75 stays numeric while -1+1 and -@SUM(A1) are neutralized in same export"
+    },
+    {
+      "id": "T2-F18-03",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F18"
+      ],
+      "tcs": [
+        "TC06"
+      ],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Save path with .sh/.app/.command/.dmg/.pkg or inside DATA_ROOT / /System rejected"
+    },
+    {
+      "id": "T2-F18-04",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F18"
+      ],
+      "tcs": [
+        "TC06"
+      ],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Cancel OS save picker returns {written: 0} without creating empty file"
+    },
+    {
+      "id": "T2-F18-05",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F18"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Reusing stale file handle without new OS picker rejected"
+    },
+    {
+      "id": "T1-F19-01",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F19"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "app.sqlite opens with WAL, synchronous=FULL(2), foreign_keys=ON(1), busy_timeout>0"
+    },
+    {
+      "id": "T1-F19-02",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F19"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Online Backup during active WAL passes integrity_check, fk_check, watermark, totals"
+    },
+    {
+      "id": "T1-F19-03",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F19"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Appendix A: commit 3 rows, backup, update A1, SIGKILL, reopen -> A1 preserved, backup ''"
+    },
+    {
+      "id": "T1-F19-04",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F19"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "foreign_keys=ON rejects invalid foreign-key insert cleanly"
+    },
+    {
+      "id": "T1-F19-05",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F19"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Advisory lock locks/<install-id> recovers cleanly from abandoned crashed PID"
+    },
+    {
+      "id": "T2-F19-01",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F19"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Corrupt DB or -wal triggers read-only recovery preserving damaged DB+WAL together"
+    },
+    {
+      "id": "T2-F19-02",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F19"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Raw file copy missing uncheckpointed WAL fails verification vs Online Backup API"
+    },
+    {
+      "id": "T2-F19-03",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F19"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Disk full during backup discards partial checkpoint and keeps live app.sqlite intact"
+    },
+    {
+      "id": "T2-F19-04",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F19"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Corrupt DB + disk full enters read-only recovery preserving damaged files + watermark"
+    },
+    {
+      "id": "T2-F19-05",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F19"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Read pool + writer queue contention handled cleanly with 0 raw SQLITE_BUSY to guest"
+    },
+    {
+      "id": "T1-F20-01",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F20"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Broker resolves install_id strictly from authenticated guest window + origin"
+    },
+    {
+      "id": "T1-F20-02",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F20"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Guest executes only declared AppManifest::commands via pinned Tauri IPC"
+    },
+    {
+      "id": "T1-F20-03",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F20"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Closing guest window immediately revokes window-origin binding in broker"
+    },
+    {
+      "id": "T1-F20-04",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F20"
+      ],
+      "tcs": [
+        "TC08"
+      ],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Guest WebView produces 0 connections on external/loopback network egress observer"
+    },
+    {
+      "id": "T1-F20-05",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F20"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Only trusted Rust Studio transport makes allowed external requests, never guest JS"
+    },
+    {
+      "id": "T2-F20-01",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F20"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Spoofed guest args (appId, sql, path, url, windowLabel) ignored/rejected by broker"
+    },
+    {
+      "id": "T2-F20-02",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F20"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Guest fetch/WebSocket/sendBeacon/img/nav to 127.0.0.1 trap logs 0 requests"
+    },
+    {
+      "id": "T2-F20-03",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F20"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Guest overriding window.fetch or removing CSP meta tag still blocked by WKWebView"
+    },
+    {
+      "id": "T2-F20-04",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F20"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Post-picker symlink swap to /etc/passwd caught by pre-open inode/path check"
+    },
+    {
+      "id": "T2-F20-05",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F20"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Calling undeclared files.importTable or ai.suggest returns CAPABILITY_UNAVAILABLE"
+    },
+    {
+      "id": "T1-F21-01",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F21"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Install v1.0 records explicit grants in grant_ledger and grant_epoch=1"
+    },
+    {
+      "id": "T1-F21-02",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F21"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Same-publisher v1.0->v1.1 upgrade with identical caps carries over grants cleanly"
+    },
+    {
+      "id": "T1-F21-03",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F21"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Upgrade adding broader scope carries unchanged grants and leaves new scope PENDING"
+    },
+    {
+      "id": "T1-F21-04",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F21"
+      ],
+      "tcs": [
+        "TC06"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Revoke file.export increments grant_epoch and immediately returns CAPABILITY_UNAVAILABLE"
+    },
+    {
+      "id": "T1-F21-05",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F21"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Rollback to v1.0 intersects grants with current revocations so revoked cap stays revoked"
+    },
+    {
+      "id": "T2-F21-01",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F21"
+      ],
+      "tcs": [
+        "TC06"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Revoking capability mid-flight increments grant_epoch, cancels task, drops late reply"
+    },
+    {
+      "id": "T2-F21-02",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F21"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Denying new capability on upgrade diff leaves v1.1 running with existing grants"
+    },
+    {
+      "id": "T2-F21-03",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F21"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Upgrade changing AI destination from local to cloud refuses auto-grant (PENDING)"
+    },
+    {
+      "id": "T2-F21-04",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F21"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Restoring pre-update checkpoint never resurrects a subsequently revoked grant"
+    },
+    {
+      "id": "T2-F21-05",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F21"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Post-transmission revocation UI notes prior bytes not recallable while blocking future calls"
+    },
+    {
+      "id": "T1-F22-01",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F22"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Cloud Builder Privacy Receipt displays destination, categories, editable preview with 0 row leaks"
+    },
+    {
+      "id": "T1-F22-02",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F22"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Editing Cloud Builder payload preview updates payload_digest and sends edited bytes only"
+    },
+    {
+      "id": "T1-F22-03",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F22"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "In-App ai.suggest receipt Send once logs receipt hash and does not mutate DB unconfirmed"
+    },
+    {
+      "id": "T1-F22-04",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F22"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "In-App AI Cancel returns to exact same row with 0 network calls and no failover"
+    },
+    {
+      "id": "T1-F22-05",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F22"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Strict Local-Only Mode runs verified Ollama offline with 0 external/telemetry/update packets"
+    },
+    {
+      "id": "T2-F22-01",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F22"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Mutating payload, destination, purpose, or expiring receipt rejects dispatch pre-send"
+    },
+    {
+      "id": "T2-F22-02",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F22"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Unverified loopback proxy labeled unverified and excluded under Strict Local-Only Mode"
+    },
+    {
+      "id": "T2-F22-03",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F22"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Strict Local-Only Mode blocks retry, discover(), referee, telemetry, and update poll"
+    },
+    {
+      "id": "T2-F22-04",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F22"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Cloud In-App AI 503 surfaces error and never fails over silently across privacy boundary"
+    },
+    {
+      "id": "T2-F22-05",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F22"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Cloud repair diagnostic scrubs absolute host paths and row data before display/send"
+    },
+    {
+      "id": "T1-F23-01",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F23"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "API key & Ed25519 key stored in Keychain are absent from SQLite, prefs, WebKit, .deskpkg"
+    },
+    {
+      "id": "T1-F23-02",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F23"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Diagnostic JSONL events in runs/ redact secrets and row values prior to disk write"
+    },
+    {
+      "id": "T1-F23-03",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F23"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Diagnostic retention cleanup prunes logs >14 days old while keeping recent logs"
+    },
+    {
+      "id": "T1-F23-04",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F23"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Deleting/uninstalling one app preserves Keychain items and data of Studio & siblings"
+    },
+    {
+      "id": "T1-F23-05",
+      "tier": 1,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F23"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Canary scan on clean redacted support export reports 0 secret & 0 row hits"
+    },
+    {
+      "id": "T2-F23-01",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F23"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Injected canary secret & row marker scrubbed at telemetry construction; scanner catches leaks"
+    },
+    {
+      "id": "T2-F23-02",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F23"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "HTTP 401/500 echoing Authorization header or payload scrubbed prior to JSONL write"
+    },
+    {
+      "id": "T2-F23-03",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F23"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Mid-stream cancel or crash report logs stage/digest only with 0 tokens or row values"
+    },
+    {
+      "id": "T2-F23-04",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F23"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Guest SDK exposes no vault handle and structured errors never embed credentials"
+    },
+    {
+      "id": "T2-F23-05",
+      "tier": 2,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F23"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Host in-place update 0.1.0->0.1.1 with same bundle ID preserves Keychain accessibility"
+    },
+    {
+      "id": "T1-F24-01",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F24"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "discover() against Google/OpenAI/Ollama endpoints distinguishes configured vs probed metadata"
+    },
+    {
+      "id": "T1-F24-02",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F24"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "probe() on OpenAI-compat and MLX validates schema, patch, cancel, and usage accounting"
+    },
+    {
+      "id": "T1-F24-03",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F24"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "estimate() computes worst-case cost assuming cache miss and checks remaining deadline"
+    },
+    {
+      "id": "T1-F24-04",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F24"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "generate() + normalizeUsage() records request ID, tariff, isFinal, cache buckets"
+    },
+    {
+      "id": "T1-F24-05",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F24"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "cancel(requestId) triggers abortSignal, halts stream, and preserves reservation"
+    },
+    {
+      "id": "T2-F24-01",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F24"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "HTTP 401/403 maps immediately to settings-repair error with 0 transport retries"
+    },
+    {
+      "id": "T2-F24-02",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F24"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "HTTP 429 Retry-After waits strictly within remaining deadline or aborts immediately"
+    },
+    {
+      "id": "T2-F24-03",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F24"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Transient 502/503 retries bounded inside central attempt budget; no blind mutation replay"
+    },
+    {
+      "id": "T2-F24-04",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F24"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "HTTP 200 with invalid JSON/schema stops without transport retry and routes to repair"
+    },
+    {
+      "id": "T2-F24-05",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F24"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Mid-stream abort or usage==null marks usage_final=false and holds worst-case reservation"
+    },
+    {
+      "id": "T1-F25-01",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F25"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Atomic worst-case micro-USD reservation settles actual integer micro_usd and releases remainder"
+    },
+    {
+      "id": "T1-F25-02",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F25"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Disjoint billing buckets (uncached, cache read/write, output, reasoning) sum exactly"
+    },
+    {
+      "id": "T1-F25-03",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F25"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "ai.suggest obeys $0.002 / 2 calls / 15s cap and updates daily per-app token counter"
+    },
+    {
+      "id": "T1-F25-04",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F25"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Ordinary operations (launch, import, edit, filter, rollback, share) record 0 calls / 0 micro-USD"
+    },
+    {
+      "id": "T1-F25-05",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F25"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Economics scorecard computes cost per accepted task and paired edit saving including failures"
+    },
+    {
+      "id": "T2-F25-01",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F25"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Concurrent reservation race ($0.04 + $0.04 on $0.05 balance) admits first, rejects second"
+    },
+    {
+      "id": "T2-F25-02",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F25"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "ai.suggest hitting 100k tokens/day/app returns BUDGET_INSUFFICIENT; manual ops work"
+    },
+    {
+      "id": "T2-F25-03",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F25"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Kill mid-API call while $0.04 reserved -> restart preserves reservation until reconciled"
+    },
+    {
+      "id": "T2-F25-04",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F25"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Unpriced model / missing tariff marks cloud run BLOCKED (never fakes $0 cost)"
+    },
+    {
+      "id": "T2-F25-05",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F25"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "0 accepted tasks reports null cost_per_accepted_task (no div/0); unsafe cheap route ineligible"
+    },
+    {
+      "id": "T1-F26-01",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F26"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Local model profiler captures RAM, swap, TTFT, tok/s, quant, backend, and context window"
+    },
+    {
+      "id": "T1-F26-02",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F26"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Sequential edit prompts keep frozen prefix byte-identical while appending deltas"
+    },
+    {
+      "id": "T1-F26-03",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F26"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "cache_read_tokens and cache_write_tokens logged only from provider response (null if absent)"
+    },
+    {
+      "id": "T1-F26-04",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F26"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Heavy build on 8 GB baseline unloads resident local weights cleanly before build"
+    },
+    {
+      "id": "T1-F26-05",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F26"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Exceeding context threshold compacts older deltas while working tree digest stays authoritative"
+    },
+    {
+      "id": "T2-F26-01",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F26"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Changed local digest for pinned tag invalidates stale capacity qualification"
+    },
+    {
+      "id": "T2-F26-02",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F26"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Prompt cache mismatch vs working tree digest discards cache and rebuilds from tree"
+    },
+    {
+      "id": "T2-F26-03",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F26"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Identical prefix with provider cache_read_tokens=0 bills 0 cache reads"
+    },
+    {
+      "id": "T2-F26-04",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F26"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Local inference on 8 GB with Studio+app detects thrash risk and warns without crashing"
+    },
+    {
+      "id": "T2-F26-05",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F26"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L2",
+      "description": "Cold vs warm edit runs explicitly tagged cold/warm so warm never contaminates cold metrics"
+    },
+    {
+      "id": "T1-F27-01",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F27"
+      ],
+      "tcs": [
+        "TC05"
+      ],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Full v1.0->v1.1 7-state update updates active_digest, keeps previous_digest & verified backup"
+    },
+    {
+      "id": "T1-F27-02",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F27"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Update during open window waits in WAITING_FOR_CLOSE, drains session, acquires lock"
+    },
+    {
+      "id": "T1-F27-03",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F27"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "COMPATIBILITY_CHECKED verifies additive migration on DB copy before touching live app.sqlite"
+    },
+    {
+      "id": "T1-F27-04",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F27"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L3",
+      "description": "PROBATION pauses writes, checks render/store/lifecycle.ready(), then COMMITTED CAS"
+    },
+    {
+      "id": "T1-F27-05",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F27"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "First install cleanly sets previous_digest=NULL, active_digest, and grant_epoch"
+    },
+    {
+      "id": "T2-F27-01",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F27"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "SIGKILL in each of all 7 installer states recovers cleanly under locks/<install-id>"
+    },
+    {
+      "id": "T2-F27-02",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F27"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Concurrent duplicate import, update-vs-launch, and update-vs-rollback serialized cleanly"
+    },
+    {
+      "id": "T2-F27-03",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F27"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Failed migration or v1.0/v1.1 total mismatch in COMPATIBILITY_CHECKED aborts safely"
+    },
+    {
+      "id": "T2-F27-04",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F27"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Journal/registry/DB watermark disagreement enters read-only recovery without guessing"
+    },
+    {
+      "id": "T2-F27-05",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F27"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "1 byte below 2*(DB+WAL)+pkg+workspace+64MiB pauses preflight with exact byte count"
+    },
+    {
+      "id": "T1-F28-01",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F28"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M4",
+      "level": "L3",
+      "description": "Update to v1.1, edit note 'Saved under v1.1', rollback to v1.0 -> note & totals preserved"
+    },
+    {
+      "id": "T1-F28-02",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F28"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M4",
+      "level": "L3",
+      "description": "2 crashes within 60s of activating v1.2 triggers auto-fallback to v1.1 and blocks v1.2"
+    },
+    {
+      "id": "T1-F28-03",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F28"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Data restore creates rescue snapshot first, restores verified backup under lock, keeps rescue"
+    },
+    {
+      "id": "T1-F28-04",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F28"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L3",
+      "description": "Default Uninstall removes launcher/grants while retaining app.sqlite for clean rebind"
+    },
+    {
+      "id": "T1-F28-05",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F28"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L3",
+      "description": "Explicit Delete App Data removes target store without touching sibling apps"
+    },
+    {
+      "id": "T2-F28-01",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F28"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Re-importing digest in blocked_digests refused without override or new digest"
+    },
+    {
+      "id": "T2-F28-02",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F28"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L3",
+      "description": "Two crashes at 65s do not trigger activation auto-fallback unlike two crashes within 59s"
+    },
+    {
+      "id": "T2-F28-03",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F28"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Forward-incompatible app.sqlite refuses blind downgrade and enters read-only recovery"
+    },
+    {
+      "id": "T2-F28-04",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F28"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Selective repair identifies seq=10..15 defect range without reverting valid seq=16..18 edits"
+    },
+    {
+      "id": "T2-F28-05",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F28"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L3",
+      "description": "Uninstalling Studio explains runtime dependency and preserves user app stores"
+    },
+    {
+      "id": "T1-F29-01",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F29"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "6 versions + 7 checkpoints retention keeps active + 2 prev + pins + 5 checkpoints"
+    },
+    {
+      "id": "T1-F29-02",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F29"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L3",
+      "description": "Export .deskpkg shows 0 rows, passes canary scan, imports cleanly offline with empty DB"
+    },
+    {
+      "id": "T1-F29-03",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F29"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L3",
+      "description": "Export Records CSV writes formula-neutralized CSV to separate OS destination"
+    },
+    {
+      "id": "T1-F29-04",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F29"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L4",
+      "description": "Export Developer Source builds & runs offline independently of Studio"
+    },
+    {
+      "id": "T1-F29-05",
+      "tier": 1,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F29"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L3",
+      "description": "Screen 8 explains recipient needs compatible runtime and chooses own AI model"
+    },
+    {
+      "id": "T2-F29-01",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F29"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Storage ceiling conflict never deletes pinned version or last recovery checkpoint"
+    },
+    {
+      "id": "T2-F29-02",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F29"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Business text or canary literal in editable source flagged and blocked on export"
+    },
+    {
+      "id": "T2-F29-03",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F29"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Exported .deskpkg contains 0 SQLite DBs, Keychain handles, receipts, paths, mutations"
+    },
+    {
+      "id": "T2-F29-04",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F29"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Retention pruner lock/refcheck prevents deleting version pinned or open in active session"
+    },
+    {
+      "id": "T2-F29-05",
+      "tier": 2,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F29"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Full disk loss external backup restore verified separately from .deskpkg sharing"
+    },
+    {
+      "id": "T1-F30-01",
+      "tier": 1,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F30"
+      ],
+      "tcs": [
+        "TC01"
+      ],
+      "milestone": "M6",
+      "level": "L1",
+      "description": "S0 policy/structure verifier checks lockfiles, allowlists, entitlements, flags -> JSONL"
+    },
+    {
+      "id": "T1-F30-02",
+      "tier": 1,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F30"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L1",
+      "description": "S1 pnpm verify:public compiles contracts, runs non-empty suite, emits JSONL + JUnit"
+    },
+    {
+      "id": "T1-F30-03",
+      "tier": 1,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F30"
+      ],
+      "tcs": [
+        "TC03",
+        "TC07"
+      ],
+      "milestone": "M6",
+      "level": "L3",
+      "description": "S2 Playwright WebKit + S3 WDIO native WKWebView pass with 0 critical/serious a11y"
+    },
+    {
+      "id": "T1-F30-04",
+      "tier": 1,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F30"
+      ],
+      "tcs": [
+        "TC12"
+      ],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "S4 OS/storage + S5 distribution + H sealed holdout (TC08-TC12) pass independent oracle"
+    },
+    {
+      "id": "T1-F30-05",
+      "tier": 1,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F30"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L2",
+      "description": "Common Run Record JSONL (6 groups) and Durable Checkpoint YAML (17 fields) valid"
+    },
+    {
+      "id": "T2-F30-01",
+      "tier": 2,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F30"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L1",
+      "description": "Mutated assertion or empty test suite causes verify:public hard failure"
+    },
+    {
+      "id": "T2-F30-02",
+      "tier": 2,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F30"
+      ],
+      "tcs": [
+        "TC03"
+      ],
+      "milestone": "M6",
+      "level": "L3",
+      "description": "0px height or occluded hit target caught by S2 geometric bounds & hit-test checker"
+    },
+    {
+      "id": "T2-F30-03",
+      "tier": 2,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F30"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Timeout/missing oracle emits INCONCLUSIVE/BLOCKED and strictly blocks promotion"
+    },
+    {
+      "id": "T2-F30-04",
+      "tier": 2,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F30"
+      ],
+      "tcs": [
+        "TC01"
+      ],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "TC01 rejects release binary built with e2e / embedded WDIO test driver"
+    },
+    {
+      "id": "T2-F30-05",
+      "tier": 2,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F30"
+      ],
+      "tcs": [
+        "TC12"
+      ],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "H sealed holdout TC12 keeps unseen CSV strings absent from Builder inputs and logs"
+    },
+    {
+      "id": "T1-F31-01",
+      "tier": 1,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F31"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L2",
+      "description": "135-run QA pilot detects 60/60 faults (36/36 persistence/perm/update) & accepts 30/30 golden"
+    },
+    {
+      "id": "T1-F31-02",
+      "tier": 1,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F31"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L2",
+      "description": "30 seeded repair trajectories achieve >=65% recovery with 0 budget/safety escapes"
+    },
+    {
+      "id": "T1-F31-03",
+      "tier": 1,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F31"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L2",
+      "description": "180-cell Economics pilot produces denominator-accurate scorecard & paired edit savings"
+    },
+    {
+      "id": "T1-F31-04",
+      "tier": 1,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F31"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L2",
+      "description": "Two non-Anthropic Builder routes achieve >=88% post-repair acceptance with exact denominator"
+    },
+    {
+      "id": "T1-F31-05",
+      "tier": 1,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F31"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L2",
+      "description": "Multimodal referee achieves >=88% agreement on 30 triples and cannot waive deterministic fail"
+    },
+    {
+      "id": "T2-F31-01",
+      "tier": 2,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F31"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L2",
+      "description": "Shared QA+Economics runs joined by run_id without double-counting any denominator"
+    },
+    {
+      "id": "T2-F31-02",
+      "tier": 2,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F31"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L2",
+      "description": "Cheap route skipping hard cells or violating privacy/persistence marked ineligible"
+    },
+    {
+      "id": "T2-F31-03",
+      "tier": 2,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F31"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L2",
+      "description": "Report separates 15 distinct defect variants from 60 correlated repeat-boot detections"
+    },
+    {
+      "id": "T2-F31-04",
+      "tier": 2,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F31"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L2",
+      "description": "Deterministic totals mismatch overrides multimodal referee PASS unconditionally"
+    },
+    {
+      "id": "T2-F31-05",
+      "tier": 2,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F31"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L2",
+      "description": "Model missing pre-pilot tariff marked BLOCKED rather than inventing $0 price"
+    },
+    {
+      "id": "T1-F32-01",
+      "tier": 1,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F32"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "10-step release pipeline signs inside-out, notarizes/staples .app, tar.gz, and DMG"
+    },
+    {
+      "id": "T1-F32-02",
+      "tier": 1,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F32"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "codesign --verify --strict --deep, stapler validate, spctl --assess exit 0"
+    },
+    {
+      "id": "T1-F32-03",
+      "tier": 1,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F32"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "pnpm release:stage verifies immutable hashes and inline darwin-aarch64 signature"
+    },
+    {
+      "id": "T1-F32-04",
+      "tier": 1,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F32"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "pnpm release:promote atomically swaps channel pointer with zero rebuild"
+    },
+    {
+      "id": "T1-F32-05",
+      "tier": 1,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F32"
+      ],
+      "tcs": [
+        "TC10"
+      ],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Forward host update 0.0.9->0.1.0 preserves Keychain, registry.sqlite, and app digests"
+    },
+    {
+      "id": "T2-F32-01",
+      "tier": 2,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F32"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Tarball from pre-stapled .app or re-tar after signing fails verifier and blocks promote"
+    },
+    {
+      "id": "T2-F32-02",
+      "tier": 2,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F32"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Signature URL instead of inline string or 1-byte tampered tarball rejected by updater"
+    },
+    {
+      "id": "T2-F32-03",
+      "tier": 2,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F32"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Concurrent release:promote CAS collision lets first succeed and rejects second safely"
+    },
+    {
+      "id": "T2-F32-04",
+      "tier": 2,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F32"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Offline 503 updater feed does not block normal Studio or installed app startup"
+    },
+    {
+      "id": "T2-F32-05",
+      "tier": 2,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F32"
+      ],
+      "tcs": [
+        "TC09"
+      ],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Clean-Mac quarantined DMG launch on non-admin account passes Gatekeeper without xattr cheat"
+    },
+    {
+      "id": "T1-F33-01",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F33"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "manifest.json forward-compat fields (format:1, sdkMajor:1, data.{family,minRead,writeVersion}) valid"
+    },
+    {
+      "id": "T1-F33-02",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F33"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "AppSpec handles optional future annotations per policy while rejecting specVersion:2"
+    },
+    {
+      "id": "T1-F33-03",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F33"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "app.sqlite source_fields_json preserves unknown extra CSV columns across records.update"
+    },
+    {
+      "id": "T1-F33-04",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F33"
+      ],
+      "tcs": [
+        "TC01"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Policy & release manifests enforce alpha non-goals (no WASI, DuckDB, TUF, shell exec)"
+    },
+    {
+      "id": "T1-F33-05",
+      "tier": 1,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F33"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Post-alpha W10 hook: distinct data.family parses cleanly without breaking review family"
+    },
+    {
+      "id": "T2-F33-01",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F33"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Package with format:2, sdkMajor:2, or incompatible hostRange rejected cleanly"
+    },
+    {
+      "id": "T2-F33-02",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F33"
+      ],
+      "tcs": [],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Package requesting deferred Sec 14 capability (shell.exec, wasi.worker, etc.) rejected"
+    },
+    {
+      "id": "T2-F33-03",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F33"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Candidate lowering/raising minRead incompatibly rejected by COMPATIBILITY_CHECKED"
+    },
+    {
+      "id": "T2-F33-04",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F33"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "External connector payload attempting prompt-injection tool/perm/edit rejected as plain data"
+    },
+    {
+      "id": "T2-F33-05",
+      "tier": 2,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F33"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Incomplete promotion record missing G1-G8 evidence links rejected by promotion validator"
+    },
+    {
+      "id": "T3-01",
+      "tier": 3,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F01",
+        "F22"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Welcome BYOK setup + Strict Local-Only Mode disables Cloud Builder with 0 network calls"
+    },
+    {
+      "id": "T3-02",
+      "tier": 3,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F02",
+        "F17"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Spreadsheet mapping preview -> files.importTable with multiline, BOM, TSV, negative amounts"
+    },
+    {
+      "id": "T3-03",
+      "tier": 3,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F03",
+        "F05"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L1",
+      "description": "Schema-constrained AppSpec -> Deterministic Assembler yields byte-identical output_digest"
+    },
+    {
+      "id": "T3-04",
+      "tier": 3,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F04",
+        "F05"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Bounded replaceUniqueSpan updates output digest + receipt; disallowed path aborts pre-compile"
+    },
+    {
+      "id": "T3-05",
+      "tier": 3,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F04",
+        "F07"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Stale baseDigest edit rebases onto v1.2 without resetting attempt counter or budget"
+    },
+    {
+      "id": "T3-06",
+      "tier": 3,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F05",
+        "F12"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M5",
+      "level": "L1",
+      "description": "Local Assembler validation receipt required before Ed25519 .deskpkg signing"
+    },
+    {
+      "id": "T3-07",
+      "tier": 3,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F06",
+        "F20"
+      ],
+      "tcs": [
+        "TC06"
+      ],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Draft Preview reads synthetic store only, cannot invoke studio commands or hit 127.0.0.1 trap"
+    },
+    {
+      "id": "T3-08",
+      "tier": 3,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F06",
+        "F08"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Install screen verifies exact Preview-evaluated digest and rejects post-verdict tampering"
+    },
+    {
+      "id": "T3-09",
+      "tier": 3,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F07",
+        "F25"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Failed repairs settle exact micro-USD; restart mid-loop preserves attempts and reservation"
+    },
+    {
+      "id": "T3-10",
+      "tier": 3,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F08",
+        "F27"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "App install sets previous=NULL cleanly; kill during install cleans up partial entry"
+    },
+    {
+      "id": "T3-11",
+      "tier": 3,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F09",
+        "F10"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L4",
+      "description": "Two UUID launchers invoke shared host with separate origins/WebKit stores; 2nd launch focuses"
+    },
+    {
+      "id": "T3-12",
+      "tier": 3,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F09",
+        "F20"
+      ],
+      "tcs": [
+        "TC06"
+      ],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Guest spoofing studio label or appB rejected; loopback fetch/WS blocked even without CSP"
+    },
+    {
+      "id": "T3-13",
+      "tier": 3,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F10",
+        "F11"
+      ],
+      "tcs": [
+        "TC08"
+      ],
+      "milestone": "M3",
+      "level": "L4",
+      "description": "Finder/Dock launch offline with Studio quit works (0 AI); 2nd window syncs <= 100 ms"
+    },
+    {
+      "id": "T3-14",
+      "tier": 3,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F11",
+        "F16"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "500 concurrent ops across 2 windows + post-commit kill -> 0 lost writes, 0 dups, 0 SQLITE_BUSY"
+    },
+    {
+      "id": "T3-15",
+      "tier": 3,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F12",
+        "F13"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M1",
+      "level": "L1",
+      "description": "Validly signed .deskpkg exceeding 100:1 ratio or containing ../ symlink rejected mid-stream"
+    },
+    {
+      "id": "T3-16",
+      "tier": 3,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F13",
+        "F27"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Oversized (>16 MiB) or corrupt .deskpkg aborts in RECEIVED_VERIFIED keeping active app running"
+    },
+    {
+      "id": "T3-17",
+      "tier": 3,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F14",
+        "F21"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Same-publisher update intersects grants; mismatched key forks with empty store & 0 inherited grants"
+    },
+    {
+      "id": "T3-18",
+      "tier": 3,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F14",
+        "F27"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Old-key-signed rotation + confirmation atomically updates publisher_pins and commits digest"
+    },
+    {
+      "id": "T3-19",
+      "tier": 3,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F15",
+        "F18"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Filtered export matches records.list count/sum (15.75), keeps -15.75 numeric, neutralizes =CMD"
+    },
+    {
+      "id": "T3-20",
+      "tier": 3,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F16",
+        "F19"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Online Backup captures mutations.seq watermark while subsequent live updates advance safely"
+    },
+    {
+      "id": "T3-21",
+      "tier": 3,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F17",
+        "F19"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Kill mid-import rolls back 0 partial rows; kill post-commit preserves all rows on WAL recovery"
+    },
+    {
+      "id": "T3-22",
+      "tier": 3,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F18",
+        "F23"
+      ],
+      "tcs": [],
+      "milestone": "M3",
+      "level": "L3",
+      "description": "Export failure/cancel logs redacted JSONL without business row values or full user paths"
+    },
+    {
+      "id": "T3-23",
+      "tier": 3,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F20",
+        "F21"
+      ],
+      "tcs": [
+        "TC06"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Revoking file.export increments grant_epoch, rejecting open window & dropping in-flight replies"
+    },
+    {
+      "id": "T3-24",
+      "tier": 3,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F21",
+        "F28"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Grant ai.suggest on v1.0, upgrade v1.1, revoke, rollback v1.0 -> stays revoked"
+    },
+    {
+      "id": "T3-25",
+      "tier": 3,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F22",
+        "F24"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Switching destination OpenAI->OpenRouter invalidates privacy receipt & refuses key reuse"
+    },
+    {
+      "id": "T3-26",
+      "tier": 3,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F23",
+        "F29"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Synthetic secret & row canary injected pre-export caught/stripped so .deskpkg has 0 leaks"
+    },
+    {
+      "id": "T3-27",
+      "tier": 3,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F24",
+        "F25"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Canceled stream holds worst-case micro-USD reservation; 429 Retry-After obeys deadline"
+    },
+    {
+      "id": "T3-28",
+      "tier": 3,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F25",
+        "F26"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L2",
+      "description": "Cache prompt logs cache_read_tokens only from provider response; disjoint micro-USD billing"
+    },
+    {
+      "id": "T3-29",
+      "tier": 3,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F27",
+        "F28"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M4",
+      "level": "L3",
+      "description": "Two crashes within 60s post-activation auto-revert code, block faulty digest, keep edits"
+    },
+    {
+      "id": "T3-30",
+      "tier": 3,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F28",
+        "F29"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L3",
+      "description": "Retention keeps 5 checkpoints; backup restore creates rescue first; ceiling pauses on pin conflict"
+    },
+    {
+      "id": "T3-31",
+      "tier": 3,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F29",
+        "F14"
+      ],
+      "tcs": [],
+      "milestone": "M4",
+      "level": "L4",
+      "description": "Mac A exports 0-row .deskpkg; Mac B imports offline approving pin with empty app.sqlite"
+    },
+    {
+      "id": "T3-32",
+      "tier": 3,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F30",
+        "F31"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L2",
+      "description": "Pilot scorer joins JSONL by run_id without double counting and rejects inconclusive runs"
+    },
+    {
+      "id": "T3-33",
+      "tier": 3,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F30",
+        "F32"
+      ],
+      "tcs": [
+        "TC09"
+      ],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Signed/notarized/stapled Studio.dmg passes TC09 Gatekeeper, TC01 binary audit, atomic promote"
+    },
+    {
+      "id": "T3-34",
+      "tier": 3,
+      "suite": "tier1_contracts_pkg",
+      "script": "suites/tier1_contracts_pkg/run_suite.sh",
+      "features": [
+        "F32",
+        "F28"
+      ],
+      "tcs": [
+        "TC10"
+      ],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Host update 0.1.0->0.1.1 preserves app digests/notes; app rollback leaves host unchanged"
+    },
+    {
+      "id": "T3-35",
+      "tier": 3,
+      "suite": "tier2_webui_playwright",
+      "script": "suites/tier2_webui_playwright/run_suite.sh",
+      "features": [
+        "F02",
+        "F22"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Spreadsheet mapping keeps real CSV values local; Cloud Builder receipt shows headers+synthetic only"
+    },
+    {
+      "id": "T3-36",
+      "tier": 3,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F01",
+        "F26"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Studio Screen 1 surfaces measured RAM/swap/tok/s guidance and flags unprofiled models"
+    },
+    {
+      "id": "T3-37",
+      "tier": 3,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F15",
+        "F18"
+      ],
+      "tcs": [
+        "TC02"
+      ],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "Multi-currency records.list buckets + formula-safe export (preserving negative decimals, neutralizing formulas)"
+    },
+    {
+      "id": "T3-38",
+      "tier": 3,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F17",
+        "F23"
+      ],
+      "tcs": [],
+      "milestone": "M2",
+      "level": "L2",
+      "description": "CSV import containing canary row string + redacted JSONL diagnostic scan (0 canary leaks)"
+    },
+    {
+      "id": "T4-01",
+      "tier": 4,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F01",
+        "F02",
+        "F03",
+        "F05",
+        "F06",
+        "F08",
+        "F09",
+        "F10",
+        "F11",
+        "F12",
+        "F14",
+        "F15",
+        "F16",
+        "F17",
+        "F22",
+        "F27",
+        "F28",
+        "F29"
+      ],
+      "tcs": [
+        "TC04",
+        "TC05",
+        "TC08"
+      ],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Full Line-7 Acceptance Demonstration (install, 3 rows 35.75, offline reopen, v1.1 Parts 15.75, v1.1 note, rollback, .deskpkg share)"
+    },
+    {
+      "id": "T4-02",
+      "tier": 4,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F01",
+        "F02",
+        "F06",
+        "F08",
+        "F09",
+        "F10",
+        "F11",
+        "F15",
+        "F16",
+        "F17",
+        "F18",
+        "F22",
+        "F28",
+        "F29"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "40-Row Vendor Invoice Triage Usability Workload (G7 protocol, -15.75 credit note, offline edits, <=90s rollback)"
+    },
+    {
+      "id": "T4-03",
+      "tier": 4,
+      "suite": "tier1_storage_broker",
+      "script": "suites/tier1_storage_broker/run_suite.sh",
+      "features": [
+        "F11",
+        "F15",
+        "F16",
+        "F17",
+        "F19",
+        "F27",
+        "F28"
+      ],
+      "tcs": [
+        "TC02",
+        "TC04",
+        "TC05"
+      ],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Appendix A Storage & WAL/Online Backup Fidelity via Product Endpoints ((3,3575), (2,1575), note survival, backup isolation)"
+    },
+    {
+      "id": "T4-04",
+      "tier": 4,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F11",
+        "F16",
+        "F19",
+        "F21",
+        "F27",
+        "F28"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M4",
+      "level": "L2",
+      "description": "Installer 7-State Crash-Recovery & 500-Op Concurrency Stress Test (SIGKILL all 7 states + post-commit kill + watermark mismatch)"
+    },
+    {
+      "id": "T4-05",
+      "tier": 4,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F01",
+        "F09",
+        "F20",
+        "F22",
+        "F23",
+        "F24"
+      ],
+      "tcs": [
+        "TC06",
+        "TC08"
+      ],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Privacy-First Offline Audit, Receipt Binding & Canary Leak Sweep (guest egress trap=0, local-only proxy block, canary=0)"
+    },
+    {
+      "id": "T4-06",
+      "tier": 4,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F12",
+        "F13",
+        "F14",
+        "F21",
+        "F27",
+        "F29"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Two-Machine .deskpkg Sharing, Key Mismatch Fork & Authorized Key Rotation"
+    },
+    {
+      "id": "T4-07",
+      "tier": 4,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F05",
+        "F09",
+        "F18",
+        "F23",
+        "F29"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L4",
+      "description": "Developer Source Export Offline Buildability & Independent Modification"
+    },
+    {
+      "id": "T4-08",
+      "tier": 4,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F03",
+        "F04",
+        "F05",
+        "F07",
+        "F24",
+        "F25",
+        "F26"
+      ],
+      "tcs": [],
+      "milestone": "M5",
+      "level": "L3",
+      "description": "Dual Non-Anthropic Provider Generation, Bounded Repair & Budget Accounting (429 Retry-After, SSE cancel, baseDigest rebase)"
+    },
+    {
+      "id": "T4-09",
+      "tier": 4,
+      "suite": "tier3_native_installer",
+      "script": "suites/tier3_native_installer/run_suite.sh",
+      "features": [
+        "F10",
+        "F19",
+        "F21",
+        "F27",
+        "F28",
+        "F29"
+      ],
+      "tcs": [
+        "TC11"
+      ],
+      "milestone": "M4",
+      "level": "L3",
+      "description": "Watchdog 2-Crash/60s Auto-Fallback, Rescue Data Restore & Uninstall with Data Retention"
+    },
+    {
+      "id": "T4-10",
+      "tier": 4,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F09",
+        "F10",
+        "F11",
+        "F14",
+        "F23",
+        "F27",
+        "F32"
+      ],
+      "tcs": [
+        "TC09",
+        "TC10"
+      ],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Independent Host/App Updates & Clean-Mac Quarantine Flow (TC09 + TC10)"
+    },
+    {
+      "id": "T4-11",
+      "tier": 4,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F01",
+        "F02",
+        "F03",
+        "F04",
+        "F05",
+        "F06",
+        "F07",
+        "F08",
+        "F09",
+        "F10",
+        "F11",
+        "F12",
+        "F13",
+        "F14",
+        "F15",
+        "F16",
+        "F17",
+        "F18",
+        "F19",
+        "F20",
+        "F21",
+        "F22",
+        "F23",
+        "F24",
+        "F25",
+        "F26",
+        "F27",
+        "F28",
+        "F29",
+        "F30",
+        "F31",
+        "F32",
+        "F33"
+      ],
+      "tcs": [
+        "TC01",
+        "TC03",
+        "TC07",
+        "TC12"
+      ],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "S0-S5 + H Staged Pipeline & 135-Run QA / 180-Cell Economics Pilot Execution (TC01-TC12)"
+    },
+    {
+      "id": "T4-12",
+      "tier": 4,
+      "suite": "tier4_release_holdout",
+      "script": "suites/tier4_release_holdout/run_suite.sh",
+      "features": [
+        "F30",
+        "F32",
+        "F33"
+      ],
+      "tcs": [],
+      "milestone": "M6",
+      "level": "L4",
+      "description": "Host Release Signing, Notarization, Stapling & Atomic Channel Promotion (G8)"
+    }
+  ]
+}

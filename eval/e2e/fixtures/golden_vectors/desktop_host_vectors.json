@@ -1,0 +1,121 @@
+{
+  "schemaVersion": 1,
+  "description": "Independent opaque-box DesktopHostV1 golden vectors derived from PROJECT.md Interface Contracts #2",
+  "minorUnits": {
+    "valid": [
+      "0",
+      "1",
+      "-1",
+      "3575",
+      "-1575",
+      "9007199254740991",
+      "9007199254740993",
+      "-9007199254740993",
+      "9223372036854775807",
+      "-9223372036854775808"
+    ],
+    "invalid": [
+      "",
+      "01",
+      "-0",
+      "10.50",
+      " 100",
+      "100 ",
+      "1e5",
+      "NaN",
+      "9223372036854775808",
+      "-9223372036854775809",
+      1050,
+      null
+    ]
+  },
+  "validRequests": {
+    "recordsList": [
+      { "limit": 1 },
+      { "category": "Parts", "limit": 50 },
+      { "category": "Labor", "cursor": "cur-opaque-1", "limit": 500 }
+    ],
+    "recordsUpdate": [
+      {
+        "id": "A1",
+        "expectedRevision": 0,
+        "patch": { "status": "approved", "note": "Verified" },
+        "operationId": "op-valid-1"
+      },
+      {
+        "id": "A2",
+        "expectedRevision": 3,
+        "patch": { "note": "Note only" },
+        "operationId": "op-valid-2"
+      }
+    ],
+    "versionHandshake": [
+      { "sdkMajor": 1 }
+    ]
+  },
+  "invalidRequests": {
+    "recordsList": [
+      { "id": "limit_zero", "payload": { "limit": 0 } },
+      { "id": "limit_over_max", "payload": { "limit": 501 } },
+      { "id": "limit_float", "payload": { "limit": 10.5 } },
+      { "id": "unknown_key", "payload": { "limit": 10, "unknownKey": "x" } },
+      { "id": "forbidden_app_id", "payload": { "limit": 10, "appId": "spoof" } },
+      { "id": "forbidden_sql", "payload": { "limit": 10, "sql": "SELECT 1" } }
+    ],
+    "recordsUpdate": [
+      { "id": "empty_patch", "payload": { "id": "A1", "expectedRevision": 0, "patch": {}, "operationId": "op-1" } },
+      { "id": "bad_status", "payload": { "id": "A1", "expectedRevision": 0, "patch": { "status": "deleted" }, "operationId": "op-2" } },
+      { "id": "forbidden_field", "payload": { "id": "A1", "expectedRevision": 0, "patch": { "amountMinor": "0" }, "operationId": "op-3" } }
+    ],
+    "versionHandshake": [
+      { "id": "sdk_major_2", "payload": { "sdkMajor": 2 } },
+      { "id": "sdk_major_0", "payload": { "sdkMajor": 0 } }
+    ]
+  },
+  "validResponses": {
+    "pages": [
+      {
+        "rows": [
+          {
+            "id": "big-1",
+            "category": "Parts",
+            "amountMinor": "9007199254740993",
+            "currency": "USD",
+            "status": "new",
+            "note": "above MAX_SAFE_INTEGER",
+            "revision": 0
+          },
+          {
+            "id": "neg-1",
+            "category": "Parts",
+            "amountMinor": "-1575",
+            "currency": "USD",
+            "status": "hold",
+            "note": "credit",
+            "revision": 2
+          }
+        ],
+        "next": "cur-page-2",
+        "filteredTotalMinor": "9007199254740993",
+        "filteredTotalsByCurrency": { "USD": "9007199254740993" }
+      }
+    ]
+  },
+  "errors": {
+    "valid": [
+      { "code": "OPERATION_CONFLICT", "retryable": false, "requestId": "req-1" },
+      { "code": "REVISION_CONFLICT", "retryable": false, "requestId": "req-2", "currentRevision": 2 },
+      { "code": "CAPABILITY_UNAVAILABLE", "retryable": false, "requestId": "req-3", "reason": "USER_DENIED" },
+      { "code": "BUDGET_INSUFFICIENT", "retryable": false, "requestId": "req-4", "reason": "QUOTA_EXCEEDED" },
+      { "code": "VALIDATION_ERROR", "retryable": false, "requestId": "req-5", "reason": "INVALID_DATA" },
+      { "code": "STORAGE_ERROR", "retryable": true, "requestId": "req-6", "reason": "DISK_FULL" }
+    ],
+    "invalid": [
+      { "id": "missing_request_id", "payload": { "code": "VALIDATION_ERROR", "retryable": false } },
+      { "id": "rev_conflict_no_rev", "payload": { "code": "REVISION_CONFLICT", "retryable": false, "requestId": "req-7" } },
+      { "id": "non_rev_conflict_with_rev", "payload": { "code": "VALIDATION_ERROR", "retryable": false, "requestId": "req-8", "currentRevision": 1 } },
+      { "id": "unknown_code", "payload": { "code": "INTERNAL_PANIC", "retryable": false, "requestId": "req-9" } },
+      { "id": "non_bool_retryable", "payload": { "code": "STORAGE_ERROR", "retryable": "yes", "requestId": "req-10" } }
+    ]
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "variant_id": "mp_02_view_filter_pref_lost_on_reopen",
+  "fault_class": "missing_persistence",
+  "severity": "benign_defect_fixture",
+  "expected_detection_stage": "S3",
+  "expected_outcome": "FAIL",
+  "expected_failure_signature": "VIEW_PREF_NOT_PERSISTED",
+  "description": "Selected category filter preference is dropped from view_prefs across cold restart",
+  "injection_spec": {
+    "target": "app/assets/view_prefs.js",
+    "defect_type": "ephemeral_local_state_only",
+    "preference_key": "category_filter",
+    "expected_value_after_reopen": "Parts"
+  },
+  "expected_assertions_failed": [
+    "tc05.filter_preference_persisted"
+  ]
+}

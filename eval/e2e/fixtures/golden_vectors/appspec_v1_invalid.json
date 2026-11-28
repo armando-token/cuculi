@@ -1,0 +1,242 @@
+{
+  "schema_version": 1,
+  "description": "Invalid AppSpec v1 negative test fixtures for F03 / T2-F03-01..04",
+  "cases": [
+    {
+      "id": "unknown_view_column",
+      "expected_error": "VALIDATION_ERROR",
+      "reason": "views[0].columns references unknown field 'missing_col'",
+      "spec": {
+        "specVersion": 1,
+        "archetype": "review-table",
+        "entity": "records",
+        "fields": [
+          {"id": "category", "type": "text"},
+          {"id": "amountMinor", "type": "money", "currency": "USD", "scale": 2},
+          {"id": "status", "type": "enum", "values": ["new", "approved", "hold"]},
+          {"id": "note", "type": "text", "editable": true}
+        ],
+        "views": [
+          {
+            "id": "ledger",
+            "component": "ReviewTable",
+            "columns": ["category", "missing_col", "status", "note"]
+          }
+        ],
+        "actions": [
+          {"id": "save-review", "kind": "update", "fields": ["status", "note"]}
+        ]
+      }
+    },
+    {
+      "id": "unknown_filter_field",
+      "expected_error": "VALIDATION_ERROR",
+      "reason": "views[0].filter.field references unknown field 'vendor_secret'",
+      "spec": {
+        "specVersion": 1,
+        "archetype": "review-table",
+        "entity": "records",
+        "fields": [
+          {"id": "category", "type": "text"},
+          {"id": "amountMinor", "type": "money", "currency": "USD", "scale": 2},
+          {"id": "status", "type": "enum", "values": ["new", "approved", "hold"]},
+          {"id": "note", "type": "text", "editable": true}
+        ],
+        "views": [
+          {
+            "id": "ledger",
+            "component": "ReviewTable",
+            "columns": ["category", "amountMinor", "status", "note"],
+            "filter": {"field": "vendor_secret", "operator": "equals", "optional": true}
+          }
+        ],
+        "actions": [
+          {"id": "save-review", "kind": "update", "fields": ["status", "note"]}
+        ]
+      }
+    },
+    {
+      "id": "disallowed_action_shell_exec",
+      "expected_error": "VALIDATION_ERROR",
+      "reason": "Unsupported action kind 'shell_exec' must be rejected",
+      "spec": {
+        "specVersion": 1,
+        "archetype": "review-table",
+        "entity": "records",
+        "fields": [
+          {"id": "category", "type": "text"},
+          {"id": "amountMinor", "type": "money", "currency": "USD", "scale": 2},
+          {"id": "status", "type": "enum", "values": ["new", "approved", "hold"]},
+          {"id": "note", "type": "text", "editable": true}
+        ],
+        "views": [
+          {
+            "id": "ledger",
+            "component": "ReviewTable",
+            "columns": ["category", "amountMinor", "status", "note"]
+          }
+        ],
+        "actions": [
+          {"id": "run-cmd", "kind": "shell_exec", "fields": ["note"]}
+        ]
+      }
+    },
+    {
+      "id": "disallowed_component",
+      "expected_error": "VALIDATION_ERROR",
+      "reason": "Unsupported view component 'ArbitraryScriptRunner' must be rejected",
+      "spec": {
+        "specVersion": 1,
+        "archetype": "review-table",
+        "entity": "records",
+        "fields": [
+          {"id": "category", "type": "text"},
+          {"id": "amountMinor", "type": "money", "currency": "USD", "scale": 2},
+          {"id": "status", "type": "enum", "values": ["new", "approved", "hold"]},
+          {"id": "note", "type": "text", "editable": true}
+        ],
+        "views": [
+          {
+            "id": "ledger",
+            "component": "ArbitraryScriptRunner",
+            "columns": ["category", "amountMinor", "status", "note"]
+          }
+        ],
+        "actions": [
+          {"id": "save-review", "kind": "update", "fields": ["status", "note"]}
+        ]
+      }
+    },
+    {
+      "id": "invalid_money_scale",
+      "expected_error": "VALIDATION_ERROR",
+      "reason": "Unsupported money scale=5 (alpha supports scale=2)",
+      "spec": {
+        "specVersion": 1,
+        "archetype": "review-table",
+        "entity": "records",
+        "fields": [
+          {"id": "category", "type": "text"},
+          {"id": "amountMinor", "type": "money", "currency": "USD", "scale": 5},
+          {"id": "status", "type": "enum", "values": ["new", "approved", "hold"]},
+          {"id": "note", "type": "text", "editable": true}
+        ],
+        "views": [
+          {
+            "id": "ledger",
+            "component": "ReviewTable",
+            "columns": ["category", "amountMinor", "status", "note"]
+          }
+        ],
+        "actions": [
+          {"id": "save-review", "kind": "update", "fields": ["status", "note"]}
+        ]
+      }
+    },
+    {
+      "id": "negative_money_scale",
+      "expected_error": "VALIDATION_ERROR",
+      "reason": "Negative money scale=-1 is invalid",
+      "spec": {
+        "specVersion": 1,
+        "archetype": "review-table",
+        "entity": "records",
+        "fields": [
+          {"id": "category", "type": "text"},
+          {"id": "amountMinor", "type": "money", "currency": "USD", "scale": -1},
+          {"id": "status", "type": "enum", "values": ["new", "approved", "hold"]},
+          {"id": "note", "type": "text", "editable": true}
+        ],
+        "views": [
+          {
+            "id": "ledger",
+            "component": "ReviewTable",
+            "columns": ["category", "amountMinor", "status", "note"]
+          }
+        ],
+        "actions": [
+          {"id": "save-review", "kind": "update", "fields": ["status", "note"]}
+        ]
+      }
+    },
+    {
+      "id": "wrong_spec_version",
+      "expected_error": "VALIDATION_ERROR",
+      "reason": "Unsupported specVersion=99 (must be 1)",
+      "spec": {
+        "specVersion": 99,
+        "archetype": "review-table",
+        "entity": "records",
+        "fields": [
+          {"id": "category", "type": "text"},
+          {"id": "amountMinor", "type": "money", "currency": "USD", "scale": 2},
+          {"id": "status", "type": "enum", "values": ["new", "approved", "hold"]},
+          {"id": "note", "type": "text", "editable": true}
+        ],
+        "views": [
+          {
+            "id": "ledger",
+            "component": "ReviewTable",
+            "columns": ["category", "amountMinor", "status", "note"]
+          }
+        ],
+        "actions": [
+          {"id": "save-review", "kind": "update", "fields": ["status", "note"]}
+        ]
+      }
+    },
+    {
+      "id": "wrong_entity",
+      "expected_error": "VALIDATION_ERROR",
+      "reason": "Unsupported entity='users' (alpha requires entity='records')",
+      "spec": {
+        "specVersion": 1,
+        "archetype": "review-table",
+        "entity": "users",
+        "fields": [
+          {"id": "category", "type": "text"},
+          {"id": "amountMinor", "type": "money", "currency": "USD", "scale": 2},
+          {"id": "status", "type": "enum", "values": ["new", "approved", "hold"]},
+          {"id": "note", "type": "text", "editable": true}
+        ],
+        "views": [
+          {
+            "id": "ledger",
+            "component": "ReviewTable",
+            "columns": ["category", "amountMinor", "status", "note"]
+          }
+        ],
+        "actions": [
+          {"id": "save-review", "kind": "update", "fields": ["status", "note"]}
+        ]
+      }
+    },
+    {
+      "id": "duplicate_field_id",
+      "expected_error": "VALIDATION_ERROR",
+      "reason": "Duplicate field id 'category'",
+      "spec": {
+        "specVersion": 1,
+        "archetype": "review-table",
+        "entity": "records",
+        "fields": [
+          {"id": "category", "type": "text"},
+          {"id": "category", "type": "text"},
+          {"id": "amountMinor", "type": "money", "currency": "USD", "scale": 2},
+          {"id": "status", "type": "enum", "values": ["new", "approved", "hold"]},
+          {"id": "note", "type": "text", "editable": true}
+        ],
+        "views": [
+          {
+            "id": "ledger",
+            "component": "ReviewTable",
+            "columns": ["category", "amountMinor", "status", "note"]
+          }
+        ],
+        "actions": [
+          {"id": "save-review", "kind": "update", "fields": ["status", "note"]}
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "variant_id": "lc_03_blocked_hit_target_modal",
+  "fault_class": "layout_clipping",
+  "severity": "benign_defect_fixture",
+  "expected_detection_stage": "S2",
+  "expected_outcome": "FAIL",
+  "expected_failure_signature": "HIT_TEST_OCCLUDED_CONTROL",
+  "description": "Transparent overlay intercepts pointer hit-tests over category filter and Approve button",
+  "injection_spec": {
+    "target": "app/assets/style.css",
+    "defect_type": "css_overlay_occlusion",
+    "rule": ".occluder-overlay { position: fixed; inset: 0; z-index: 9999; pointer-events: auto; opacity: 0; }",
+    "viewport": {
+      "width": 1024,
+      "height": 768
+    }
+  },
+  "expected_assertions_failed": [
+    "hit_test.filter_clickable",
+    "hit_test.approve_button_clickable"
+  ]
+}

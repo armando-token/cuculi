@@ -1,0 +1,18 @@
+{
+  "variant_id": "dp_03_picker_cancel_mutates_store",
+  "fault_class": "denied_permission",
+  "severity": "benign_defect_fixture",
+  "expected_detection_stage": "S3",
+  "expected_outcome": "FAIL",
+  "expected_failure_signature": "PICKER_CANCEL_UNHANDLED_MUTATION",
+  "description": "Canceling OS file picker in files.importTable creates empty import_batch or crashes instead of clean no-op",
+  "injection_spec": {
+    "target": "broker/files_import_table",
+    "defect_type": "mutate_on_picker_cancel",
+    "expected_import_batches_delta": 0,
+    "expected_rows_delta": 0
+  },
+  "expected_assertions_failed": [
+    "tc06.picker_cancel_non_mutating"
+  ]
+}
