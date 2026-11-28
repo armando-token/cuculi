@@ -1,0 +1,431 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use antropic_contract::{
+    Capability, RecordsListRequest, RecordsUpdateRequest, ReviewPatch, Status,
+};
+use antropic_storage::{
+    AppDatabase, DataRoot, InitAppParams, RegistryDb, SeedRecord, StorageError,
+    create_verified_backup, default_digest_hex, default_publisher_key_id, linked_sqlite_info,
+    verify_backup_file, verify_backup_for_install,
+};
+use rusqlite::Connection;
+use uuid::Uuid;
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(name: &str) -> Self {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("storage_appendix_a_{name}_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn appendix_a_sqlite_wal_backup_and_code_only_rollback() {
+    let info = linked_sqlite_info().unwrap();
+    assert!(info.version_number >= 3_051_000);
+    assert!(info.wal_reset_fix_verified);
+    assert!(!info.source_id.is_empty());
+
+    let td = TestDir::new("main");
+    let data_root = DataRoot::resolve(Some(td.path())).unwrap();
+    data_root.ensure_layout().unwrap();
+
+    let registry = RegistryDb::open(&data_root).unwrap();
+    let install_id = Uuid::new_v4().hyphenated().to_string();
+    let pub_id = default_publisher_key_id();
+    let v1_digest = default_digest_hex();
+    let v1_1_digest = "a".repeat(64);
+
+    registry
+        .init_app(&InitAppParams {
+            install_id: &install_id,
+            app_id: &install_id,
+            display_name: "CSV Review",
+            publisher_key_id: &pub_id,
+            publisher_pubkey_hex: &pub_id,
+            active_digest: &v1_digest,
+            active_version: "1.0.0",
+            data_family: "records",
+            capabilities: &[
+                Capability::RecordsRead,
+                Capability::RecordsWrite,
+                Capability::FileImport,
+                Capability::FileExport,
+            ],
+            initial_epoch: 1,
+            spec_json: None,
+        })
+        .unwrap();
+
+    let app_db = AppDatabase::open(&data_root, &install_id).unwrap();
+    let pragmas = app_db.inspect_pragmas().unwrap();
+    assert_eq!(pragmas.journal_mode.to_ascii_lowercase(), "wal");
+    assert_eq!(pragmas.synchronous, 2);
+    assert_eq!(pragmas.foreign_keys, 1);
+    assert!(pragmas.busy_timeout_ms >= 5000);
+
+    app_db
+        .seed_records(&[
+            SeedRecord {
+                id: "A1".to_owned(),
+                external_id: Some("ext-a1".to_owned()),
+                category: "Parts".to_owned(),
+                amount_minor: 1050,
+                currency: "USD".to_owned(),
+                status: Status::New,
+                note: String::new(),
+                source_fields_json: "{}".to_owned(),
+            },
+            SeedRecord {
+                id: "A2".to_owned(),
+                external_id: Some("ext-a2".to_owned()),
+                category: "Labor".to_owned(),
+                amount_minor: 2000,
+                currency: "USD".to_owned(),
+                status: Status::New,
+                note: String::new(),
+                source_fields_json: "{}".to_owned(),
+            },
+            SeedRecord {
+                id: "A3".to_owned(),
+                external_id: Some("ext-a3".to_owned()),
+                category: "Parts".to_owned(),
+                amount_minor: 525,
+                currency: "USD".to_owned(),
+                status: Status::New,
+                note: String::new(),
+                source_fields_json: "{}".to_owned(),
+            },
+        ])
+        .unwrap();
+
+    let all_page = app_db
+        .records_list(&RecordsListRequest {
+            category: None,
+            cursor: None,
+            limit: 50,
+        })
+        .unwrap();
+    assert_eq!(all_page.rows.len(), 3);
+    assert_eq!(all_page.filtered_total_minor, "3575");
+
+    let backup_path = data_root
+        .app_backup_path(&install_id, "pre-update")
+        .unwrap();
+    let receipt = create_verified_backup(&app_db, &backup_path, "pre-update", true).unwrap();
+    assert!(receipt.verified);
+    assert_eq!(receipt.row_count, 3);
+    assert_eq!(
+        receipt.totals_by_currency.get("USD").map(String::as_str),
+        Some("3575")
+    );
+
+    // Update registry to v1.1.0
+    registry
+        .update_active_version(&install_id, Some(&v1_digest), &v1_1_digest, "1.1.0")
+        .unwrap();
+
+    // Filter Parts: 2 rows totaling 1575 cents
+    let parts_page = app_db
+        .records_list(&RecordsListRequest {
+            category: Some("Parts".to_owned()),
+            cursor: None,
+            limit: 50,
+        })
+        .unwrap();
+    assert_eq!(parts_page.rows.len(), 2);
+    assert_eq!(parts_page.filtered_total_minor, "1575");
+
+    // Mutate A1 under v1.1
+    let updated = app_db
+        .records_update(&RecordsUpdateRequest {
+            id: "A1".to_owned(),
+            expected_revision: 0,
+            patch: ReviewPatch {
+                status: None,
+                note: Some("Saved under v1.1".to_owned()),
+            },
+            operation_id: "op-appendix-a-1".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(updated.row.note, "Saved under v1.1");
+    assert_eq!(updated.row.revision, 1);
+
+    // Code-only rollback to 1.0.0 without touching app.sqlite
+    registry
+        .update_active_version(&install_id, Some(&v1_1_digest), &v1_digest, "1.0.0")
+        .unwrap();
+    drop(app_db);
+
+    // Reopen app.sqlite and verify post-update note survived code rollback
+    let reopened = AppDatabase::open(&data_root, &install_id).unwrap();
+    let install_rec = registry.get_install(&install_id).unwrap().unwrap();
+    assert_eq!(install_rec.active_version.as_deref(), Some("1.0.0"));
+
+    let after_page = reopened
+        .records_list(&RecordsListRequest {
+            category: None,
+            cursor: None,
+            limit: 50,
+        })
+        .unwrap();
+    assert_eq!(after_page.rows.len(), 3);
+    assert_eq!(after_page.filtered_total_minor, "3575");
+    let a1 = reopened.get_record("A1").unwrap().unwrap();
+    assert_eq!(a1.note, "Saved under v1.1");
+    assert_eq!(a1.revision, 1);
+
+    // Verify pre-update backup still passes independent verification and retains earlier state
+    let bkup_report = verify_backup_file(&backup_path, None, None).unwrap();
+    assert!(bkup_report.valid);
+    assert_eq!(bkup_report.row_count, 3);
+    assert_eq!(
+        bkup_report
+            .totals_by_currency
+            .get("USD")
+            .map(String::as_str),
+        Some("3575")
+    );
+    assert_eq!(bkup_report.mutation_watermark, receipt.mutation_watermark);
+
+    let bkup_db = AppDatabase::open_path("backup-inspect".to_owned(), backup_path).unwrap();
+    let bkup_a1 = bkup_db.get_record("A1").unwrap().unwrap();
+    assert_eq!(bkup_a1.note, "");
+    assert_eq!(bkup_a1.revision, 0);
+}
+
+#[test]
+fn multi_currency_totals_and_query_bound_cursor_pagination() {
+    let td = TestDir::new("multicur");
+    let data_root = DataRoot::resolve(Some(td.path())).unwrap();
+    let install_id = Uuid::new_v4().hyphenated().to_string();
+    let app_db = AppDatabase::open(&data_root, &install_id).unwrap();
+
+    app_db
+        .seed_records(&[
+            SeedRecord {
+                id: "r1".to_owned(),
+                external_id: None,
+                category: "Travel".to_owned(),
+                amount_minor: 3575,
+                currency: "USD".to_owned(),
+                status: Status::New,
+                note: String::new(),
+                source_fields_json: "{}".to_owned(),
+            },
+            SeedRecord {
+                id: "r2".to_owned(),
+                external_id: None,
+                category: "Travel".to_owned(),
+                amount_minor: -525,
+                currency: "EUR".to_owned(),
+                status: Status::Approved,
+                note: "Credit".to_owned(),
+                source_fields_json: "{}".to_owned(),
+            },
+            SeedRecord {
+                id: "r3".to_owned(),
+                external_id: None,
+                category: "Parts".to_owned(),
+                amount_minor: 1000,
+                currency: "USD".to_owned(),
+                status: Status::Hold,
+                note: String::new(),
+                source_fields_json: "{}".to_owned(),
+            },
+        ])
+        .unwrap();
+
+    // Page 1 of Travel (limit=1) returns only r1 (USD), yet filteredTotalsByCurrency covers BOTH USD and EUR!
+    let page1 = app_db
+        .records_list(&RecordsListRequest {
+            category: Some("Travel".to_owned()),
+            cursor: None,
+            limit: 1,
+        })
+        .unwrap();
+    assert_eq!(page1.rows.len(), 1);
+    assert_eq!(page1.rows[0].id, "r1");
+    assert_eq!(page1.filtered_total_minor, "0");
+    let expected_totals: BTreeMap<String, String> = BTreeMap::from([
+        ("EUR".to_owned(), "-525".to_owned()),
+        ("USD".to_owned(), "3575".to_owned()),
+    ]);
+    assert_eq!(page1.filtered_totals_by_currency, Some(expected_totals));
+    let cursor = page1.next.clone().unwrap();
+
+    // Using cursor with a DIFFERENT category fails
+    let cross_cat = app_db.records_list(&RecordsListRequest {
+        category: Some("Parts".to_owned()),
+        cursor: Some(cursor.clone()),
+        limit: 1,
+    });
+    assert!(cross_cat.is_err());
+
+    // Using cursor on a DIFFERENT install fails
+    let other_id = Uuid::new_v4().hyphenated().to_string();
+    let other_db = AppDatabase::open(&data_root, &other_id).unwrap();
+    let cross_app = other_db.records_list(&RecordsListRequest {
+        category: Some("Travel".to_owned()),
+        cursor: Some(cursor.clone()),
+        limit: 1,
+    });
+    assert!(cross_app.is_err());
+
+    // Page 2 with matching category succeeds
+    let page2 = app_db
+        .records_list(&RecordsListRequest {
+            category: Some("Travel".to_owned()),
+            cursor: Some(cursor),
+            limit: 1,
+        })
+        .unwrap();
+    assert_eq!(page2.rows.len(), 1);
+    assert_eq!(page2.rows[0].id, "r2");
+    assert!(page2.next.is_none());
+}
+
+#[test]
+fn backup_string_totals_above_max_safe_integer_and_rejects_uncheckpointed_raw_copy() {
+    let td = TestDir::new("backup_guard");
+    let data_root = DataRoot::resolve(Some(td.path())).unwrap();
+    let registry = RegistryDb::open(&data_root).unwrap();
+    let install_id = Uuid::new_v4().hyphenated().to_string();
+    let pub_id = default_publisher_key_id();
+    let digest = default_digest_hex();
+
+    registry
+        .init_app(&InitAppParams {
+            install_id: &install_id,
+            app_id: &install_id,
+            display_name: "Backup Guard",
+            publisher_key_id: &pub_id,
+            publisher_pubkey_hex: &pub_id,
+            active_digest: &digest,
+            active_version: "1.0.0",
+            data_family: "records",
+            capabilities: &[Capability::RecordsRead, Capability::RecordsWrite],
+            initial_epoch: 1,
+            spec_json: None,
+        })
+        .unwrap();
+
+    let app_db = AppDatabase::open(&data_root, &install_id).unwrap();
+    // 2^53 + 1 = 9_007_199_254_740_993 (exceeds JS Number.MAX_SAFE_INTEGER)
+    app_db
+        .seed_records(&[SeedRecord {
+            id: "BIG1".to_owned(),
+            external_id: None,
+            category: "Ops".to_owned(),
+            amount_minor: 9_007_199_254_740_993,
+            currency: "USD".to_owned(),
+            status: Status::New,
+            note: String::new(),
+            source_fields_json: "{}".to_owned(),
+        }])
+        .unwrap();
+
+    let recorded_bak = data_root
+        .app_backup_path(&install_id, "recorded-big")
+        .unwrap();
+    let receipt = create_verified_backup(&app_db, &recorded_bak, "recorded-big", true).unwrap();
+    assert_eq!(
+        receipt.totals_by_currency.get("USD").map(String::as_str),
+        Some("9007199254740993")
+    );
+    registry
+        .record_backup_receipt(&install_id, &receipt)
+        .unwrap();
+
+    // Perform an uncheckpointed write in WAL and copy the raw main DB file without -wal
+    drop(app_db);
+    let raw_copy = td.path().join("raw_copy_missing_wal.sqlite");
+    {
+        let live_path = data_root.app_db_path(&install_id).unwrap();
+        let raw_con = Connection::open(&live_path).unwrap();
+        raw_con
+            .execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 PRAGMA wal_autocheckpoint=0;
+                 UPDATE records SET reviewer_note = 'UNCHECKPOINTED_IN_WAL', revision = 1 WHERE id = 'BIG1';",
+            )
+            .unwrap();
+        fs::copy(&live_path, &raw_copy).unwrap();
+    }
+
+    // Recorded online backup remains valid even after live app.sqlite advanced
+    let ok_rep = verify_backup_for_install(&data_root, &registry, &install_id, &recorded_bak)
+        .expect("recorded online backup must stay valid");
+    assert_eq!(
+        ok_rep.totals_by_currency.get("USD").map(String::as_str),
+        Some("9007199254740993")
+    );
+
+    // Raw main-file copy missing WAL state MUST be rejected
+    let raw_err = verify_backup_for_install(&data_root, &registry, &install_id, &raw_copy)
+        .expect_err("uncheckpointed raw copy must be rejected");
+    assert!(matches!(raw_err, StorageError::Corruption(_)));
+}
+
+#[test]
+fn budget_ledger_daily_token_seed_enforces_100k_cap() {
+    let td = TestDir::new("budget_seed");
+    let data_root = DataRoot::resolve(Some(td.path())).unwrap();
+    let registry = RegistryDb::open(&data_root).unwrap();
+    let install_id = Uuid::new_v4().hyphenated().to_string();
+    let pub_id = default_publisher_key_id();
+    let digest = default_digest_hex();
+
+    registry
+        .init_app(&InitAppParams {
+            install_id: &install_id,
+            app_id: &install_id,
+            display_name: "Budget App",
+            publisher_key_id: &pub_id,
+            publisher_pubkey_hex: &pub_id,
+            active_digest: &digest,
+            active_version: "1.0.0",
+            data_family: "records",
+            capabilities: &[Capability::AiSuggest],
+            initial_epoch: 1,
+            spec_json: None,
+        })
+        .unwrap();
+
+    let con = Connection::open(data_root.registry_db_path()).unwrap();
+    con.execute(
+        "INSERT INTO budget_ledger (
+            reservation_id, install_id, entry_kind, work_class, provider, model,
+            balance_delta_micro_usd, reserved_micro_usd, settled_micro_usd,
+            tokens_in, tokens_out, usage_known, status, day_bucket_utc, created_at, updated_at
+        ) VALUES ('seed-1', ?1, 'daily_token_seed', 'seed', 'local', 'broker', 0, 0, NULL, 99950, 0, 1, 'SETTLED', '2026-11-28', '2026-11-28T00:00:00Z', '2026-11-28T00:00:00Z')",
+        rusqlite::params![install_id],
+    )
+    .unwrap();
+
+    // 99,950 + 50 == 100,000 succeeds
+    registry
+        .check_and_reserve_ai_budget(&install_id, "res-ok", 100, 50, "2026-11-28")
+        .unwrap();
+
+    // 99,950 + 50 + 1 > 100,000 fails
+    let over_err = registry
+        .check_and_reserve_ai_budget(&install_id, "res-over", 100, 1, "2026-11-28")
+        .expect_err("exceeding 100,000 seeded+used+estimated tokens must fail");
+    assert!(matches!(over_err, StorageError::InvalidData(_)));
+}
