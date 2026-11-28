@@ -208,8 +208,16 @@ impl AppSpecV1 {
             match field {
                 FieldSpec::Text { .. } => {}
                 FieldSpec::Money {
-                    currency, scale, ..
+                    currency,
+                    scale,
+                    editable,
+                    ..
                 } => {
+                    if *editable == Some(true) {
+                        return Err(ContractError::InvalidAppSpec(format!(
+                            "money field '{id}' cannot set editable: true in v1 review-table"
+                        )));
+                    }
                     if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
                         return Err(ContractError::InvalidAppSpec(format!(
                             "money field '{id}' currency '{currency}' must be 3-letter uppercase ISO-4217"

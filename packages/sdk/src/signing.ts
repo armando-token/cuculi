@@ -61,7 +61,159 @@ const HEX64_RE = /^[0-9a-f]{64}$/;
 const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 const FAMILY_RE = /^[a-zA-Z0-9_-]{1,64}$/;
-const HOST_COMP_RE = /^(?:>=|<=|>|<|=|\^|~)?(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?)?(?:-[0-9a-zA-Z.-]+)?$/;
+const U32_MAX = 4_294_967_295;
+const U64_MAX = 18_446_744_073_709_551_615n;
+const NUMERIC_ID_RE = /^(?:0|[1-9]\d*)$/;
+const PRERELEASE_SEG_RE = /^(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)$/;
+const BUILD_SEG_RE = /^[0-9a-zA-Z-]+$/;
+
+const DISALLOWED_EXTENSIONS = [
+  ".zip",
+  ".deskpkg",
+  ".tar",
+  ".gz",
+  ".tgz",
+  ".bz2",
+  ".xz",
+  ".7z",
+  ".rar",
+  ".oap",
+  ".gapp",
+  ".genapp",
+  ".dylib",
+  ".so",
+  ".dll",
+  ".node",
+  ".wasm",
+  ".a",
+  ".o",
+  ".exe",
+  ".bin",
+  ".class",
+  ".pyc",
+  ".dmg",
+  ".pkg",
+  ".app",
+  ".msi",
+  ".sh",
+  ".command",
+  ".bat",
+  ".ps1",
+  ".svg",
+  ".sql",
+  ".sqlite",
+  ".db",
+] as const;
+
+const APP_ALLOWED_EXTENSIONS = [
+  ".html",
+  ".js",
+  ".mjs",
+  ".css",
+  ".json",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".txt",
+  ".woff2",
+] as const;
+const ASSETS_ALLOWED_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp"] as const;
+const NOTICES_ALLOWED_EXTENSIONS = [".txt", ".md", ".json"] as const;
+const SRC_ALLOWED_EXTENSIONS = [
+  ".ts",
+  ".tsx",
+  ".js",
+  ".jsx",
+  ".css",
+  ".html",
+  ".json",
+  ".md",
+  ".txt",
+] as const;
+
+function hasAnyExt(lower: string, exts: readonly string[]): boolean {
+  return exts.some((ext) => lower.endsWith(ext));
+}
+
+function isValidU64NumericId(s: string): boolean {
+  return NUMERIC_ID_RE.test(s) && BigInt(s) <= U64_MAX;
+}
+
+function isWildcardToken(s: string): boolean {
+  return s === "*" || s === "x" || s === "X";
+}
+
+function isValidSemVer(s: string): boolean {
+  const m = SEMVER_RE.exec(s);
+  if (!m) return false;
+  return BigInt(m[1]!) <= U64_MAX && BigInt(m[2]!) <= U64_MAX && BigInt(m[3]!) <= U64_MAX;
+}
+
+function isValidComparator(comp: string): boolean {
+  const opMatch = /^(>=|<=|>|<|=|\^|~)?(.*)$/.exec(comp);
+  if (!opMatch) return false;
+  let rest = opMatch[2] ?? "";
+  if (rest.length === 0) return false;
+
+  let buildPart: string | undefined;
+  const plusIdx = rest.indexOf("+");
+  if (plusIdx !== -1) {
+    buildPart = rest.slice(plusIdx + 1);
+    rest = rest.slice(0, plusIdx);
+    if (buildPart.length === 0) return false;
+  }
+
+  let prePart: string | undefined;
+  const dashIdx = rest.indexOf("-");
+  if (dashIdx !== -1) {
+    prePart = rest.slice(dashIdx + 1);
+    rest = rest.slice(0, dashIdx);
+    if (prePart.length === 0) return false;
+  }
+
+  const coreParts = rest.split(".");
+  if (coreParts.length < 1 || coreParts.length > 3) return false;
+
+  if (!isValidU64NumericId(coreParts[0]!)) return false;
+
+  let minorWild = false;
+  let patchNumeric = false;
+
+  if (coreParts.length >= 2) {
+    const minor = coreParts[1]!;
+    if (isWildcardToken(minor)) {
+      minorWild = true;
+    } else if (!isValidU64NumericId(minor)) {
+      return false;
+    }
+  }
+
+  if (coreParts.length === 3) {
+    const patch = coreParts[2]!;
+    if (minorWild) {
+      if (!isWildcardToken(patch)) return false;
+    } else if (!isWildcardToken(patch)) {
+      if (!isValidU64NumericId(patch)) return false;
+      patchNumeric = true;
+    }
+  }
+
+  if ((prePart !== undefined || buildPart !== undefined) && !patchNumeric) {
+    return false;
+  }
+  if (prePart !== undefined) {
+    for (const seg of prePart.split(".")) {
+      if (seg.length === 0 || !PRERELEASE_SEG_RE.test(seg)) return false;
+    }
+  }
+  if (buildPart !== undefined) {
+    for (const seg of buildPart.split(".")) {
+      if (seg.length === 0 || !BUILD_SEG_RE.test(seg)) return false;
+    }
+  }
+  return true;
+}
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -80,10 +232,7 @@ export function validateHostRange(range: string): void {
   if (trimmed.length === 0 || trimmed.includes("||")) {
     throw new ContractValidationError("Invalid hostRange");
   }
-  const rawTokens = trimmed
-    .split(/[\s,]+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
+  const rawTokens = trimmed.split(/[ \t\n\r\f,]+/).filter((s) => s.length > 0);
   if (rawTokens.length === 0) {
     throw new ContractValidationError("hostRange must contain at least one comparator");
   }
@@ -98,7 +247,7 @@ export function validateHostRange(range: string): void {
       comp = tok + next;
       i += 1;
     }
-    if (!HOST_COMP_RE.test(comp)) {
+    if (!isValidComparator(comp)) {
       throw new ContractValidationError(`Invalid hostRange comparator '${comp}'`);
     }
   }
@@ -128,6 +277,40 @@ function validateAllowedPayloadPath(path: string): void {
   ) {
     throw new ContractValidationError(`Envelope path '${path}' must not appear in manifest.files`);
   }
+
+  const lower = path.toLowerCase();
+  for (const ext of DISALLOWED_EXTENSIONS) {
+    if (lower.endsWith(ext)) {
+      throw new ContractValidationError(`Disallowed file extension '${ext}' in '${path}'`);
+    }
+  }
+
+  if (path === "sbom.cdx.json" || path === "schema/records.json") {
+    return;
+  }
+  if (path.startsWith("schema/")) {
+    throw new ContractValidationError(`Only schema/records.json is allowlisted under schema/: '${path}'`);
+  }
+  if (path.startsWith("app/")) {
+    if (hasAnyExt(lower, APP_ALLOWED_EXTENSIONS)) return;
+    throw new ContractValidationError(`Unallowlisted media type under app/: '${path}'`);
+  }
+  if (path.startsWith("assets/")) {
+    if (hasAnyExt(lower, ASSETS_ALLOWED_EXTENSIONS)) return;
+    throw new ContractValidationError(
+      `Only raster images (.png, .jpg, .jpeg, .webp) are allowlisted under assets/: '${path}'`,
+    );
+  }
+  if (path.startsWith("notices/")) {
+    if (hasAnyExt(lower, NOTICES_ALLOWED_EXTENSIONS)) return;
+    throw new ContractValidationError(`Unallowlisted file type under notices/: '${path}'`);
+  }
+  if (path.startsWith("src/")) {
+    if (hasAnyExt(lower, SRC_ALLOWED_EXTENSIONS)) return;
+    throw new ContractValidationError(`Unallowlisted file type under src/: '${path}'`);
+  }
+
+  throw new ContractValidationError(`Path '${path}' is outside the .deskpkg allowlist`);
 }
 
 export function validateManifest(input: unknown): PackageManifest {
@@ -165,12 +348,12 @@ export function validateManifest(input: unknown): PackageManifest {
     typeof input.name !== "string" ||
     input.name.length === 0 ||
     input.name.trim() !== input.name ||
-    input.name.length > 128 ||
-    /[\x00-\x1f\x7f]/.test(input.name)
+    [...input.name].length > 128 ||
+    /[\x00-\x1f\x7f-\x9f]/.test(input.name)
   ) {
     throw new ContractValidationError("Invalid manifest name");
   }
-  if (typeof input.version !== "string" || !SEMVER_RE.test(input.version)) {
+  if (typeof input.version !== "string" || !isValidSemVer(input.version)) {
     throw new ContractValidationError("Invalid SemVer version");
   }
   if (typeof input.hostRange !== "string") {
@@ -197,16 +380,18 @@ export function validateManifest(input: unknown): PackageManifest {
   if (
     typeof input.data.minRead !== "number" ||
     !Number.isInteger(input.data.minRead) ||
-    input.data.minRead < 1
+    input.data.minRead < 1 ||
+    input.data.minRead > U32_MAX
   ) {
-    throw new ContractValidationError("manifest.data.minRead must be integer >= 1");
+    throw new ContractValidationError("manifest.data.minRead must be u32 >= 1");
   }
   if (
     typeof input.data.writeVersion !== "number" ||
     !Number.isInteger(input.data.writeVersion) ||
-    input.data.writeVersion < input.data.minRead
+    input.data.writeVersion < input.data.minRead ||
+    input.data.writeVersion > U32_MAX
   ) {
-    throw new ContractValidationError("manifest.data.writeVersion must be >= minRead");
+    throw new ContractValidationError("manifest.data.writeVersion must be u32 >= minRead");
   }
 
   if (!Array.isArray(input.capabilities)) {
@@ -369,7 +554,7 @@ export function validateKeyRotationStatement(input: unknown): KeyRotationStateme
   ) {
     throw new ContractValidationError("sequence must be a positive safe integer >= 1");
   }
-  if (typeof input.effectiveRelease !== "string" || !SEMVER_RE.test(input.effectiveRelease)) {
+  if (typeof input.effectiveRelease !== "string" || !isValidSemVer(input.effectiveRelease)) {
     throw new ContractValidationError("effectiveRelease must be valid SemVer");
   }
   return {

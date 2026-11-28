@@ -5,9 +5,27 @@ export class StrictJsonError extends Error {
   }
 }
 
+function assertNoLoneSurrogates(s: string, offset: number): string {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      throw new StrictJsonError(`Lone high surrogate in JSON string at offset ${offset}`);
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      throw new StrictJsonError(`Lone low surrogate in JSON string at offset ${offset}`);
+    }
+  }
+  return s;
+}
+
 /**
  * Pure TypeScript recursive-descent strict JSON parser that rejects duplicate object keys
- * at every object depth, non-finite numbers, and trailing garbage (CSP-safe, zero eval).
+ * at every object depth, non-finite numbers, lone surrogates, and trailing garbage (CSP-safe, zero eval).
  */
 export function parseStrictJson(input: string): unknown {
   let pos = 0;
@@ -33,7 +51,13 @@ export function parseStrictJson(input: string): unknown {
       const ch = input.charCodeAt(pos);
       if (ch === 0x22) {
         pos += 1;
-        return JSON.parse(input.slice(start, pos)) as string;
+        let decoded: string;
+        try {
+          decoded = JSON.parse(input.slice(start, pos)) as string;
+        } catch {
+          throw new StrictJsonError(`Invalid JSON string escape starting at offset ${start}`);
+        }
+        return assertNoLoneSurrogates(decoded, start);
       }
       if (ch === 0x5c) {
         pos += 2;

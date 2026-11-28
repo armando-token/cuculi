@@ -9,7 +9,7 @@ export type MoneyFieldSpec = {
   type: "money";
   currency: string;
   scale: number;
-  editable?: boolean;
+  editable?: false;
 };
 
 export type EnumFieldSpec = {
@@ -94,9 +94,27 @@ function isFieldUpdatable(field: FieldSpec): boolean {
   return field.editable !== false;
 }
 
+function assertNoLoneSurrogates(s: string, offset: number): string {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      throw new AppSpecValidationError(`Lone high surrogate in JSON string at offset ${offset}`);
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      throw new AppSpecValidationError(`Lone low surrogate in JSON string at offset ${offset}`);
+    }
+  }
+  return s;
+}
+
 /**
  * Pure TypeScript recursive-descent strict JSON parser that rejects duplicate object keys
- * at every nesting depth (zero eval/Function for strict Tauri WKWebView CSP).
+ * at every nesting depth and lone surrogates (zero eval/Function for strict Tauri WKWebView CSP).
  */
 export function parseStrictJsonForAppSpec(input: string): unknown {
   let pos = 0;
@@ -122,7 +140,13 @@ export function parseStrictJsonForAppSpec(input: string): unknown {
       const ch = input.charCodeAt(pos);
       if (ch === 0x22) {
         pos += 1;
-        return JSON.parse(input.slice(start, pos)) as string;
+        let decoded: string;
+        try {
+          decoded = JSON.parse(input.slice(start, pos)) as string;
+        } catch {
+          throw new AppSpecValidationError(`Invalid JSON string escape starting at offset ${start}`);
+        }
+        return assertNoLoneSurrogates(decoded, start);
       }
       if (ch === 0x5c) {
         pos += 2;
@@ -323,6 +347,11 @@ export function validateAppSpec(input: unknown): AppSpecV1 {
           : { id: raw.id, type: "text" };
     } else if (raw.type === "money") {
       assertAllowedKeys(raw, ["id", "type", "currency", "scale", "editable"], `fields[${i}]`);
+      if (raw.editable === true) {
+        throw new AppSpecValidationError(
+          `money field '${raw.id}' cannot set editable: true in v1 review-table`,
+        );
+      }
       if (typeof raw.currency !== "string" || !CURRENCY_RE.test(raw.currency)) {
         throw new AppSpecValidationError(
           `money field '${raw.id}' currency must be 3-letter uppercase ISO-4217`,
@@ -332,13 +361,13 @@ export function validateAppSpec(input: unknown): AppSpecV1 {
         throw new AppSpecValidationError(`money field '${raw.id}' scale must be integer 0..4`);
       }
       parsedField =
-        raw.editable !== undefined
+        raw.editable === false
           ? {
               id: raw.id,
               type: "money",
               currency: raw.currency,
               scale: raw.scale,
-              editable: raw.editable,
+              editable: false,
             }
           : { id: raw.id, type: "money", currency: raw.currency, scale: raw.scale };
     } else if (raw.type === "enum") {

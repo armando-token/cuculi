@@ -382,8 +382,10 @@ impl Row {
 
 impl Page {
     pub fn validate(&self) -> Result<(), ContractError> {
+        let mut row_currencies: HashSet<&str> = HashSet::new();
         for row in &self.rows {
             row.validate()?;
+            row_currencies.insert(row.currency.as_str());
         }
         if let Some(next) = &self.next
             && next.is_empty()
@@ -393,10 +395,27 @@ impl Page {
             ));
         }
         let _ = parse_minor_units(&self.filtered_total_minor)?;
+        if row_currencies.len() > 1 && self.filtered_totals_by_currency.is_none() {
+            return Err(ContractError::InvalidDesktopHost(
+                "mixed-currency Page rows require filteredTotalsByCurrency".to_owned(),
+            ));
+        }
         if let Some(by_cur) = &self.filtered_totals_by_currency {
             for (cur, val) in by_cur {
                 validate_iso4217_currency(cur)?;
                 let _ = parse_minor_units(val)?;
+            }
+            if self.rows.is_empty() && !by_cur.is_empty() {
+                return Err(ContractError::InvalidDesktopHost(
+                    "empty Page rows require empty filteredTotalsByCurrency".to_owned(),
+                ));
+            }
+            for cur in &row_currencies {
+                if !by_cur.contains_key(*cur) {
+                    return Err(ContractError::InvalidDesktopHost(format!(
+                        "filteredTotalsByCurrency missing currency '{cur}' present in rows"
+                    )));
+                }
             }
         }
         Ok(())

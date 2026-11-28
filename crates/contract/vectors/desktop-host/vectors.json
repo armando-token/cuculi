@@ -1,62 +1,248 @@
 {
   "minorUnits": {
-    "valid": ["0", "3575", "-525", "9007199254740993", "9223372036854775807", "-9223372036854775808"],
-    "invalid": ["", "-0", "05", "-05", "+5", "10.50", " 100", "100 ", "9223372036854775808", "NaN"]
+    "valid": [
+      "0",
+      "3575",
+      "-525",
+      "9007199254740993",
+      "9223372036854775807",
+      "-9223372036854775808"
+    ],
+    "invalid": [
+      "",
+      "-0",
+      "05",
+      "-05",
+      "+5",
+      "10.50",
+      " 100",
+      "100 ",
+      "9223372036854775808",
+      "NaN"
+    ]
   },
   "validRequests": {
     "recordsList": [
-      { "limit": 50 },
-      { "category": "Travel", "cursor": "rev-10:id-20", "limit": 100 }
+      {
+        "limit": 50
+      },
+      {
+        "category": "Travel",
+        "cursor": "rev-10:id-20",
+        "limit": 100
+      }
     ],
     "recordsUpdate": [
       {
         "id": "rec_001",
         "expectedRevision": 3,
-        "patch": { "status": "approved", "note": "Verified receipt" },
+        "patch": {
+          "status": "approved",
+          "note": "Verified receipt"
+        },
         "operationId": "op-550e8400-e29b-41d4-a716-446655440000"
       },
       {
         "id": "rec_002",
         "expectedRevision": 0,
-        "patch": { "status": "hold" },
+        "patch": {
+          "status": "hold"
+        },
         "operationId": "op-hold-1"
       }
     ],
     "filesExportView": [
       {},
-      { "category": "Supplies" }
+      {
+        "category": "Supplies"
+      }
     ],
     "aiSuggest": [
-      { "purpose": "review-anomaly", "rowIds": ["rec_001", "rec_002"] }
+      {
+        "purpose": "review-anomaly",
+        "rowIds": [
+          "rec_001",
+          "rec_002"
+        ]
+      }
     ],
     "handshake": [
-      { "sdkMajor": 1 }
+      {
+        "sdkMajor": 1
+      }
     ]
   },
   "invalidRequests": {
     "recordsList": [
-      { "name": "zero_limit", "payload": { "limit": 0 } },
-      { "name": "excessive_limit", "payload": { "limit": 501 } },
-      { "name": "spoof_appId", "payload": { "limit": 10, "appId": "4a8410cc-4132-47c7-8bbb-91a96b62863c" } },
-      { "name": "spoof_sql", "payload": { "limit": 10, "sql": "SELECT * FROM records" } },
-      { "name": "spoof_windowLabel", "payload": { "limit": 10, "windowLabel": "studio" } }
+      {
+        "name": "zero_limit",
+        "payload": {
+          "limit": 0
+        }
+      },
+      {
+        "name": "excessive_limit",
+        "payload": {
+          "limit": 501
+        }
+      },
+      {
+        "name": "spoof_appId",
+        "payload": {
+          "limit": 10,
+          "appId": "4a8410cc-4132-47c7-8bbb-91a96b62863c"
+        }
+      },
+      {
+        "name": "spoof_sql",
+        "payload": {
+          "limit": 10,
+          "sql": "SELECT * FROM records"
+        }
+      },
+      {
+        "name": "spoof_windowLabel",
+        "payload": {
+          "limit": 10,
+          "windowLabel": "studio"
+        }
+      },
+      {
+        "name": "category_multibyte_exceeds_256_bytes",
+        "payload": {
+          "limit": 10,
+          "category": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        }
+      },
+      {
+        "name": "cursor_multibyte_exceeds_1024_bytes",
+        "payload": {
+          "limit": 10,
+          "cursor": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        }
+      }
     ],
     "recordsUpdate": [
-      { "name": "empty_patch", "payload": { "id": "r1", "expectedRevision": 0, "patch": {}, "operationId": "op1" } },
-      { "name": "negative_revision", "payload": { "id": "r1", "expectedRevision": -1, "patch": { "status": "hold" }, "operationId": "op1" } },
-      { "name": "spoof_scope", "payload": { "id": "r1", "expectedRevision": 0, "patch": { "status": "hold" }, "operationId": "op1", "scope": "admin" } }
+      {
+        "name": "empty_patch",
+        "payload": {
+          "id": "r1",
+          "expectedRevision": 0,
+          "patch": {},
+          "operationId": "op1"
+        }
+      },
+      {
+        "name": "negative_revision",
+        "payload": {
+          "id": "r1",
+          "expectedRevision": -1,
+          "patch": {
+            "status": "hold"
+          },
+          "operationId": "op1"
+        }
+      },
+      {
+        "name": "spoof_scope",
+        "payload": {
+          "id": "r1",
+          "expectedRevision": 0,
+          "patch": {
+            "status": "hold"
+          },
+          "operationId": "op1",
+          "scope": "admin"
+        }
+      },
+      {
+        "name": "id_multibyte_exceeds_256_bytes",
+        "payload": {
+          "id": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+          "expectedRevision": 0,
+          "patch": {
+            "status": "hold"
+          },
+          "operationId": "op1"
+        }
+      },
+      {
+        "name": "operationId_multibyte_exceeds_256_bytes",
+        "payload": {
+          "id": "r1",
+          "expectedRevision": 0,
+          "patch": {
+            "status": "hold"
+          },
+          "operationId": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        }
+      }
     ],
     "filesExportView": [
-      { "name": "spoof_path", "payload": { "path": "/etc/passwd" } },
-      { "name": "spoof_filePath", "payload": { "filePath": "/Users/test/out.csv" } }
+      {
+        "name": "spoof_path",
+        "payload": {
+          "path": "/etc/passwd"
+        }
+      },
+      {
+        "name": "spoof_filePath",
+        "payload": {
+          "filePath": "/Users/test/out.csv"
+        }
+      },
+      {
+        "name": "category_multibyte_exceeds_256_bytes",
+        "payload": {
+          "category": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        }
+      }
     ],
     "aiSuggest": [
-      { "name": "empty_rowIds", "payload": { "purpose": "review-anomaly", "rowIds": [] } },
-      { "name": "duplicate_rowIds", "payload": { "purpose": "review-anomaly", "rowIds": ["r1", "r1"] } },
-      { "name": "spoof_providerUrl", "payload": { "purpose": "review-anomaly", "rowIds": ["r1"], "providerUrl": "https://evil.example" } }
+      {
+        "name": "empty_rowIds",
+        "payload": {
+          "purpose": "review-anomaly",
+          "rowIds": []
+        }
+      },
+      {
+        "name": "duplicate_rowIds",
+        "payload": {
+          "purpose": "review-anomaly",
+          "rowIds": [
+            "r1",
+            "r1"
+          ]
+        }
+      },
+      {
+        "name": "spoof_providerUrl",
+        "payload": {
+          "purpose": "review-anomaly",
+          "rowIds": [
+            "r1"
+          ],
+          "providerUrl": "https://evil.example"
+        }
+      },
+      {
+        "name": "rowId_multibyte_exceeds_256_bytes",
+        "payload": {
+          "purpose": "review-anomaly",
+          "rowIds": [
+            "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+          ]
+        }
+      }
     ],
     "handshake": [
-      { "name": "unsupported_sdk_v2", "payload": { "sdkMajor": 2 } }
+      {
+        "name": "unsupported_sdk_v2",
+        "payload": {
+          "sdkMajor": 2
+        }
+      }
     ]
   },
   "validResponses": {
@@ -84,33 +270,269 @@
         ],
         "next": "cursor_2",
         "filteredTotalMinor": "3050",
-        "filteredTotalsByCurrency": { "USD": "3050" }
+        "filteredTotalsByCurrency": {
+          "USD": "3050"
+        }
+      },
+      {
+        "rows": [
+          {
+            "id": "rec_usd",
+            "category": "Travel",
+            "amountMinor": "3575",
+            "currency": "USD",
+            "status": "new",
+            "note": "",
+            "revision": 0
+          },
+          {
+            "id": "rec_eur",
+            "category": "Refund",
+            "amountMinor": "-525",
+            "currency": "EUR",
+            "status": "approved",
+            "note": "EU refund",
+            "revision": 1
+          }
+        ],
+        "filteredTotalMinor": "0",
+        "filteredTotalsByCurrency": {
+          "USD": "3575",
+          "EUR": "-525"
+        }
+      },
+      {
+        "rows": [
+          {
+            "id": "rec_usd_page1",
+            "category": "Travel",
+            "amountMinor": "3575",
+            "currency": "USD",
+            "status": "new",
+            "note": "",
+            "revision": 0
+          }
+        ],
+        "next": "cursor_page_2",
+        "filteredTotalMinor": "0",
+        "filteredTotalsByCurrency": {
+          "USD": "3575",
+          "EUR": "-525"
+        }
+      },
+      {
+        "rows": [],
+        "filteredTotalMinor": "0",
+        "filteredTotalsByCurrency": {}
       }
     ],
     "importResults": [
-      { "batchId": "batch_01", "rows": 42 },
-      { "batchId": "", "rows": 0, "canceled": true }
+      {
+        "batchId": "batch_01",
+        "rows": 42
+      },
+      {
+        "batchId": "",
+        "rows": 0,
+        "canceled": true
+      }
     ],
     "exportResults": [
-      { "written": 42 },
-      { "written": 0, "canceled": true }
+      {
+        "written": 42
+      },
+      {
+        "written": 0,
+        "canceled": true
+      }
     ],
     "aiResults": [
-      { "suggestion": "Row rec_002 is negative refund; confirm invoice.", "route": "local", "receiptId": "rcpt_01" }
+      {
+        "suggestion": "Row rec_002 is negative refund; confirm invoice.",
+        "route": "local",
+        "receiptId": "rcpt_01"
+      }
     ]
   },
   "errors": {
     "valid": [
-      { "code": "OPERATION_CONFLICT", "retryable": false, "requestId": "req-1" },
-      { "code": "REVISION_CONFLICT", "retryable": true, "requestId": "req-2", "currentRevision": 4 },
-      { "code": "CAPABILITY_UNAVAILABLE", "retryable": false, "requestId": "req-3", "reason": "USER_DENIED" },
-      { "code": "BUDGET_INSUFFICIENT", "retryable": false, "requestId": "req-4", "reason": "QUOTA_EXCEEDED" },
-      { "code": "VALIDATION_ERROR", "retryable": false, "requestId": "req-5", "reason": "FORBIDDEN_AUTHORITY" },
-      { "code": "STORAGE_ERROR", "retryable": true, "requestId": "req-6", "reason": "DISK_FULL" }
+      {
+        "code": "OPERATION_CONFLICT",
+        "retryable": false,
+        "requestId": "req-1"
+      },
+      {
+        "code": "REVISION_CONFLICT",
+        "retryable": true,
+        "requestId": "req-2",
+        "currentRevision": 4
+      },
+      {
+        "code": "CAPABILITY_UNAVAILABLE",
+        "retryable": false,
+        "requestId": "req-3",
+        "reason": "USER_DENIED"
+      },
+      {
+        "code": "BUDGET_INSUFFICIENT",
+        "retryable": false,
+        "requestId": "req-4",
+        "reason": "QUOTA_EXCEEDED"
+      },
+      {
+        "code": "VALIDATION_ERROR",
+        "retryable": false,
+        "requestId": "req-5",
+        "reason": "FORBIDDEN_AUTHORITY"
+      },
+      {
+        "code": "STORAGE_ERROR",
+        "retryable": true,
+        "requestId": "req-6",
+        "reason": "DISK_FULL"
+      }
     ],
     "invalid": [
-      { "name": "revision_conflict_missing_currentRevision", "payload": { "code": "REVISION_CONFLICT", "retryable": true, "requestId": "req-x" } },
-      { "name": "non_revision_conflict_with_currentRevision", "payload": { "code": "VALIDATION_ERROR", "retryable": false, "requestId": "req-y", "currentRevision": 1 } }
+      {
+        "name": "revision_conflict_missing_currentRevision",
+        "payload": {
+          "code": "REVISION_CONFLICT",
+          "retryable": true,
+          "requestId": "req-x"
+        }
+      },
+      {
+        "name": "non_revision_conflict_with_currentRevision",
+        "payload": {
+          "code": "VALIDATION_ERROR",
+          "retryable": false,
+          "requestId": "req-y",
+          "currentRevision": 1
+        }
+      }
+    ]
+  },
+  "invalidResponses": {
+    "pages": [
+      {
+        "name": "mixed_currency_without_totals",
+        "payload": {
+          "rows": [
+            {
+              "id": "r1",
+              "category": "Travel",
+              "amountMinor": "100",
+              "currency": "USD",
+              "status": "new",
+              "note": "",
+              "revision": 0
+            },
+            {
+              "id": "r2",
+              "category": "Travel",
+              "amountMinor": "200",
+              "currency": "EUR",
+              "status": "new",
+              "note": "",
+              "revision": 0
+            }
+          ],
+          "filteredTotalMinor": "300"
+        }
+      },
+      {
+        "name": "missing_row_currency_in_totals",
+        "payload": {
+          "rows": [
+            {
+              "id": "r1",
+              "category": "Travel",
+              "amountMinor": "100",
+              "currency": "USD",
+              "status": "new",
+              "note": "",
+              "revision": 0
+            },
+            {
+              "id": "r2",
+              "category": "Travel",
+              "amountMinor": "200",
+              "currency": "EUR",
+              "status": "new",
+              "note": "",
+              "revision": 0
+            }
+          ],
+          "filteredTotalMinor": "0",
+          "filteredTotalsByCurrency": {
+            "USD": "100"
+          }
+        }
+      },
+      {
+        "name": "mismatched_currency_in_totals",
+        "payload": {
+          "rows": [
+            {
+              "id": "r1",
+              "category": "Travel",
+              "amountMinor": "100",
+              "currency": "USD",
+              "status": "new",
+              "note": "",
+              "revision": 0
+            }
+          ],
+          "filteredTotalMinor": "100",
+          "filteredTotalsByCurrency": {
+            "EUR": "100"
+          }
+        }
+      },
+      {
+        "name": "empty_rows_with_non_empty_totals",
+        "payload": {
+          "rows": [],
+          "filteredTotalMinor": "0",
+          "filteredTotalsByCurrency": {
+            "USD": "100"
+          }
+        }
+      },
+      {
+        "name": "row_id_multibyte_exceeds_256_bytes",
+        "payload": {
+          "rows": [
+            {
+              "id": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+              "category": "Travel",
+              "amountMinor": "100",
+              "currency": "USD",
+              "status": "new",
+              "note": "",
+              "revision": 0
+            }
+          ],
+          "filteredTotalMinor": "100"
+        }
+      },
+      {
+        "name": "row_category_multibyte_exceeds_256_bytes",
+        "payload": {
+          "rows": [
+            {
+              "id": "r1",
+              "category": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+              "amountMinor": "100",
+              "currency": "USD",
+              "status": "new",
+              "note": "",
+              "revision": 0
+            }
+          ],
+          "filteredTotalMinor": "100"
+        }
+      }
     ]
   }
 }

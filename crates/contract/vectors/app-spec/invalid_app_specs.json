@@ -30,7 +30,11 @@
     },
     {
       "name": "update_action_targeting_money_field",
-      "rawJson": "{\"specVersion\":1,\"archetype\":\"review-table\",\"entity\":\"records\",\"fields\":[{\"id\":\"amountMinor\",\"type\":\"money\",\"currency\":\"USD\",\"scale\":2,\"editable\":true}],\"views\":[{\"id\":\"ledger\",\"component\":\"ReviewTable\",\"columns\":[\"amountMinor\"]}],\"actions\":[{\"id\":\"edit-amt\",\"kind\":\"update\",\"fields\":[\"amountMinor\"]}]}"
+      "rawJson": "{\"specVersion\":1,\"archetype\":\"review-table\",\"entity\":\"records\",\"fields\":[{\"id\":\"amountMinor\",\"type\":\"money\",\"currency\":\"USD\",\"scale\":2}],\"views\":[{\"id\":\"ledger\",\"component\":\"ReviewTable\",\"columns\":[\"amountMinor\"]}],\"actions\":[{\"id\":\"edit-amt\",\"kind\":\"update\",\"fields\":[\"amountMinor\"]}]}"
+    },
+    {
+      "name": "money_field_editable_true_unused_in_action",
+      "rawJson": "{\"specVersion\":1,\"archetype\":\"review-table\",\"entity\":\"records\",\"fields\":[{\"id\":\"amountMinor\",\"type\":\"money\",\"currency\":\"USD\",\"scale\":2,\"editable\":true}],\"views\":[{\"id\":\"ledger\",\"component\":\"ReviewTable\",\"columns\":[\"amountMinor\"]}],\"actions\":[]}"
     },
     {
       "name": "update_action_targeting_non_editable_text",
