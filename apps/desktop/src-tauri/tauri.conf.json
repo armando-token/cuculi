@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "com.antropic.apps.studio",
   "build": {
-    "frontendDist": "../dist"
+    "frontendDist": "../../studio/dist"
   },
   "app": {
     "windows": [],

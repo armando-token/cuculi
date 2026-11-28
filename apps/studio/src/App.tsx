@@ -911,7 +911,10 @@ export function App() {
                     aria-checked={persistent.strictLocalOnly}
                     data-testid="strict-local-only-toggle"
                     className="studio-switch"
-                    onClick={handleToggleStrictLocalOnly}
+                    onClick={(e) => {
+                      e.currentTarget.focus();
+                      handleToggleStrictLocalOnly();
+                    }}
                   >
                     Strict Local-Only Mode: {persistent.strictLocalOnly ? "ON" : "OFF"}
                   </button>
@@ -1802,14 +1805,14 @@ export function App() {
 
       {/* ==================== PRIVACY RECEIPT MODAL (SCREEN 2) ==================== */}
       {showPrivacyModal && (
-        <div className="studio-modal-backdrop">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="privacy-modal-title"
-            data-testid="privacy-receipt-modal"
-            className="studio-modal"
-          >
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="privacy-modal-title"
+          data-testid="privacy-receipt-modal"
+          className="studio-modal-backdrop"
+        >
+          <div className="studio-modal">
             <h2 id="privacy-modal-title" className="studio-card-title">
               Cloud Builder Privacy Receipt — Review Before Dispatch
             </h2>

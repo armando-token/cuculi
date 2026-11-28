@@ -29,6 +29,13 @@ echo "    node:  $NODE_VER"
 echo "    pnpm:  $PNPM_VER"
 
 echo "==> [verify-public] 1/5 cargo fmt --all -- --check"
+if [ ! -f "$REPO_ROOT/apps/studio/dist/index.html" ]; then
+  pnpm --filter @antropic/studio build >/dev/null
+fi
+HAD_E2E_DESKTOP_BIN=0
+if [ -x "$REPO_ROOT/target/debug/antropic-desktop" ] && grep -a -q 'e2e_test_driver' "$REPO_ROOT/target/debug/antropic-desktop" 2>/dev/null; then
+  HAD_E2E_DESKTOP_BIN=1
+fi
 cargo fmt --all -- --check
 
 echo "==> [verify-public] 2/5 cargo clippy --workspace --locked --all-targets -- -D warnings"
@@ -38,6 +45,9 @@ echo "==> [verify-public] 3/5 cargo test --workspace --locked"
 CARGO_TEST_LOG="$(mktemp "$ARTIFACTS_DIR/cargo-test.XXXXXX")"
 trap 'rm -f "$CARGO_TEST_LOG" "${PNPM_TEST_LOG:-}"' EXIT
 cargo test --workspace --locked 2>&1 | tee "$CARGO_TEST_LOG"
+if [ "$HAD_E2E_DESKTOP_BIN" = "1" ]; then
+  cargo build -p antropic-desktop --features e2e --bin antropic-desktop --locked >/dev/null
+fi
 
 RUST_PASSED="$(
   node -e '

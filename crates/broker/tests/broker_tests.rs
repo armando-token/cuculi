@@ -1401,6 +1401,7 @@ fn macos_keychain_redaction_index_and_locked_error_classification() {
         .unwrap();
     assert!(lock.status.success());
 
+    let locked_get_started = Instant::now();
     let locked_get = Command::new(TestEnv::bin_path())
         .env("HOME", &env.home)
         .env("ANTROPIC_DATA_ROOT", &env.data_root)
@@ -1419,11 +1420,16 @@ fn macos_keychain_redaction_index_and_locked_error_classification() {
         ])
         .output()
         .unwrap();
+    assert!(
+        locked_get_started.elapsed() < Duration::from_secs(5),
+        "locked vault-get must fail closed without hanging"
+    );
     assert!(!locked_get.status.success());
     let get_err: DesktopHostError = serde_json::from_slice(&locked_get.stderr).unwrap();
     assert_eq!(get_err.code, DesktopHostErrorCode::CapabilityUnavailable);
     assert_eq!(get_err.reason, Some(DesktopHostErrorReason::UserDenied));
 
+    let locked_set_started = Instant::now();
     let locked_set = Command::new(TestEnv::bin_path())
         .env("HOME", &env.home)
         .env("ANTROPIC_DATA_ROOT", &env.data_root)
@@ -1444,11 +1450,16 @@ fn macos_keychain_redaction_index_and_locked_error_classification() {
         ])
         .output()
         .unwrap();
+    assert!(
+        locked_set_started.elapsed() < Duration::from_secs(5),
+        "locked vault-set must fail closed without hanging"
+    );
     assert!(!locked_set.status.success());
     let set_err: DesktopHostError = serde_json::from_slice(&locked_set.stderr).unwrap();
     assert_eq!(set_err.code, DesktopHostErrorCode::CapabilityUnavailable);
     assert_eq!(set_err.reason, Some(DesktopHostErrorReason::UserDenied));
 
+    let locked_diag_started = Instant::now();
     let diag_while_locked = Command::new(TestEnv::bin_path())
         .env("HOME", &env.home)
         .env("ANTROPIC_DATA_ROOT", &env.data_root)
@@ -1469,7 +1480,29 @@ fn macos_keychain_redaction_index_and_locked_error_classification() {
         ])
         .output()
         .unwrap();
+    assert!(
+        locked_diag_started.elapsed() < Duration::from_secs(5),
+        "diag-log while keychain locked must return promptly"
+    );
     assert!(diag_while_locked.status.success());
+
+    let locked_vault =
+        MacOsSecurityVault::with_keychain_and_index_path(Some(kc_path.clone()), index_path.clone());
+    let locked_del_started = Instant::now();
+    let locked_del_err = locked_vault
+        .delete_secret("antropic-probe-svc", "acct1")
+        .unwrap_err();
+    assert!(
+        locked_del_started.elapsed() < Duration::from_secs(5),
+        "locked delete_secret must fail closed without hanging"
+    );
+    assert!(matches!(
+        locked_del_err,
+        BrokerError::CapabilityUnavailable {
+            reason: DesktopHostErrorReason::UserDenied,
+            ..
+        }
+    ));
 
     // 5. Unlock keychain and verify delete_secret cleans up index entry
     let unlock_again = Command::new("/usr/bin/security")
@@ -1590,4 +1623,23 @@ fn diagnostics_bearer_json_escapes_roundtrip_and_scalar_booleans() {
         blocked_out.to_str().unwrap(),
     ]);
     assert_eq!(exp_err.code, DesktopHostErrorCode::ValidationError);
+}
+
+#[test]
+fn macos_keychain_missing_explicit_path_returns_storage_error() {
+    let env = TestEnv::new("kc_missing_path");
+    let missing_kc = env.work.join("nonexistent.keychain-db");
+    let index_path = env.home.join(".antropic/keychain_index.json");
+    let vault = MacOsSecurityVault::with_keychain_and_index_path(Some(missing_kc), index_path);
+
+    for err in [
+        vault.get_secret("svc", "acct").unwrap_err(),
+        vault.set_secret("svc", "acct", "secret").unwrap_err(),
+        vault.delete_secret("svc", "acct").unwrap_err(),
+    ] {
+        assert!(
+            matches!(err, BrokerError::Storage { .. }),
+            "expected StorageError for missing explicit keychain path, got {err:?}"
+        );
+    }
 }

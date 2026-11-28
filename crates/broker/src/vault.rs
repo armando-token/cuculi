@@ -13,6 +13,83 @@ use crate::error::BrokerError;
 
 pub const DEFAULT_ACCOUNT: &str = "default";
 
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos_keychain_status {
+    use std::ffi::{CString, c_char, c_void};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    use antropic_contract::DesktopHostErrorReason;
+
+    use crate::error::BrokerError;
+
+    const K_SEC_UNLOCK_STATE_STATUS: u32 = 1;
+    const ERR_SEC_AUTH_FAILED: i32 = -25293;
+    const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
+
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        fn SecKeychainSetUserInteractionAllowed(state: u8) -> i32;
+        fn SecKeychainOpen(path_name: *const c_char, keychain: *mut *mut c_void) -> i32;
+        fn SecKeychainCopyDefault(keychain: *mut *mut c_void) -> i32;
+        fn SecKeychainGetStatus(keychain: *mut c_void, status: *mut u32) -> i32;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
+
+    pub(super) fn check_unlocked(keychain_path: Option<&Path>) -> Result<(), BrokerError> {
+        let mut kc_ref: *mut c_void = std::ptr::null_mut();
+        let mut status: u32 = 0;
+
+        // Keep OS Keychain checks non-interactive so headless/GUI sessions fail closed without prompts.
+        let (open_rc, status_rc) = unsafe {
+            let _ = SecKeychainSetUserInteractionAllowed(0);
+            let open_rc = if let Some(path) = keychain_path {
+                let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+                    return Err(BrokerError::invalid_data(
+                        "keychain path contains interior NUL byte",
+                    ));
+                };
+                SecKeychainOpen(c_path.as_ptr(), &mut kc_ref)
+            } else {
+                SecKeychainCopyDefault(&mut kc_ref)
+            };
+
+            let status_rc = if open_rc == 0 && !kc_ref.is_null() {
+                let rc = SecKeychainGetStatus(kc_ref, &mut status);
+                CFRelease(kc_ref.cast_const());
+                rc
+            } else {
+                open_rc
+            };
+            (open_rc, status_rc)
+        };
+
+        let is_locked = (status_rc == 0 && (status & K_SEC_UNLOCK_STATE_STATUS) == 0)
+            || matches!(
+                open_rc,
+                ERR_SEC_INTERACTION_NOT_ALLOWED | ERR_SEC_AUTH_FAILED
+            )
+            || matches!(
+                status_rc,
+                ERR_SEC_INTERACTION_NOT_ALLOWED | ERR_SEC_AUTH_FAILED
+            );
+
+        if is_locked {
+            return Err(BrokerError::capability_unavailable(
+                DesktopHostErrorReason::UserDenied,
+                "OS Keychain is locked (User interaction is not allowed)",
+            ));
+        }
+
+        Ok(())
+    }
+}
+
 pub trait KeychainVault: Send + Sync {
     fn backend_name(&self) -> &'static str;
     fn set_secret(&self, service: &str, account: &str, secret: &str) -> Result<(), BrokerError>;
@@ -387,6 +464,17 @@ impl MacOsSecurityVault {
         Ok(())
     }
 
+    fn ensure_macos_keychain_unlocked(&self) -> Result<(), BrokerError> {
+        #[cfg(target_os = "macos")]
+        {
+            macos_keychain_status::check_unlocked(self.keychain_path.as_deref())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Ok(())
+        }
+    }
+
     fn run_security_interactive(&self, script: &str) -> Result<(String, String, i32), BrokerError> {
         let mut child = Command::new("/usr/bin/security")
             .arg("-i")
@@ -425,6 +513,7 @@ impl KeychainVault for MacOsSecurityVault {
     fn set_secret(&self, service: &str, account: &str, secret: &str) -> Result<(), BrokerError> {
         check_keychain_unlocked()?;
         self.ensure_explicit_keychain_exists()?;
+        self.ensure_macos_keychain_unlocked()?;
         validate_vault_label(service, "service")?;
         validate_vault_label(account, "account")?;
         if secret.is_empty() {
@@ -453,6 +542,7 @@ impl KeychainVault for MacOsSecurityVault {
     fn get_secret(&self, service: &str, account: &str) -> Result<Option<String>, BrokerError> {
         check_keychain_unlocked()?;
         self.ensure_explicit_keychain_exists()?;
+        self.ensure_macos_keychain_unlocked()?;
         validate_vault_label(service, "service")?;
         validate_vault_label(account, "account")?;
 
@@ -484,6 +574,7 @@ impl KeychainVault for MacOsSecurityVault {
     fn delete_secret(&self, service: &str, account: &str) -> Result<(), BrokerError> {
         check_keychain_unlocked()?;
         self.ensure_explicit_keychain_exists()?;
+        self.ensure_macos_keychain_unlocked()?;
         validate_vault_label(service, "service")?;
         validate_vault_label(account, "account")?;
 

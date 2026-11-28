@@ -20,6 +20,7 @@ REPORT_FILE="$ARTIFACTS_DIR/verify-native-$RUN_TS.json"
 LATEST_FILE="$ARTIFACTS_DIR/verify-native-latest.json"
 
 echo "==> [verify-native] 1/5 Running Rust runtime unit & W3 offline vertical slice tests"
+pnpm --filter @antropic/studio build >/dev/null
 cargo test -p antropic-desktop --locked
 
 echo "==> [verify-native] 2/5 Building e2e host, launcher, and broker"

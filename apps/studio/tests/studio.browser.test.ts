@@ -490,6 +490,9 @@ describeBrowser("@antropic/studio 8-screen Chromium E2E & axe-core", () => {
     // T3-01 strict local-only toggle blocks cloud probe + 0 network calls
     await page.selectOption('[data-testid="builder-provider-select"]', "openai");
     await page.click('[data-testid="strict-local-only-toggle"]');
+    expect(
+      await page.evaluate(() => document.activeElement?.getAttribute("data-testid")),
+    ).toBe("strict-local-only-toggle");
     const beforeReqs = mock401.requests.length;
     await page.click('[data-testid="probe-builder-btn"]');
     expect(mock401.requests.length).toBe(beforeReqs);
@@ -598,6 +601,7 @@ describeBrowser("@antropic/studio 8-screen Chromium E2E & axe-core", () => {
     expect(storageDump).not.toContain("CANARY_ROW_ACME_991");
 
     await page.click('[data-testid="generate-appspec-btn"]');
+    await assertWebuiCommonHitTargets(page);
     const modalTxt = await page.locator('[data-testid="privacy-receipt-modal"]').innerText();
     expect(modalTxt).not.toContain("CANARY_ROW_ACME_991");
     expect(modalTxt).not.toContain("my secret");

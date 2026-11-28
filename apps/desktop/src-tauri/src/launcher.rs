@@ -333,14 +333,13 @@ pub fn has_open_session_in_registry(data_root: &DataRoot, install_id: &str) -> b
 pub fn focus_pid_mac(pid: u32) {
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("osascript")
-            .args([
-                "-e",
-                &format!(
-                    "tell application \"System Events\" to set frontmost of every process whose unix id is {pid} to true"
-                ),
-            ])
-            .output();
+        use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+        if let Ok(raw_pid) = i32::try_from(pid)
+            && let Some(app) =
+                NSRunningApplication::runningApplicationWithProcessIdentifier(raw_pid)
+        {
+            let _ = app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
+        }
     }
     #[cfg(not(target_os = "macos"))]
     {

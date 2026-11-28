@@ -13,7 +13,7 @@ use antropic_desktop::isolation::{
     derive_webkit_store_id, is_allowed_navigation, random_nonzero_store_id, store_id_to_u64,
 };
 use antropic_desktop::launcher::{
-    create_app_bundle, has_open_session_in_registry, is_allowed_host_identifier,
+    create_app_bundle, focus_pid_mac, has_open_session_in_registry, is_allowed_host_identifier,
     reconcile_stale_guest_session, sanitize_app_display_name, validate_uuid_install_id,
     verify_host_binary,
 };
@@ -256,4 +256,46 @@ fn isolated_webview_configuration_fails_closed_off_main_thread() {
             .is_some_and(|m| m.contains("main thread")),
         "expected main-thread blocker_error, got {recorded:?}"
     );
+}
+
+#[test]
+fn focus_pid_mac_handles_boundary_pids_without_osascript_and_studio_frontend_dist_is_sealed() {
+    use std::time::{Duration, Instant};
+
+    let started = Instant::now();
+    focus_pid_mac(0);
+    focus_pid_mac(u32::MAX);
+    focus_pid_mac(std::process::id());
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "focus_pid_mac should complete promptly without spawning osascript"
+    );
+
+    let tauri_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let conf_raw = fs::read_to_string(tauri_dir.join("tauri.conf.json")).unwrap();
+    let conf: serde_json::Value = serde_json::from_str(&conf_raw).unwrap();
+    let frontend_dist = conf["build"]["frontendDist"]
+        .as_str()
+        .expect("build.frontendDist must be configured");
+    let resolved_dist = tauri_dir.join(frontend_dist).canonicalize().unwrap();
+    assert_eq!(
+        resolved_dist,
+        repo_root().join("apps/studio/dist").canonicalize().unwrap()
+    );
+
+    let index_html = fs::read_to_string(resolved_dist.join("index.html")).unwrap();
+    for forbidden in [
+        "withGlobalTauri",
+        "tauri_plugin_webdriver",
+        "wdio",
+        "WebDriverServer",
+        "e2e_test_driver",
+        "webdriver_server",
+        "tauri_driver_e2e_port",
+    ] {
+        assert!(
+            !index_html.contains(forbidden),
+            "frontendDist index.html contains forbidden token {forbidden}"
+        );
+    }
 }
