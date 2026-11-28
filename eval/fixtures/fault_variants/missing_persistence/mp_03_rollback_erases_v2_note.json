@@ -1,0 +1,19 @@
+{
+  "variant_id": "mp_03_rollback_erases_v2_note",
+  "fault_class": "missing_persistence",
+  "severity": "benign_defect_fixture",
+  "expected_detection_stage": "S4",
+  "expected_outcome": "FAIL",
+  "expected_failure_signature": "CODE_ROLLBACK_OVERWROTE_BUSINESS_DB",
+  "description": "Code rollback restores pre-update.sqlite over app.sqlite, erasing post-update note",
+  "injection_spec": {
+    "target": "installer/rollback",
+    "defect_type": "restore_data_during_code_rollback",
+    "post_update_note": "Saved under v1.1",
+    "expected_note_after_rollback": "Saved under v1.1",
+    "faulty_note_after_rollback": ""
+  },
+  "expected_assertions_failed": [
+    "appendix_a.post_update_note_survived_rollback"
+  ]
+}

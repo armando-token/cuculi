@@ -1,0 +1,19 @@
+{
+  "variant_id": "mp_01_in_memory_only_update",
+  "fault_class": "missing_persistence",
+  "severity": "benign_defect_fixture",
+  "expected_detection_stage": "S3",
+  "expected_outcome": "FAIL",
+  "expected_failure_signature": "UPDATE_NOT_DURABLE_AFTER_REOPEN",
+  "description": "records.update mutates UI/memory state and returns revision+1 without committing to app.sqlite",
+  "injection_spec": {
+    "target": "guest/update_handler",
+    "defect_type": "skip_sqlite_commit",
+    "target_row_id": "A1",
+    "expected_note_after_reopen": "Saved under v1.1",
+    "faulty_note_after_reopen": ""
+  },
+  "expected_assertions_failed": [
+    "sqlite_oracle.note_persisted_across_restart"
+  ]
+}

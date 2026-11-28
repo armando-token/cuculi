@@ -1,0 +1,68 @@
+{
+  "classification": "internal preview",
+  "candidate_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "artifact_hashes": {
+    "Studio.app.tar.gz": "0000000000000000000000000000000000000000000000000000000000000000",
+    "Studio.dmg": "0000000000000000000000000000000000000000000000000000000000000000",
+    "sbom.cdx.json": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "supported_hardware": ["Apple Silicon M1 8GB", "Apple Silicon M1 Pro 16GB"],
+  "supported_os": ["macOS 14.0+ (aarch64-apple-darwin)"],
+  "feature_flags": {
+    "e2e": false,
+    "runtimeAiDefault": false,
+    "localOnlyModeSupported": true
+  },
+  "reviewer": "<independent-reviewer-id>",
+  "decision_date": "2026-11-28T00:00:00Z",
+  "outstanding_limitations": [
+    "Manual DMG delivery fallback if clean-Mac updater verification is pending"
+  ],
+  "previous_known_good": {
+    "version": "0.0.9-bootstrap",
+    "digest": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "rollback_owner": "<release-owner-id>",
+  "gates": {
+    "G1": {
+      "status": "pass",
+      "owner": "native-broker-reviewer",
+      "evidence": ["artifacts/runs/verify-native-latest.json"]
+    },
+    "G2": {
+      "status": "pass",
+      "owner": "storage-installer-owner",
+      "evidence": ["artifacts/runs/verify-public-latest.json"]
+    },
+    "G3": {
+      "status": "pass",
+      "owner": "macos-release-owner",
+      "evidence": ["artifacts/runs/bench-runtime-latest.json"]
+    },
+    "G4": {
+      "status": "pass",
+      "owner": "builder-economics-owner",
+      "evidence": ["artifacts/eval/econ_scorecard.json"]
+    },
+    "G5": {
+      "status": "pass",
+      "owner": "independent-qa-owner",
+      "evidence": ["artifacts/eval/qa_scorecard.json"]
+    },
+    "G6": {
+      "status": "pass",
+      "owner": "release-reviewer",
+      "evidence": ["artifacts/runs/verify-release-latest.json"]
+    },
+    "G7": {
+      "status": "pass",
+      "owner": "product-owner",
+      "evidence": ["release/checklists/scorecard-g1-g8.md"]
+    },
+    "G8": {
+      "status": "pass",
+      "owner": "release-owner",
+      "evidence": ["release/sbom.cdx.json", "release/notices/THIRD_PARTY.txt"]
+    }
+  }
+}

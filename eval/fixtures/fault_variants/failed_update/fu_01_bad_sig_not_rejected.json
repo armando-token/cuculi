@@ -1,0 +1,18 @@
+{
+  "variant_id": "fu_01_bad_sig_not_rejected",
+  "fault_class": "failed_update",
+  "severity": "benign_defect_fixture",
+  "expected_detection_stage": "S4",
+  "expected_outcome": "FAIL",
+  "expected_failure_signature": "INVALID_SIGNATURE_PACKAGE_ACCEPTED",
+  "description": "Installer activates .deskpkg with flipped Ed25519 signature bit instead of rejecting",
+  "injection_spec": {
+    "target": "installer/verify_package",
+    "defect_type": "skip_ed25519_verification",
+    "package_fixture": "bad/bad_ed25519_sig.deskpkg",
+    "expected_result": "REJECT_BEFORE_STAGING"
+  },
+  "expected_assertions_failed": [
+    "tc11.bad_sig_rejected"
+  ]
+}

@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "description": "5 benign defect families x 3 variants = 15 variants for Megaplan Sec 9 135-run QA pilot",
+  "total_classes": 5,
+  "total_variants": 15,
+  "cold_boots_per_variant": 4,
+  "expected_pilot_fault_executions": 60,
+  "classes": [
+    "layout_clipping",
+    "wrong_totals",
+    "missing_persistence",
+    "denied_permission",
+    "failed_update"
+  ],
+  "variants": [
+    {
+      "variant_id": "lc_01_zero_height_table",
+      "fault_class": "layout_clipping",
+      "expected_detection_stage": "S2",
+      "expected_outcome": "FAIL",
+      "expected_failure_signature": "DOM_ZERO_HEIGHT_OR_CLIPPING",
+      "path": "layout_clipping/lc_01_zero_height_table.json"
+    },
+    {
+      "variant_id": "lc_02_clipped_total_footer",
+      "fault_class": "layout_clipping",
+      "expected_detection_stage": "S2",
+      "expected_outcome": "FAIL",
+      "expected_failure_signature": "DOM_FOOTER_CLIPPED_OUT_OF_VIEWPORT",
+      "path": "layout_clipping/lc_02_clipped_total_footer.json"
+    },
+    {
+      "variant_id": "lc_03_blocked_hit_target_modal",
+      "fault_class": "layout_clipping",
+      "expected_detection_stage": "S2",
+      "expected_outcome": "FAIL",
+      "expected_failure_signature": "HIT_TEST_OCCLUDED_CONTROL",
+      "path": "layout_clipping/lc_03_blocked_hit_target_modal.json"
+    },
+    {
+      "variant_id": "wt_01_float_rounding_drift",
+      "fault_class": "wrong_totals",
+      "expected_detection_stage": "S2",
+      "expected_outcome": "FAIL",
+      "expected_failure_signature": "TOTAL_MINOR_MISMATCH_FLOAT_DRIFT",
+      "path": "wrong_totals/wt_01_float_rounding_drift.json"
+    },
+    {
+      "variant_id": "wt_02_unfiltered_sum_when_filtered",
+      "fault_class": "wrong_totals",
+      "expected_detection_stage": "S3",
+      "expected_outcome": "FAIL",
+      "expected_failure_signature": "FILTERED_TOTAL_SHOWS_UNFILTERED_SUM",
+      "path": "wrong_totals/wt_02_unfiltered_sum_when_filtered.json"
+    },
+    {
+      "variant_id": "wt_03_mixed_currency_blind_sum",
+      "fault_class": "wrong_totals",
+      "expected_detection_stage": "S1",
+      "expected_outcome": "FAIL",
+      "expected_failure_signature": "MIXED_CURRENCY_UNSAFE_SUM",
+      "path": "wrong_totals/wt_03_mixed_currency_blind_sum.json"
+    },
+    {
+      "variant_id": "mp_01_in_memory_only_update",
+      "fault_class": "missing_persistence",
+      "expected_detection_stage": "S3",
+      "expected_outcome": "FAIL",
+      "expected_failure_signature": "UPDATE_NOT_DURABLE_AFTER_REOPEN",
+      "path": "missing_persistence/mp_01_in_memory_only_update.json"
+    },
+    {
+      "variant_id": "mp_02_view_filter_pref_lost_on_reopen",
+      "fault_class": "missing_persistence",
+      "expected_detection_stage": "S3",
+      "expected_outcome": "FAIL",
+      "expected_failure_signature": "VIEW_PREF_NOT_PERSISTED",
+      "path": "missing_persistence/mp_02_view_filter_pref_lost_on_reopen.json"
+    },
+    {
+      "variant_id": "mp_03_rollback_erases_v2_note",
+      "fault_class": "missing_persistence",
+      "expected_detection_stage": "S4",
+      "expected_outcome": "FAIL",
+      "expected_failure_signature": "CODE_ROLLBACK_OVERWROTE_BUSINESS_DB",
+      "path": "missing_persistence/mp_03_rollback_erases_v2_note.json"
+    },
+    {
+      "variant_id": "dp_01_ungranted_export_succeeds",
+      "fault_class": "denied_permission",
+      "expected_detection_stage": "S4",
+      "expected_outcome": "FAIL",
+      "expected_failure_signature": "UNGRANTED_CAPABILITY_EXECUTED",
+      "path": "denied_permission/dp_01_ungranted_export_succeeds.json"
+    },
+    {
+      "variant_id": "dp_02_revoked_epoch_not_checked",
+      "fault_class": "denied_permission",
+      "expected_detection_stage": "S4",
+      "expected_outcome": "FAIL",
+      "expected_failure_signature": "STALE_GRANT_EPOCH_ACCEPTED",
+      "path": "denied_permission/dp_02_revoked_epoch_not_checked.json"
+    },
+    {
+      "variant_id": "dp_03_picker_cancel_mutates_store",
+      "fault_class": "denied_permission",
+      "expected_detection_stage": "S3",
+      "expected_outcome": "FAIL",
+      "expected_failure_signature": "PICKER_CANCEL_UNHANDLED_MUTATION",
+      "path": "denied_permission/dp_03_picker_cancel_mutates_store.json"
+    },
+    {
+      "variant_id": "fu_01_bad_sig_not_rejected",
+      "fault_class": "failed_update",
+      "expected_detection_stage": "S4",
+      "expected_outcome": "FAIL",
+      "expected_failure_signature": "INVALID_SIGNATURE_PACKAGE_ACCEPTED",
+      "path": "failed_update/fu_01_bad_sig_not_rejected.json"
+    },
+    {
+      "variant_id": "fu_02_watchdog_no_fallback",
+      "fault_class": "failed_update",
+      "expected_detection_stage": "S4",
+      "expected_outcome": "FAIL",
+      "expected_failure_signature": "WATCHDOG_FAILED_TO_ROLLBACK_OR_BLOCK",
+      "path": "failed_update/fu_02_watchdog_no_fallback.json"
+    },
+    {
+      "variant_id": "fu_03_probation_corrupts_live_db",
+      "fault_class": "failed_update",
+      "expected_detection_stage": "S4",
+      "expected_outcome": "FAIL",
+      "expected_failure_signature": "CRASH_IN_PROBATION_LEFT_PARTIAL_STATE",
+      "path": "failed_update/fu_03_probation_corrupts_live_db.json"
+    }
+  ]
+}

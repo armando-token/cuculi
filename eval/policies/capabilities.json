@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "policy_id": "antropic-alpha-capabilities-v1",
+  "description": "Disjoint Tauri window capability matrix (guest, preview, studio) and SDK Capability enum.",
+  "sdk_capabilities": [
+    "records.read",
+    "records.write",
+    "file.import",
+    "file.export",
+    "ai.suggest"
+  ],
+  "tauri_invoke_handlers": [
+    "guest_records_list",
+    "guest_records_update",
+    "guest_files_import_table",
+    "guest_files_export_view",
+    "guest_ai_suggest",
+    "guest_lifecycle_ready",
+    "guest_view_pref_set",
+    "studio_get_status",
+    "studio_install_package"
+  ],
+  "windows": {
+    "guest": {
+      "file": "apps/desktop/src-tauri/capabilities/guest.json",
+      "windows": ["guest-*"],
+      "required_permissions": [
+        "core:event:default",
+        "allow-guest-records-list",
+        "allow-guest-records-update",
+        "allow-guest-files-import-table",
+        "allow-guest-files-export-view",
+        "allow-guest-ai-suggest",
+        "allow-guest-lifecycle-ready",
+        "allow-guest-view-pref-set",
+        "deny-studio-get-status",
+        "deny-studio-install-package"
+      ],
+      "forbidden_permissions": [
+        "core:default",
+        "dialog:default",
+        "allow-studio-get-status",
+        "allow-studio-install-package"
+      ]
+    },
+    "preview": {
+      "file": "apps/desktop/src-tauri/capabilities/preview.json",
+      "windows": ["preview-*"],
+      "required_permissions": [
+        "core:event:default",
+        "allow-guest-records-list",
+        "allow-guest-records-update",
+        "allow-guest-files-import-table",
+        "allow-guest-files-export-view",
+        "allow-guest-ai-suggest",
+        "allow-guest-lifecycle-ready",
+        "allow-guest-view-pref-set",
+        "deny-studio-get-status",
+        "deny-studio-install-package"
+      ],
+      "forbidden_permissions": [
+        "core:default",
+        "dialog:default",
+        "allow-studio-get-status",
+        "allow-studio-install-package"
+      ]
+    },
+    "studio": {
+      "file": "apps/desktop/src-tauri/capabilities/studio.json",
+      "windows": ["studio", "studio-*"],
+      "required_permissions": [
+        "core:default",
+        "dialog:default",
+        "allow-studio-get-status",
+        "allow-studio-install-package",
+        "allow-guest-records-list",
+        "allow-guest-records-update",
+        "allow-guest-files-import-table",
+        "allow-guest-files-export-view",
+        "allow-guest-ai-suggest",
+        "allow-guest-lifecycle-ready",
+        "allow-guest-view-pref-set"
+      ],
+      "forbidden_permissions": []
+    }
+  }
+}

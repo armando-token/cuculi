@@ -1,0 +1,13 @@
+{
+  "version": "0.1.0",
+  "notes": "Antropic Apps Studio private-alpha template (replace signature with inline Tauri updater signature contents, never a URL or .sig path)",
+  "pub_date": "2026-11-28T00:00:00Z",
+  "channel_seq": 1,
+  "platforms": {
+    "darwin-aarch64": {
+      "signature": "<INLINE_MINISIGN_BASE64_SIGNATURE>",
+      "url": "https://updates.antropic.invalid/releases/host/0.1.0/darwin-aarch64/Studio.app.tar.gz",
+      "sha256": "<64_HEX_SHA256>"
+    }
+  }
+}

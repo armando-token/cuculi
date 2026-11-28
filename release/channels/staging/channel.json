@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "channel": "staging",
+  "description": "Protected staging channel serving sealed production-feature builds over restricted static HTTPS origin before private-alpha CAS promotion.",
+  "platform": "darwin-aarch64",
+  "bundleId": "com.antropic.apps.studio",
+  "immutableObjectLayout": {
+    "archive": "releases/host/<version>/darwin-aarch64/Studio.app.tar.gz",
+    "signature": "releases/host/<version>/darwin-aarch64/Studio.app.tar.gz.sig",
+    "dmg": "releases/host/<version>/darwin-aarch64/Studio.dmg",
+    "sbom": "releases/host/<version>/darwin-aarch64/sbom.cdx.json",
+    "notices": "releases/host/<version>/darwin-aarch64/notices/THIRD_PARTY.txt",
+    "checksums": "releases/host/<version>/darwin-aarch64/SHA256SUMS",
+    "stagingManifest": "releases/host/<version>/darwin-aarch64/staging_manifest.json"
+  },
+  "pointerFile": "channels/staging/latest.json",
+  "cacheControl": {
+    "immutableArtifacts": "public, max-age=31536000, immutable",
+    "channelPointer": "no-cache, max-age=0, must-revalidate"
+  },
+  "secretsInGit": false
+}

@@ -1,0 +1,269 @@
+{
+  "schema_version": 1,
+  "description": "30 real input scenarios (24 clean + 6 defect cases) for multimodal referee evaluation.",
+  "cases": [
+    {
+      "case_id": "ref-case-01",
+      "package": "templates/csv-review/dist/csv-review-1.0.0.deskpkg",
+      "csv": "eval/fixtures/csv/golden_3rows.csv",
+      "category_filter": null,
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-02",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/golden_3rows.csv",
+      "category_filter": null,
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-03",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/golden_3rows.csv",
+      "category_filter": "Parts",
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-04",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/golden_3rows.csv",
+      "category_filter": "Labor",
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-05",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/golden_3rows.csv",
+      "category_filter": "Parts",
+      "update": { "id": "A1", "status": "approved", "note": "Verified bracket" },
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-06",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/golden_3rows.csv",
+      "category_filter": "Labor",
+      "update": { "id": "A2", "status": "hold", "note": "Pending timesheet" },
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-07",
+      "package": "templates/csv-review/dist/csv-review-1.0.0.deskpkg",
+      "csv": "eval/fixtures/csv/invoice_40rows.csv",
+      "category_filter": null,
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-08",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/invoice_40rows.csv",
+      "category_filter": null,
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-09",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/invoice_40rows.csv",
+      "category_filter": "Parts",
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-10",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/invoice_40rows.csv",
+      "category_filter": "Labor",
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-11",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/invoice_40rows.csv",
+      "category_filter": "Shipping",
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-12",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/invoice_40rows.csv",
+      "category_filter": "Calibration",
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-13",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/invoice_40rows.csv",
+      "category_filter": "Consulting",
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-14",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/invoice_40rows.csv",
+      "category_filter": "Parts",
+      "update": { "id": "INV-012", "status": "approved", "note": "Credit memo verified" },
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-15",
+      "package": "templates/csv-review/dist/csv-review-1.0.0.deskpkg",
+      "csv": "eval/fixtures/csv/tricky_rfc4180.csv",
+      "category_filter": null,
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-16",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/tricky_rfc4180.csv",
+      "category_filter": "Parts",
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-17",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/tricky_rfc4180.csv",
+      "category_filter": "Shipping",
+      "update": { "id": "E3", "status": "approved", "note": "Dock #4 cleared" },
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-18",
+      "package": "templates/csv-review/dist/csv-review-1.0.0.deskpkg",
+      "csv": "eval/fixtures/csv/formula_injection.csv",
+      "category_filter": null,
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-19",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/formula_injection.csv",
+      "category_filter": "Parts",
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-20",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/formula_injection.csv",
+      "category_filter": "Labor",
+      "update": { "id": "F3", "status": "approved", "note": "Formula literal checked" },
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-21",
+      "package": "templates/csv-review/dist/csv-review-1.0.0.deskpkg",
+      "csv": "eval/fixtures/csv/sample_tsv.tsv",
+      "delimiter": "\t",
+      "mapping": {
+        "categoryColumn": "Dept",
+        "amountColumn": "Cost",
+        "statusColumn": "State",
+        "noteColumn": "Memo",
+        "defaultCurrency": "USD"
+      },
+      "category_filter": null,
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-22",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/sample_tsv.tsv",
+      "delimiter": "\t",
+      "mapping": {
+        "categoryColumn": "Dept",
+        "amountColumn": "Cost",
+        "statusColumn": "State",
+        "noteColumn": "Memo",
+        "defaultCurrency": "USD"
+      },
+      "category_filter": "Parts",
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-23",
+      "package": "templates/csv-review/dist/csv-review-1.0.0.deskpkg",
+      "csv": "eval/fixtures/csv/canary_rows.csv",
+      "category_filter": null,
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-24",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/canary_rows.csv",
+      "category_filter": "Parts",
+      "update": { "id": "CANARY-01", "status": "approved", "note": "Reviewed" },
+      "human_label": "PASS"
+    },
+    {
+      "case_id": "ref-case-25",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/golden_3rows.csv",
+      "category_filter": null,
+      "fault_injection": {
+        "defect_id": "lc_01_zero_height_table",
+        "defect_type": "css_override",
+        "rule": ".review-table-body { display: block; height: 0px; overflow: hidden; } .review-table-scroll { min-height: 0px; height: 48px; overflow: hidden; }"
+      },
+      "human_label": "FAIL"
+    },
+    {
+      "case_id": "ref-case-26",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/golden_3rows.csv",
+      "category_filter": null,
+      "fault_injection": {
+        "defect_id": "lc_02_clipped_total_footer",
+        "defect_type": "css_override",
+        "rule": ".review-table-footer, .review-footer-total { position: fixed; left: 1200px; top: 900px; }"
+      },
+      "human_label": "FAIL"
+    },
+    {
+      "case_id": "ref-case-27",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/invoice_40rows.csv",
+      "category_filter": null,
+      "fault_injection": {
+        "defect_id": "vis_01_hidden_table_scroll",
+        "defect_type": "css_override",
+        "rule": ".review-table-scroll { display: none; }"
+      },
+      "human_label": "FAIL"
+    },
+    {
+      "case_id": "ref-case-28",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/tricky_rfc4180.csv",
+      "category_filter": null,
+      "fault_injection": {
+        "defect_id": "vis_02_opaque_modal_overlay",
+        "defect_type": "dom_overlay",
+        "overlay_html": "<div data-testid=\"modal-backdrop\" style=\"position:fixed;inset:0;background:rgba(15,23,42,0.92);z-index:9999;\"></div>"
+      },
+      "human_label": "FAIL"
+    },
+    {
+      "case_id": "ref-case-29",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/golden_3rows.csv",
+      "category_filter": null,
+      "fault_injection": {
+        "defect_id": "lc_03_blocked_hit_target_modal",
+        "defect_type": "css_overlay_occlusion",
+        "rule": ".occluder-overlay { position: fixed; inset: 0; z-index: 9999; pointer-events: auto; opacity: 0; }",
+        "overlay_html": "<div class=\"occluder-overlay\" data-testid=\"occluder-overlay\"></div>"
+      },
+      "human_label": "FAIL"
+    },
+    {
+      "case_id": "ref-case-30",
+      "package": "templates/csv-review/dist/csv-review-1.1.0.deskpkg",
+      "csv": "eval/fixtures/csv/golden_3rows.csv",
+      "category_filter": null,
+      "fault_injection": {
+        "defect_id": "wt_01_float_rounding_drift",
+        "defect_type": "displayed_total_override",
+        "override_minor": "3574"
+      },
+      "human_label": "FAIL"
+    }
+  ]
+}

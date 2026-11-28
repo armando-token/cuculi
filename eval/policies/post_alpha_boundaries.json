@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "policy_id": "antropic-post-alpha-boundaries-v1",
+  "description": "Megaplan Section 14 non-goal boundaries, deferred scope entry gates, and forward-compatibility hooks.",
+  "forward_compatibility_hooks": {
+    "package_manifest_format": 1,
+    "sdk_major": 1,
+    "data_compatibility_fields": ["family", "minRead", "writeVersion"],
+    "unknown_csv_columns_column": "source_fields_json"
+  },
+  "deferred_capabilities": [
+    {
+      "id": "local_inventory_quote_tracker",
+      "title": "Local Inventory and Quote Tracker",
+      "alpha_status": "deferred",
+      "entry_gate": "10+ active CSV Review alpha users, <= 5% 14-day crash rate, >= 80% update/rollback success across >= 20 real updates, >= 65% bounded repair recovery"
+    },
+    {
+      "id": "broader_code_generated_apps",
+      "title": "Broader code-generated apps",
+      "alpha_status": "deferred",
+      "entry_gate": "Two verified non-Anthropic Builder routes with >= 88% post-repair acceptance and >= 1.5x cost/token savings vs baseline"
+    },
+    {
+      "id": "full_standalone_native_export",
+      "title": "Full standalone native export",
+      "alpha_status": "deferred",
+      "entry_gate": "Demand from >= 50% of external alpha sharers plus dedicated per-app signing/notarization budget"
+    },
+    {
+      "id": "local_model_onboarding_or_managed_credits",
+      "title": "Local model onboarding or managed credits",
+      "alpha_status": "deferred",
+      "entry_gate": "30-day pilot economics data confirming viable margin and predictable local hardware support bounds"
+    },
+    {
+      "id": "windows_support",
+      "title": "Windows desktop host",
+      "alpha_status": "deferred",
+      "entry_gate": "macOS private alpha gates G1-G8 green for 14 consecutive days plus Windows Authenticode signing pipeline"
+    },
+    {
+      "id": "linux_support",
+      "title": "Linux desktop host",
+      "alpha_status": "deferred",
+      "entry_gate": "macOS private alpha gates G1-G8 green plus AppImage/deb packaging & sandbox policy"
+    },
+    {
+      "id": "read_only_connectors_and_mcp_apps",
+      "title": "Read-only connectors and MCP Apps",
+      "alpha_status": "deferred",
+      "entry_gate": "Explicit capability scoping, SSRF/egress policy review, and zero alpha privacy boundary regressions"
+    },
+    {
+      "id": "duckdb_and_wasi_workers",
+      "title": "DuckDB and background WASI workers",
+      "alpha_status": "deferred",
+      "forbidden_crates": ["wasmtime", "wasmer", "duckdb"],
+      "entry_gate": "Workload demand exceeding 10k-row SQLite limits plus deterministic memory/timeout sandboxing"
+    },
+    {
+      "id": "managed_multi_publisher_updates",
+      "title": "Managed multi-publisher updates (TUF)",
+      "alpha_status": "deferred",
+      "forbidden_crates": ["rust-tuf", "tuf-client"],
+      "entry_gate": "Multi-publisher marketplace launch with key-revocation quorum and hardware-backed root keys"
+    }
+  ]
+}

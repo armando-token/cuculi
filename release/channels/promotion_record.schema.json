@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antropic.apps/schemas/release/promotion_record.schema.json",
+  "title": "Antropic_Apps Section 13 Release Promotion Record",
+  "type": "object",
+  "required": [
+    "classification",
+    "candidate_digest",
+    "artifact_hashes",
+    "supported_hardware",
+    "supported_os",
+    "feature_flags",
+    "reviewer",
+    "decision_date",
+    "outstanding_limitations",
+    "previous_known_good",
+    "rollback_owner",
+    "gates"
+  ],
+  "properties": {
+    "classification": {
+      "type": "string",
+      "enum": [
+        "internal preview",
+        "private alpha approved",
+        "hold for fix",
+        "withdrawn"
+      ]
+    },
+    "candidate_digest": {
+      "type": "string",
+      "minLength": 1
+    },
+    "artifact_hashes": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    },
+    "supported_hardware": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "supported_os": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "feature_flags": {
+      "type": "object"
+    },
+    "reviewer": {
+      "type": "string",
+      "minLength": 1
+    },
+    "decision_date": {
+      "type": "string",
+      "minLength": 1
+    },
+    "outstanding_limitations": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "previous_known_good": {
+      "type": "object",
+      "required": ["version", "digest"],
+      "properties": {
+        "version": { "type": "string", "minLength": 1 },
+        "digest": { "type": "string", "minLength": 1 }
+      }
+    },
+    "rollback_owner": {
+      "type": "string",
+      "minLength": 1
+    },
+    "gates": {
+      "type": "object",
+      "required": ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"],
+      "additionalProperties": false,
+      "properties": {
+        "G1": { "$ref": "#/$defs/gateEvidence" },
+        "G2": { "$ref": "#/$defs/gateEvidence" },
+        "G3": { "$ref": "#/$defs/gateEvidence" },
+        "G4": { "$ref": "#/$defs/gateEvidence" },
+        "G5": { "$ref": "#/$defs/gateEvidence" },
+        "G6": { "$ref": "#/$defs/gateEvidence" },
+        "G7": { "$ref": "#/$defs/gateEvidence" },
+        "G8": { "$ref": "#/$defs/gateEvidence" }
+      }
+    }
+  },
+  "$defs": {
+    "gateEvidence": {
+      "type": "object",
+      "required": ["status", "owner", "evidence"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["pass", "fail", "blocked", "waived"]
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

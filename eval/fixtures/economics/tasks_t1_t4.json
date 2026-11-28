@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "description": "T1-T4 benchmark tasks, work-class budgets, and deterministic acceptance oracles for 180-cell Economics pilot.",
+  "tasks": [
+    {
+      "task_id": "T1",
+      "name": "fresh_csv_review_generation",
+      "work_class": "standard-template",
+      "cap_micro_usd": 60000,
+      "deadline_ms": 90000,
+      "max_calls": 3,
+      "fixture_csv": "csv/golden_3rows.csv",
+      "goal": "Create a CSV Review table with category, amountMinor, status, note and filtered USD sum",
+      "oracle": {
+        "expected_count": 3,
+        "expected_total_minor": "3575",
+        "must_compile": true
+      }
+    },
+    {
+      "task_id": "T2",
+      "name": "incremental_category_filter_and_footer_edit",
+      "work_class": "standard-template",
+      "cap_micro_usd": 60000,
+      "deadline_ms": 90000,
+      "max_calls": 3,
+      "fixture_csv": "csv/golden_3rows.csv",
+      "goal": "Add a Parts category filter and filtered minor-unit footer to existing CSV Review app",
+      "oracle": {
+        "filter_category": "Parts",
+        "expected_filtered_count": 2,
+        "expected_filtered_total_minor": "1575",
+        "base_digest_cas_required": true
+      }
+    },
+    {
+      "task_id": "T3",
+      "name": "multi_view_status_triage_and_export",
+      "work_class": "multi-file-repair",
+      "cap_micro_usd": 150000,
+      "deadline_ms": 180000,
+      "max_calls": 3,
+      "fixture_csv": "csv/invoice_40rows.csv",
+      "goal": "Add multi-view status triage badge and formula-safe CSV export view",
+      "oracle": {
+        "expected_count": 40,
+        "credit_note_preserved": "-15.75",
+        "must_compile": true
+      }
+    },
+    {
+      "task_id": "T4",
+      "name": "seeded_compile_and_layout_repair",
+      "work_class": "multi-file-repair",
+      "cap_micro_usd": 150000,
+      "deadline_ms": 180000,
+      "max_calls": 3,
+      "fixture_csv": "csv/tricky_rfc4180.csv",
+      "goal": "Repair seeded compilation and footer clipping regression without violating allowlist",
+      "oracle": {
+        "max_repair_calls": 3,
+        "allowlist_enforced": true,
+        "zero_regressions": true
+      }
+    }
+  ],
+  "configs": [
+    {
+      "config_id": "gemini-4-hydrogen",
+      "provider": "google",
+      "model": "gemini-4-hydrogen",
+      "service_mode": "cloud"
+    },
+    {
+      "config_id": "gpt-6.2-sol",
+      "provider": "openai",
+      "model": "gpt-6.2-sol",
+      "service_mode": "cloud"
+    },
+    {
+      "config_id": "claude-sonnet-5-5",
+      "provider": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "service_mode": "cloud"
+    },
+    {
+      "config_id": "qwen2.5-coder:3b",
+      "provider": "ollama",
+      "model": "qwen2.5-coder:3b",
+      "service_mode": "local"
+    },
+    {
+      "config_id": "qwen2.5-coder:7b",
+      "provider": "ollama",
+      "model": "qwen2.5-coder:7b",
+      "service_mode": "local"
+    }
+  ],
+  "edit_strategies": [
+    "whole_file",
+    "targeted_patch",
+    "constrained_template"
+  ],
+  "trials_per_cell": 3
+}

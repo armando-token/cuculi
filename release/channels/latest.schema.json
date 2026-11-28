@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antropic.apps/schemas/release/latest.schema.json",
+  "title": "Tauri Host Updater Channel Feed (latest.json)",
+  "type": "object",
+  "required": ["version", "platforms"],
+  "additionalProperties": true,
+  "properties": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "pub_date": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "channel_seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "platforms": {
+      "type": "object",
+      "required": ["darwin-aarch64"],
+      "additionalProperties": {
+        "type": "object",
+        "required": ["url", "signature"],
+        "properties": {
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^https?://.+"
+          },
+          "signature": {
+            "type": "string",
+            "minLength": 1,
+            "not": {
+              "pattern": "^(https?://|/|\\./|\\.\\./)|.*\\.(sig|txt|json)$"
+            }
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    }
+  }
+}
