@@ -2,5 +2,30 @@
   "name": "@antropic/studio",
   "version": "0.1.0",
   "private": true,
-  "description": "Trusted Studio UI placeholder (M5 target)"
+  "type": "module",
+  "description": "Trusted Studio 8-Screen UI for Antropic Apps",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@antropic/app-spec": "workspace:*",
+    "@antropic/component-registry": "workspace:*",
+    "@antropic/sdk": "workspace:*",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.10.0",
+    "@types/node": "^22.13.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.1.4",
+    "playwright": "^1.50.0",
+    "typescript": "~5.9.3",
+    "vite": "~7.3.8",
+    "vitest": "~3.2.7"
+  }
 }

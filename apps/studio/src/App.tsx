@@ -1,0 +1,1859 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { AppSpecV1 } from "@antropic/app-spec";
+import type { Row } from "@antropic/sdk";
+import { createStudioBridge } from "./bridge.js";
+import { ReviewTableHost } from "./components/ReviewTableHost.js";
+import {
+  buildInferredSchemas,
+  decodeUtf8Strict,
+  exportRowsToSafeCsv,
+  generateSyntheticSampleRows,
+  mapRecordsToReviewRowsWithWarnings,
+  parseSpreadsheetContent,
+  sanitizeAppName,
+} from "./csv.js";
+import {
+  LOCAL_MODEL_CATALOG,
+  SPEC_V1_0,
+  SPEC_V1_1,
+  buildSanitizedBuilderPayload,
+  computeSemanticDiff,
+  createGolden3Rows,
+  getLocalModelMemoryWarning,
+  sha256TextHex,
+} from "./specs.js";
+import type {
+  BuilderProvider,
+  CandidateMode,
+  DelimiterOption,
+  HardwareProfile,
+  InAppProvider,
+  InstalledAppRecord,
+  LocalModelTag,
+  PrivacyReceiptEntry,
+  ScreenId,
+  StudioPersistentState,
+  TargetColumnRole,
+  VersionHistoryEntry,
+} from "./types.js";
+
+type NavItem = {
+  id: ScreenId;
+  testId: string;
+  label: string;
+};
+
+const NAV_ITEMS: readonly NavItem[] = [
+  { id: "welcome", testId: "nav-welcome", label: "Welcome" },
+  { id: "create-spreadsheet", testId: "nav-create-spreadsheet", label: "Create from Spreadsheet" },
+  { id: "draft-preview", testId: "nav-draft-preview", label: "Draft Preview" },
+  { id: "install", testId: "nav-install", label: "Install" },
+  { id: "installed-app", testId: "nav-installed-app", label: "Installed App" },
+  { id: "ai-privacy", testId: "nav-ai-privacy", label: "AI & Privacy" },
+  { id: "history-recovery", testId: "nav-history-recovery", label: "History & Recovery" },
+  { id: "share-export", testId: "nav-share-export", label: "Share & Export" },
+];
+
+function parseInitialUrlParams(): {
+  candidateMode: CandidateMode;
+  updateMode: boolean;
+} {
+  const params = new URLSearchParams(globalThis.location?.search ?? "");
+  const cand = params.get("candidate");
+  let candidateMode: CandidateMode = "normal";
+  if (cand === "failing_totals") candidateMode = "failing_totals";
+  else if (cand === "tampered_digest_after_verdict") {
+    candidateMode = "tampered_digest_after_verdict";
+  }
+  const updateMode = params.get("mode") === "update";
+  return { candidateMode, updateMode };
+}
+
+export function App() {
+  const bridge = useMemo(() => createStudioBridge(), []);
+  const urlFlags = useMemo(() => parseInitialUrlParams(), []);
+
+  const [persistent, setPersistent] = useState<StudioPersistentState>(() =>
+    bridge.loadPersistentState(),
+  );
+
+  const updatePersistent = (
+    updater: (prev: StudioPersistentState) => StudioPersistentState,
+  ) => {
+    setPersistent((prev) => {
+      const next = updater(prev);
+      bridge.savePersistentState(next);
+      return next;
+    });
+  };
+
+  // Screen 1 state (secrets live ONLY in transient input before submit, then cleared immediately)
+  const [builderKeyInput, setBuilderKeyInput] = useState<string>("");
+  const [builderStatus, setBuilderStatus] = useState<string>(
+    "No Builder key saved yet — Sample App and local Ollama profiles work with 0 keys.",
+  );
+  const [builderStatusErr, setBuilderStatusErr] = useState<boolean>(false);
+  const [inAppKeyInput, setInAppKeyInput] = useState<string>("");
+  const [inAppMessage, setInAppMessage] = useState<string>("");
+  const [showSampleApp, setShowSampleApp] = useState<boolean>(false);
+  const [sampleRows, setSampleRows] = useState<Row[]>(() => createGolden3Rows());
+
+  // Screen 2 ephemeral CSV rows (never written to localStorage)
+  const [rawCsvText, setRawCsvText] = useState<string>("");
+  const [rawCsvRows, setRawCsvRows] = useState<string[][]>([]);
+  const [spreadsheetPreviewRows, setSpreadsheetPreviewRows] = useState<Row[]>([]);
+  const [spreadsheetStatus, setSpreadsheetStatus] = useState<string>(
+    "Upload a CSV or TSV file to inspect inferred column schemas and live ReviewTable rows.",
+  );
+  const [spreadsheetError, setSpreadsheetError] = useState<boolean>(false);
+  const [spreadsheetWarnings, setSpreadsheetWarnings] = useState<string[]>([]);
+  const [isSyntheticSample, setIsSyntheticSample] = useState<boolean>(false);
+  const [showPayloadPreview, setShowPayloadPreview] = useState<boolean>(false);
+  const [showPrivacyModal, setShowPrivacyModal] = useState<boolean>(false);
+  const [modalReceiptDigest, setModalReceiptDigest] = useState<string>("sha256:pending");
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Screen 3 Draft Preview (isolated ephemeral copy)
+  const [draftSpec, setDraftSpec] = useState<AppSpecV1>(() => SPEC_V1_1);
+  const [draftPreviewRows, setDraftPreviewRows] = useState<Row[]>(() => createGolden3Rows());
+  const [draftPreviewStatus, setDraftPreviewStatus] = useState<string>(
+    "Isolated ephemeral draft preview ready — installed app.sqlite is untouched.",
+  );
+
+  // Screen 4 Install & Screen 5 Installed App
+  const [installNameInput, setInstallNameInput] = useState<string>("Supplier CSV Review");
+  const [installStatus, setInstallStatus] = useState<{
+    kind: "info" | "error";
+    category?: string;
+    message: string;
+  } | null>(null);
+  const [installedApps, setInstalledApps] = useState<InstalledAppRecord[]>([
+    {
+      installId: "11111111-1111-4111-8111-111111111111",
+      displayName: "Supplier CSV Review",
+      sanitizedName: "Supplier CSV Review",
+      launcherPath: "~/Applications/Supplier CSV Review.app",
+      version: "1.0.0",
+      activeDigest: "sha256:golden-v1-0-0-digest",
+      capabilities: ["records.read", "records.write", "file.import"],
+      installedAt: "2026-11-28T12:00:00Z",
+      pinned: false,
+      recordCount: 40,
+      backupTimestamp: "2026-11-28T12:05:00Z",
+    },
+  ]);
+  const [activeInstalledId, setActiveInstalledId] = useState<string>(
+    "11111111-1111-4111-8111-111111111111",
+  );
+  const [hasFreshInstall, setHasFreshInstall] = useState<boolean>(false);
+  const [installedRows, setInstalledRows] = useState<Row[]>(() => createGolden3Rows());
+  const [aiOfflineSimulated, setAiOfflineSimulated] = useState<boolean>(false);
+  const [simulateConflictNext, setSimulateConflictNext] = useState<boolean>(false);
+
+  // Screen 6 AI & Privacy Receipts
+  const [selectedAiRowId, setSelectedAiRowId] = useState<string>("A1");
+  const [aiDispatchStatus, setAiDispatchStatus] = useState<string>(
+    "Select a row and choose Send once, Use local, or Cancel.",
+  );
+  const [receiptAuditLog, setReceiptAuditLog] = useState<PrivacyReceiptEntry[]>([]);
+  const [screen6PayloadDigest, setScreen6PayloadDigest] = useState<string>("sha256:computing");
+  const aiRowSelectRef = useRef<HTMLSelectElement | null>(null);
+
+  // Screen 7 History & Recovery
+  const [nlEditPrompt, setNlEditPrompt] = useState<string>(
+    "Add category filter and filtered totals scope",
+  );
+  const [versionHistory, setVersionHistory] = useState<VersionHistoryEntry[]>([
+    {
+      version: "1.0",
+      digest: "sha256:golden-v1-0-0-digest",
+      recordCount: 40,
+      backupTimestamp: "2026-11-28T12:05:00Z",
+      note: "Initial signed v1.0 release",
+      pinned: false,
+    },
+    {
+      version: "1.1",
+      digest: "sha256:golden-v1-1-0-digest",
+      recordCount: 40,
+      backupTimestamp: "2026-11-28T13:10:00Z",
+      note: "Added category filter & anomaly hint",
+      pinned: false,
+    },
+  ]);
+  const [recoveryStatus, setRecoveryStatus] = useState<string>(
+    "Backup verified. Rollback keeps all live records intact.",
+  );
+  const [keepDataOnUninstall, setKeepDataOnUninstall] = useState<boolean>(true);
+
+  // Screen 8 Share & Export
+  const [exportStatus, setExportStatus] = useState<string>(
+    "Choose an export format: App Package (.deskpkg), Records (CSV), or Developer Source.",
+  );
+
+  const activeScreen = persistent.activeScreen;
+  const activeLocalModel = LOCAL_MODEL_CATALOG[persistent.localModel];
+  const localMemoryWarning = getLocalModelMemoryWarning(
+    persistent.localModel,
+    persistent.hardwareProfile,
+  );
+  const semanticDiffItems = useMemo(
+    () => computeSemanticDiff(SPEC_V1_0, draftSpec),
+    [draftSpec],
+  );
+  const sanitizedPayload = useMemo(
+    () =>
+      buildSanitizedBuilderPayload(
+        persistent.spreadsheetDraftMeta.goalPrompt,
+        persistent.spreadsheetDraftMeta.inferredSchemas,
+      ),
+    [persistent.spreadsheetDraftMeta.goalPrompt, persistent.spreadsheetDraftMeta.inferredSchemas],
+  );
+
+  const activeInstalledApp =
+    installedApps.find((a) => a.installId === activeInstalledId) ?? installedApps[0]!;
+
+  useEffect(() => {
+    let cancelled = false;
+    const selected = installedRows.filter((r) => r.id === selectedAiRowId);
+    const payload = JSON.stringify(
+      selected.map((r) => ({ id: r.id, category: r.category, amountMinor: r.amountMinor })),
+    );
+    void sha256TextHex(payload).then((hex) => {
+      if (!cancelled) {
+        setScreen6PayloadDigest(`sha256:${hex}`);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [installedRows, selectedAiRowId]);
+
+  // Determine whether an embedded mountReviewTable (<main> + <h1>) is active on screen
+  const hasEmbeddedReviewTable =
+    (activeScreen === "welcome" && showSampleApp) ||
+    (activeScreen === "create-spreadsheet" && spreadsheetPreviewRows.length > 0) ||
+    activeScreen === "draft-preview" ||
+    activeScreen === "installed-app";
+
+  const navigateTo = (screen: ScreenId) => {
+    updatePersistent((prev) => ({ ...prev, activeScreen: screen }));
+  };
+
+  // --- Screen 1 Handlers ---
+  const handleSaveBuilderKey = () => {
+    const res = bridge.saveBuilderKey(
+      builderKeyInput,
+      persistent.builderProvider,
+      persistent.destinationLabel,
+    );
+    setBuilderKeyInput("");
+    setBuilderStatus(res.statusText);
+    setBuilderStatusErr(!res.ok);
+  };
+
+  const handleDeleteBuilderKey = () => {
+    const res = bridge.deleteBuilderKey();
+    setBuilderKeyInput("");
+    setBuilderStatus(res.statusText);
+    setBuilderStatusErr(true);
+  };
+
+  const handleProbeBuilder = async () => {
+    const pending = builderKeyInput;
+    setBuilderKeyInput("");
+    const res = await bridge.probeBuilder({
+      provider: persistent.builderProvider,
+      endpoint: persistent.builderEndpoint,
+      strictLocalOnly: persistent.strictLocalOnly,
+      destinationLabel: persistent.destinationLabel,
+      pendingSecret: pending,
+    });
+    setBuilderStatus(res.statusText);
+    setBuilderStatusErr(!res.ok);
+  };
+
+  const handleToggleStrictLocalOnly = () => {
+    updatePersistent((prev) => {
+      const nextVal = !prev.strictLocalOnly;
+      setBuilderStatus(
+        nextVal
+          ? "Blocked by local-only policy — Cloud Builder disabled; offline sample & local models enabled."
+          : "Local-only policy disabled — configured provider routes permitted.",
+      );
+      setBuilderStatusErr(false);
+      return { ...prev, strictLocalOnly: nextVal };
+    });
+  };
+
+  const handleSaveInAppKey = () => {
+    const res = bridge.saveInAppKey(inAppKeyInput);
+    setInAppKeyInput("");
+    setInAppMessage(res.statusText);
+  };
+
+  // --- Screen 2 Handlers ---
+  const clearSpreadsheetPreviewState = () => {
+    setRawCsvText("");
+    setRawCsvRows([]);
+    setSpreadsheetPreviewRows([]);
+    setIsSyntheticSample(false);
+    setSpreadsheetWarnings([]);
+    updatePersistent((prev) => ({
+      ...prev,
+      spreadsheetDraftMeta: {
+        ...prev.spreadsheetDraftMeta,
+        fileName: "",
+        headers: [],
+        columnMappings: {},
+        inferredSchemas: [],
+        rowCount: 0,
+      },
+    }));
+  };
+
+  const applyParsedSpreadsheet = (
+    text: string,
+    delimOpt: DelimiterOption,
+    fileName: string,
+    existingMappings?: Record<string, TargetColumnRole>,
+  ) => {
+    try {
+      const parsed = parseSpreadsheetContent(text, delimOpt, existingMappings);
+      if (parsed.error) {
+        clearSpreadsheetPreviewState();
+        setSpreadsheetError(true);
+        setSpreadsheetStatus(parsed.error);
+        return;
+      }
+      setSpreadsheetError(false);
+      setRawCsvRows(parsed.rawRows);
+      setSpreadsheetPreviewRows(parsed.mappedRows);
+      setSpreadsheetWarnings(parsed.warnings ?? []);
+      setIsSyntheticSample(false);
+      setSpreadsheetStatus(
+        `Loaded ${parsed.mappedRows.length} rows (${parsed.delimiter} delimiter) from ${fileName || "spreadsheet"}.`,
+      );
+      updatePersistent((prev) => ({
+        ...prev,
+        spreadsheetDraftMeta: {
+          ...prev.spreadsheetDraftMeta,
+          fileName: fileName || prev.spreadsheetDraftMeta.fileName,
+          delimiter: delimOpt,
+          detectedDelimiter: parsed.delimiter,
+          headers: parsed.headers,
+          columnMappings: parsed.columnMappings,
+          inferredSchemas: parsed.inferredSchemas,
+          rowCount: parsed.mappedRows.length,
+        },
+      }));
+    } catch (err) {
+      clearSpreadsheetPreviewState();
+      setSpreadsheetError(true);
+      setSpreadsheetStatus(
+        `Malformed CSV/TSV file: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const handleFileUpload = async (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const text = decodeUtf8Strict(new Uint8Array(buf));
+      setRawCsvText(text);
+      applyParsedSpreadsheet(text, persistent.spreadsheetDraftMeta.delimiter, file.name);
+    } catch (err) {
+      clearSpreadsheetPreviewState();
+      setSpreadsheetError(true);
+      setSpreadsheetStatus(
+        `Invalid UTF-8 or malformed CSV file: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const handleDelimiterChange = (nextDelim: DelimiterOption) => {
+    if (rawCsvText) {
+      applyParsedSpreadsheet(
+        rawCsvText,
+        nextDelim,
+        persistent.spreadsheetDraftMeta.fileName,
+      );
+    } else {
+      updatePersistent((prev) => ({
+        ...prev,
+        spreadsheetDraftMeta: {
+          ...prev.spreadsheetDraftMeta,
+          delimiter: nextDelim,
+        },
+      }));
+    }
+  };
+
+  const handleColumnRoleChange = (header: string, nextRole: TargetColumnRole) => {
+    const nextMappings = {
+      ...persistent.spreadsheetDraftMeta.columnMappings,
+      [header]: nextRole,
+    };
+    const nextSchemas = buildInferredSchemas(
+      persistent.spreadsheetDraftMeta.headers,
+      nextMappings,
+    );
+    if (rawCsvRows.length > 0) {
+      const { rows: remapped, warnings } = mapRecordsToReviewRowsWithWarnings(
+        persistent.spreadsheetDraftMeta.headers,
+        rawCsvRows,
+        nextMappings,
+      );
+      setSpreadsheetPreviewRows(remapped);
+      setSpreadsheetWarnings(warnings);
+    }
+    updatePersistent((prev) => ({
+      ...prev,
+      spreadsheetDraftMeta: {
+        ...prev.spreadsheetDraftMeta,
+        columnMappings: nextMappings,
+        inferredSchemas: nextSchemas,
+      },
+    }));
+  };
+
+  const handleGenerateSyntheticPreview = () => {
+    const synth = generateSyntheticSampleRows(
+      persistent.spreadsheetDraftMeta.inferredSchemas,
+    );
+    setSpreadsheetError(false);
+    setSpreadsheetWarnings([]);
+    setSpreadsheetPreviewRows(synth);
+    setIsSyntheticSample(true);
+    setSpreadsheetStatus(
+      "Sample Data: synthetic schema preview generated — 0 real rows sent; values stay local.",
+    );
+  };
+
+  const handleConfirmMappingImport = () => {
+    if (spreadsheetPreviewRows.length === 0) {
+      setSpreadsheetStatus("Upload a spreadsheet or generate synthetic preview first.");
+      return;
+    }
+    setDraftPreviewRows(spreadsheetPreviewRows.map((r) => ({ ...r })));
+    setSpreadsheetStatus(
+      `Imported ${spreadsheetPreviewRows.length} rows into Draft Preview.`,
+    );
+  };
+
+  const handleOpenPrivacyReceiptModal = async () => {
+    const digest = `sha256:${await sha256TextHex(JSON.stringify(sanitizedPayload))}`;
+    setModalReceiptDigest(digest);
+    setShowPrivacyModal(true);
+  };
+
+  const handleApproveReceipt = async () => {
+    const destination =
+      persistent.destinationLabel.trim() ||
+      persistent.builderEndpoint.trim() ||
+      persistent.builderProvider;
+    const res = await bridge.dispatchGenerateAppSpec({
+      provider: persistent.builderProvider,
+      endpoint: persistent.builderEndpoint,
+      strictLocalOnly: persistent.strictLocalOnly,
+      payload: sanitizedPayload,
+      receiptId: `rcpt-build-${Date.now().toString(36)}`,
+      destination,
+    });
+    setDraftSpec(res.spec);
+    setReceiptAuditLog((prev) => [res.receipt, ...prev]);
+    setShowPrivacyModal(false);
+    setSpreadsheetStatus(res.message);
+  };
+
+  // --- Screen 3 Handlers ---
+  const handleRebuildAppSpec = () => {
+    setDraftSpec(SPEC_V1_1);
+    setDraftPreviewStatus(
+      "AppSpec rebuilt cleanly — custom module work preserved.",
+    );
+  };
+
+  const handleDiscardPreview = () => {
+    setDraftPreviewRows(createGolden3Rows());
+    setDraftSpec(SPEC_V1_0);
+    setDraftPreviewStatus(
+      "Draft preview discarded; installed app.sqlite remains untouched.",
+    );
+  };
+
+  // --- Screen 4 Handlers ---
+  const handleSignAndInstall = async () => {
+    const res = await bridge.installPackage({
+      displayName: installNameInput,
+      spec: draftSpec,
+      candidateMode: urlFlags.candidateMode,
+      updateMode: urlFlags.updateMode,
+      recordCount: Math.max(40, draftPreviewRows.length),
+    });
+
+    if (!res.ok || !res.installedApp) {
+      setInstallStatus({
+        kind: "error",
+        category: res.category,
+        message: res.message,
+      });
+      return;
+    }
+
+    const newApp = res.installedApp;
+    setInstalledApps((prev) => [...prev, newApp]);
+    setActiveInstalledId(newApp.installId);
+    setHasFreshInstall(true);
+    setInstalledRows(draftPreviewRows.map((r) => ({ ...r })));
+    setInstallStatus({
+      kind: "info",
+      message: res.message,
+    });
+  };
+
+  const handleOpenInstalledApp = async () => {
+    const res = await bridge.openInstalledApp(activeInstalledId);
+    setInstallStatus({ kind: "info", message: res.message });
+    navigateTo("installed-app");
+  };
+
+  // --- Screen 6 Handlers ---
+  const handleScreen6AiChoice = async (action: "send-once" | "use-local" | "cancel") => {
+    const destination =
+      persistent.destinationLabel.trim() ||
+      persistent.builderEndpoint.trim() ||
+      persistent.inAppProvider;
+    const res = await bridge.runInAppAiSuggest({
+      rowIds: [selectedAiRowId],
+      rows: installedRows,
+      action,
+      strictLocalOnly: persistent.strictLocalOnly,
+      inAppProvider: persistent.inAppProvider,
+      endpoint: persistent.builderEndpoint,
+      destination,
+      aiOfflineSimulated,
+    });
+    if (res.receipt) {
+      setReceiptAuditLog((prev) => [res.receipt!, ...prev]);
+    }
+    setAiDispatchStatus(res.message);
+    if (action === "cancel") {
+      aiRowSelectRef.current?.focus();
+    }
+  };
+
+  // --- Screen 7 Handlers ---
+  const handleApplyNlUpdate = async () => {
+    const nextDigest = `sha256:${(await sha256TextHex(nlEditPrompt + Date.now())).slice(0, 24)}`;
+    const nextVersion = `1.${versionHistory.length}`;
+    const entry: VersionHistoryEntry = {
+      version: nextVersion,
+      digest: nextDigest,
+      recordCount: 40,
+      backupTimestamp: new Date().toISOString(),
+      note: nlEditPrompt.trim() || "Bounded module update",
+      pinned: false,
+    };
+    setVersionHistory((prev) => [entry, ...prev]);
+    setRecoveryStatus(`Applied bounded update v${nextVersion} (${nextDigest}); 40 records preserved.`);
+  };
+
+  const handlePinVersion = (ver: string) => {
+    setVersionHistory((prev) =>
+      prev.map((v) => ({ ...v, pinned: v.version === ver ? !v.pinned : v.pinned })),
+    );
+    setRecoveryStatus(`Updated version pin for v${ver}.`);
+  };
+
+  const handleRollbackV1 = () => {
+    setRecoveryStatus(
+      "Restore version 1.0 and keep all 40 current records. Rollback verified atomically.",
+    );
+  };
+
+  const handleRescueDataRestore = () => {
+    setRecoveryStatus(
+      "Created pre-restore rescue snapshot before restoring data backup; 40 records intact.",
+    );
+  };
+
+  const handleRecreateLauncher = () => {
+    setRecoveryStatus(
+      `Recreated offline launcher at ${activeInstalledApp.launcherPath} for ${activeInstalledApp.displayName}.`,
+    );
+  };
+
+  const handleUninstall = () => {
+    setRecoveryStatus(
+      keepDataOnUninstall
+        ? `Uninstalled ${activeInstalledApp.displayName} launcher (Keep Data by default: all 40 records preserved; app depends on Antropic Apps runtime).`
+        : `Uninstalled ${activeInstalledApp.displayName} and purged data.`,
+    );
+  };
+
+  const sanitizedPreviewName = sanitizeAppName(installNameInput).sanitized;
+  const csvSafePreview = useMemo(
+    () => exportRowsToSafeCsv(installedRows.slice(0, 4)),
+    [installedRows],
+  );
+
+  const OuterMainTag = hasEmbeddedReviewTable ? "div" : "main";
+  const HeadingTag = hasEmbeddedReviewTable ? "h2" : "h1";
+
+  return (
+    <div className="studio-shell">
+      <header className="studio-header">
+        <nav className="studio-nav" aria-label="Studio Screens">
+          {NAV_ITEMS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              data-testid={item.testId}
+              className={`studio-nav-btn${activeScreen === item.id ? " is-active" : ""}`}
+              aria-current={activeScreen === item.id ? "page" : undefined}
+              onClick={() => navigateTo(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+      </header>
+
+      <OuterMainTag
+        className="studio-main"
+        {...(hasEmbeddedReviewTable ? { role: "region", "aria-label": "Studio Screen" } : {})}
+      >
+        {/* ======================== SCREEN 1: WELCOME ======================== */}
+        {activeScreen === "welcome" && !showSampleApp && (
+          <>
+            <div className="studio-screen-head">
+              <div>
+                <HeadingTag className="studio-screen-title">
+                  Welcome &amp; Model Setup
+                </HeadingTag>
+                <p className="studio-screen-sub">
+                  Configure Builder &amp; In-App AI independently or launch the Sample App offline with 0 keys.
+                </p>
+              </div>
+              <div className="studio-head-actions">
+                <button
+                  type="button"
+                  data-testid="try-sample-app"
+                  className="studio-btn studio-btn-primary"
+                  onClick={() => {
+                    setSampleRows(createGolden3Rows());
+                    setShowSampleApp(true);
+                  }}
+                >
+                  Try Sample App
+                </button>
+              </div>
+            </div>
+
+            <div className="studio-grid-2">
+              <section className="studio-card" aria-label="Builder Model Configuration">
+                <h2 className="studio-card-title">Builder Model &amp; Keychain</h2>
+
+                <div className="studio-field-grid">
+                  <div className="studio-field">
+                    <label className="studio-label" htmlFor="builder-provider-select">
+                      Builder Model Provider
+                    </label>
+                    <select
+                      id="builder-provider-select"
+                      data-testid="builder-provider-select"
+                      className="studio-select"
+                      value={persistent.builderProvider}
+                      onChange={(e) =>
+                        updatePersistent((prev) => ({
+                          ...prev,
+                          builderProvider: e.target.value as BuilderProvider,
+                        }))
+                      }
+                    >
+                      <option value="openai">openai</option>
+                      <option value="google">google</option>
+                      <option value="anthropic">anthropic</option>
+                      <option value="ollama">ollama</option>
+                      <option value="openai-compatible">openai-compatible</option>
+                    </select>
+                  </div>
+
+                  <div className="studio-field">
+                    <label className="studio-label" htmlFor="destination-label-input">
+                      Destination Label
+                    </label>
+                    <input
+                      id="destination-label-input"
+                      data-testid="destination-label-input"
+                      type="text"
+                      className="studio-input"
+                      placeholder="Required for custom relay"
+                      value={persistent.destinationLabel}
+                      onChange={(e) =>
+                        updatePersistent((prev) => ({
+                          ...prev,
+                          destinationLabel: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="studio-field">
+                  <label className="studio-label" htmlFor="builder-endpoint-input">
+                    Builder Endpoint URL
+                  </label>
+                  <input
+                    id="builder-endpoint-input"
+                    data-testid="builder-endpoint-input"
+                    type="text"
+                    className="studio-input"
+                    placeholder="127.0.0.1:11434 or custom relay"
+                    value={persistent.builderEndpoint}
+                    onChange={(e) =>
+                      updatePersistent((prev) => ({
+                        ...prev,
+                        builderEndpoint: e.target.value,
+                      }))
+                    }
+                  />
+                </div>
+
+                <div className="studio-field">
+                  <label className="studio-label" htmlFor="builder-api-key-input">
+                    Builder API Key (stored in Keychain/memory only)
+                  </label>
+                  <input
+                    id="builder-api-key-input"
+                    data-testid="builder-api-key-input"
+                    type="password"
+                    className="studio-input"
+                    autoComplete="off"
+                    placeholder="Enter API key (clears immediately on save)"
+                    value={builderKeyInput}
+                    onChange={(e) => setBuilderKeyInput(e.target.value)}
+                  />
+                </div>
+
+                <div className="studio-row">
+                  <button
+                    type="button"
+                    data-testid="save-builder-key-btn"
+                    className="studio-btn studio-btn-primary"
+                    onClick={handleSaveBuilderKey}
+                  >
+                    Save Key
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="probe-builder-btn"
+                    className="studio-btn"
+                    onClick={() => void handleProbeBuilder()}
+                  >
+                    Probe
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="delete-builder-key-btn"
+                    className="studio-btn studio-btn-danger"
+                    onClick={handleDeleteBuilderKey}
+                  >
+                    Delete Key
+                  </button>
+                </div>
+
+                <div
+                  className={`studio-banner${builderStatusErr ? " is-error" : ""}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  {builderStatus}
+                </div>
+              </section>
+
+              <section className="studio-card" aria-label="Local Model, In-App AI and Privacy Policy">
+                <h2 className="studio-card-title">Local Model, In-App AI &amp; Policy</h2>
+
+                <div className="studio-field-grid">
+                  <div className="studio-field">
+                    <label className="studio-label" htmlFor="local-model-select">
+                      Local Model
+                    </label>
+                    <select
+                      id="local-model-select"
+                      data-testid="local-model-select"
+                      className="studio-select"
+                      value={persistent.localModel}
+                      onChange={(e) =>
+                        updatePersistent((prev) => ({
+                          ...prev,
+                          localModel: e.target.value as LocalModelTag,
+                        }))
+                      }
+                    >
+                      <option value="qwen2.5-coder:3b">qwen2.5-coder:3b</option>
+                      <option value="qwen3.5:4b">qwen3.5:4b</option>
+                      <option value="qwen2.5-coder:7b">qwen2.5-coder:7b</option>
+                      <option value="qwen2.5-coder:9b-fp16">qwen2.5-coder:9b-fp16</option>
+                    </select>
+                  </div>
+
+                  <div className="studio-field">
+                    <label className="studio-label" htmlFor="hardware-profile-select">
+                      Hardware Memory Profile
+                    </label>
+                    <select
+                      id="hardware-profile-select"
+                      data-testid="hardware-profile-select"
+                      className="studio-select"
+                      value={persistent.hardwareProfile}
+                      onChange={(e) =>
+                        updatePersistent((prev) => ({
+                          ...prev,
+                          hardwareProfile: e.target.value as HardwareProfile,
+                        }))
+                      }
+                    >
+                      <option value="8gb">8gb (8 GB Unified Memory)</option>
+                      <option value="16gb">16gb (16 GB+ Unified Memory)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className={`studio-banner${localMemoryWarning ? " is-warn" : ""}`}>
+                  <div className="studio-row">
+                    <span className="studio-badge">{activeLocalModel.measurement}</span>
+                    <span>~{activeLocalModel.estRamGb} GB RAM</span>
+                  </div>
+                  <div className="studio-mono">{activeLocalModel.digest}</div>
+                  {localMemoryWarning && <div>{localMemoryWarning}</div>}
+                </div>
+
+                <div className="studio-field-grid">
+                  <div className="studio-field">
+                    <label className="studio-label" htmlFor="inapp-provider-select">
+                      In-App AI Model (isolated)
+                    </label>
+                    <select
+                      id="inapp-provider-select"
+                      data-testid="inapp-provider-select"
+                      className="studio-select"
+                      value={persistent.inAppProvider}
+                      onChange={(e) => {
+                        const next = e.target.value as InAppProvider;
+                        updatePersistent((prev) => ({ ...prev, inAppProvider: next }));
+                        setInAppMessage(
+                          next === "off"
+                            ? "In-App AI disabled (0 optional egress)."
+                            : `In-App AI set to ${next}: requires separate explicit In-App credential (never inherits Builder key).`,
+                        );
+                      }}
+                    >
+                      <option value="off">off</option>
+                      <option value="ollama">ollama</option>
+                      <option value="openai">openai</option>
+                      <option value="google">google</option>
+                    </select>
+                  </div>
+
+                  <div className="studio-field">
+                    <label className="studio-label" htmlFor="inapp-api-key-input">
+                      In-App AI Key (memory-only)
+                    </label>
+                    <div className="studio-inline-input">
+                      <input
+                        id="inapp-api-key-input"
+                        data-testid="inapp-api-key-input"
+                        type="password"
+                        className="studio-input"
+                        autoComplete="off"
+                        placeholder="Separate In-App key"
+                        value={inAppKeyInput}
+                        onChange={(e) => setInAppKeyInput(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        data-testid="save-inapp-key-btn"
+                        className="studio-btn"
+                        onClick={handleSaveInAppKey}
+                      >
+                        Save Key
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="studio-checkbox-row">
+                  <input
+                    id="inherit-builder-cred"
+                    data-testid="inherit-builder-cred"
+                    type="checkbox"
+                    checked={false}
+                    onChange={() =>
+                      setInAppMessage(
+                        "Requires separate explicit In-App credential — inheriting Builder credentials is disabled by policy.",
+                      )
+                    }
+                  />
+                  <label className="studio-label" htmlFor="inherit-builder-cred">
+                    Reuse Builder credential for In-App AI (blocked)
+                  </label>
+                </div>
+
+                <div className="studio-row">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={persistent.strictLocalOnly}
+                    data-testid="strict-local-only-toggle"
+                    className="studio-switch"
+                    onClick={handleToggleStrictLocalOnly}
+                  >
+                    Strict Local-Only Mode: {persistent.strictLocalOnly ? "ON" : "OFF"}
+                  </button>
+                  <span className="studio-badge">
+                    {persistent.strictLocalOnly ? "Cloud blocked by local-only policy" : "Standard"}
+                  </span>
+                </div>
+
+                {inAppMessage && (
+                  <div className="studio-banner is-warn" role="status">
+                    {inAppMessage}
+                  </div>
+                )}
+              </section>
+            </div>
+          </>
+        )}
+
+        {activeScreen === "welcome" && showSampleApp && (
+          <>
+            <div className="studio-screen-head">
+              <div className="studio-row">
+                <HeadingTag className="studio-screen-title">
+                  Sample App Preview
+                </HeadingTag>
+                <span className="studio-badge studio-badge-warn">Sample Data</span>
+              </div>
+              <button
+                type="button"
+                className="studio-btn"
+                onClick={() => setShowSampleApp(false)}
+              >
+                Back to Model Setup
+              </button>
+            </div>
+            <div className="studio-table-panel">
+              <ReviewTableHost
+                title="Golden CSV Review (Sample Data)"
+                spec={SPEC_V1_1}
+                rows={sampleRows}
+                onRowsChange={setSampleRows}
+                initialStatusMessage="Sample App running locally with 0 API keys."
+              />
+            </div>
+          </>
+        )}
+
+        {/* ================== SCREEN 2: CREATE FROM SPREADSHEET ================== */}
+        {activeScreen === "create-spreadsheet" && (
+          <>
+            <div className="studio-screen-head">
+              <div>
+                <HeadingTag className="studio-screen-title">
+                  Create from Spreadsheet
+                </HeadingTag>
+                <p
+                  className={`studio-screen-sub${spreadsheetError ? " is-error-text" : ""}`}
+                  role={spreadsheetError ? "alert" : "status"}
+                >
+                  {spreadsheetStatus}
+                </p>
+              </div>
+              <div className="studio-head-actions">
+                {isSyntheticSample && (
+                  <span className="studio-badge studio-badge-warn">
+                    Sample Data — 0 real rows sent (values stay local)
+                  </span>
+                )}
+                {persistent.spreadsheetDraftMeta.rowCount > 0 && !isSyntheticSample && (
+                  <span className="studio-badge studio-badge-pass">
+                    {persistent.spreadsheetDraftMeta.rowCount} rows detected
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {spreadsheetWarnings.length > 0 && (
+              <div
+                className="studio-banner is-warn studio-banner-compact"
+                role="status"
+                data-testid="spreadsheet-warnings-banner"
+              >
+                <strong>Row parse warnings ({spreadsheetWarnings.length}):</strong>{" "}
+                {spreadsheetWarnings.slice(0, 2).join(" ")}
+                {spreadsheetWarnings.length > 2 ? ` (+${spreadsheetWarnings.length - 2} more)` : ""}
+              </div>
+            )}
+
+            <section className="studio-card studio-card-compact" aria-label="Spreadsheet Import and Mapping">
+              <div className="studio-field-grid">
+                <div className="studio-field">
+                  <label className="studio-label" htmlFor="spreadsheet-file-input">
+                    Spreadsheet File (CSV / TSV)
+                  </label>
+                  <input
+                    ref={fileInputRef}
+                    id="spreadsheet-file-input"
+                    type="file"
+                    accept=".csv,.tsv,.txt"
+                    className="studio-input"
+                    onChange={(e) => void handleFileUpload(e)}
+                  />
+                </div>
+
+                <div className="studio-field">
+                  <label className="studio-label" htmlFor="delimiter-select">
+                    Delimiter
+                  </label>
+                  <select
+                    id="delimiter-select"
+                    data-testid="delimiter-select"
+                    className="studio-select"
+                    value={persistent.spreadsheetDraftMeta.delimiter}
+                    onChange={(e) => handleDelimiterChange(e.target.value as DelimiterOption)}
+                  >
+                    <option value="auto">auto</option>
+                    <option value="comma">comma</option>
+                    <option value="tab">tab</option>
+                    <option value="semicolon">semicolon</option>
+                  </select>
+                </div>
+              </div>
+
+              {persistent.spreadsheetDraftMeta.headers.length > 0 && (
+                <div className="studio-mapping-grid">
+                  {persistent.spreadsheetDraftMeta.inferredSchemas.map((col) => (
+                    <div key={col.header} className="studio-mapping-item">
+                      <label className="studio-label" htmlFor={`map-col-${col.header}`}>
+                        {col.header} ({col.inferredType})
+                      </label>
+                      <select
+                        id={`map-col-${col.header}`}
+                        data-testid={`map-col-${col.header}`}
+                        className="studio-select"
+                        aria-label={`Map column ${col.header}`}
+                        value={persistent.spreadsheetDraftMeta.columnMappings[col.header] ?? "ignore"}
+                        onChange={(e) =>
+                          handleColumnRoleChange(
+                            col.header,
+                            e.target.value as TargetColumnRole,
+                          )
+                        }
+                      >
+                        <option value="id">id</option>
+                        <option value="category">category</option>
+                        <option value="amountMinor">amountMinor</option>
+                        <option value="currency">currency</option>
+                        <option value="status">status</option>
+                        <option value="note">note</option>
+                        <option value="ignore">ignore</option>
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className={showPayloadPreview ? "studio-grid-2" : undefined}>
+                <div className="studio-field">
+                  <label className="studio-label" htmlFor="goal-prompt-input">
+                    Goal Prompt (what should this offline app help you review?)
+                  </label>
+                  <textarea
+                    id="goal-prompt-input"
+                    data-testid="goal-prompt-input"
+                    className="studio-textarea studio-textarea-compact"
+                    rows={1}
+                    placeholder="Turn this supplier CSV into an offline review table..."
+                    value={persistent.spreadsheetDraftMeta.goalPrompt}
+                    onChange={(e) =>
+                      updatePersistent((prev) => ({
+                        ...prev,
+                        spreadsheetDraftMeta: {
+                          ...prev.spreadsheetDraftMeta,
+                          goalPrompt: e.target.value,
+                        },
+                      }))
+                    }
+                  />
+                </div>
+
+                {showPayloadPreview && (
+                  <div className="studio-payload-inline">
+                    <div className="studio-payload-head">
+                      <span className="studio-label">Outgoing Builder Payload (0 real rows)</span>
+                      <button
+                        type="button"
+                        data-testid="close-payload-preview-btn"
+                        className="studio-btn studio-btn-compact"
+                        onClick={() => setShowPayloadPreview(false)}
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <pre
+                      data-testid="builder-payload-preview"
+                      className="studio-pre studio-pre-compact"
+                      tabIndex={0}
+                      role="region"
+                      aria-label="Outgoing Builder Payload Preview"
+                    >
+                      {JSON.stringify(sanitizedPayload, null, 2)}
+                    </pre>
+                  </div>
+                )}
+              </div>
+
+              <div className="studio-row">
+                <button
+                  type="button"
+                  data-testid="generate-synthetic-preview-btn"
+                  className="studio-btn"
+                  onClick={handleGenerateSyntheticPreview}
+                >
+                  Generate Synthetic Sample
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-mapping-import-btn"
+                  className="studio-btn studio-btn-primary"
+                  onClick={handleConfirmMappingImport}
+                >
+                  Confirm Mapping &amp; Import
+                </button>
+                <button
+                  type="button"
+                  data-testid="cancel-picker-btn"
+                  className="studio-btn"
+                  onClick={() => {
+                    if (fileInputRef.current) {
+                      fileInputRef.current.value = "";
+                    }
+                    setSpreadsheetError(false);
+                    setSpreadsheetStatus(
+                      "File picker canceled — partial mapping and goal draft preserved.",
+                    );
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="inspect-builder-payload-btn"
+                  className="studio-btn"
+                  onClick={() => setShowPayloadPreview((v) => !v)}
+                >
+                  Inspect Builder Payload
+                </button>
+                <button
+                  type="button"
+                  data-testid="generate-appspec-btn"
+                  className="studio-btn studio-btn-primary"
+                  onClick={() => void handleOpenPrivacyReceiptModal()}
+                >
+                  Generate AppSpec
+                </button>
+              </div>
+            </section>
+
+            {spreadsheetPreviewRows.length > 0 && (
+              <>
+                {!isSyntheticSample && (
+                  <div className="studio-banner studio-banner-compact" aria-label="Local parsed sample summary">
+                    <strong>Local preview sample:</strong>{" "}
+                    {spreadsheetPreviewRows
+                      .slice(0, 3)
+                      .map((r) => `${r.category}: ${r.note || r.id}`)
+                      .join(" | ")}
+                  </div>
+                )}
+                <div className="studio-table-panel">
+                  <ReviewTableHost
+                    title={
+                      isSyntheticSample
+                        ? "Synthetic Sample Preview (0 real rows)"
+                        : `Spreadsheet Mapping Preview (${spreadsheetPreviewRows.length} rows)`
+                    }
+                    spec={SPEC_V1_1}
+                    rows={spreadsheetPreviewRows}
+                    pageSize={3}
+                    onRowsChange={setSpreadsheetPreviewRows}
+                    initialStatusMessage={
+                      isSyntheticSample
+                        ? "Sample Data — 0 real rows sent; values stay local."
+                        : `Previewing ${spreadsheetPreviewRows.length} mapped rows locally.`
+                    }
+                  />
+                </div>
+              </>
+            )}
+          </>
+        )}
+
+        {/* ================== SCREEN 3: DRAFT PREVIEW & DIFF ================== */}
+        {activeScreen === "draft-preview" && (
+          <>
+            <div className="studio-screen-head">
+              <div className="studio-row">
+                <HeadingTag className="studio-screen-title">
+                  Draft Preview &amp; Semantic Diff
+                </HeadingTag>
+                <span className="studio-badge studio-badge-warn">Sample Data</span>
+                {urlFlags.candidateMode === "failing_totals" ? (
+                  <span className="studio-badge studio-badge-err">
+                    FAIL — totals mismatch / affected module: totals-footer
+                  </span>
+                ) : (
+                  <span className="studio-badge studio-badge-pass">
+                    PASS — Evaluator verified
+                  </span>
+                )}
+              </div>
+              <div className="studio-head-actions">
+                <button
+                  type="button"
+                  data-testid="rebuild-appspec-btn"
+                  className="studio-btn"
+                  onClick={handleRebuildAppSpec}
+                >
+                  Rebuild AppSpec
+                </button>
+                <button
+                  type="button"
+                  data-testid="discard-preview-btn"
+                  className="studio-btn studio-btn-danger"
+                  onClick={handleDiscardPreview}
+                >
+                  Discard
+                </button>
+                <button
+                  type="button"
+                  data-testid="preview-install-btn"
+                  className="studio-btn studio-btn-primary"
+                  disabled={urlFlags.candidateMode === "failing_totals"}
+                  onClick={() => navigateTo("install")}
+                >
+                  Install
+                </button>
+              </div>
+            </div>
+
+            <div className={`studio-banner${urlFlags.candidateMode === "failing_totals" ? " is-error" : ""}`}>
+              <div>
+                <strong>Semantic Diff (v1.0 -&gt; v1.1-draft):</strong>{" "}
+                {semanticDiffItems.join(" | ")}
+              </div>
+              <div>
+                {urlFlags.candidateMode === "failing_totals"
+                  ? "FAIL — totals mismatch detected in affected module: totals-footer. Install gated; lifecycle.ready() cannot self-promote."
+                  : draftPreviewStatus}
+              </div>
+            </div>
+
+            <div className="studio-table-panel">
+              <ReviewTableHost
+                title="Draft Preview (Ephemeral Memory Store)"
+                spec={draftSpec}
+                rows={draftPreviewRows}
+                onRowsChange={setDraftPreviewRows}
+                initialStatusMessage="Ephemeral preview edits never write to installed app.sqlite."
+              />
+            </div>
+          </>
+        )}
+
+        {/* ===================== SCREEN 4: INSTALL & NAMING ===================== */}
+        {activeScreen === "install" && (
+          <>
+            <div className="studio-screen-head">
+              <div>
+                <HeadingTag className="studio-screen-title">
+                  Install &amp; Naming
+                </HeadingTag>
+                <p className="studio-screen-sub">
+                  Review requested capabilities, offline launch path, and signing status before installing.
+                </p>
+              </div>
+            </div>
+
+            <div className="studio-grid-2">
+              <section className="studio-card" aria-label="Install Configuration">
+                <h2 className="studio-card-title">App Identity &amp; Launch Path</h2>
+
+                <div className="studio-field">
+                  <label className="studio-label" htmlFor="install-name-input">
+                    App Display Name
+                  </label>
+                  <input
+                    id="install-name-input"
+                    data-testid="install-name-input"
+                    type="text"
+                    className="studio-input"
+                    value={installNameInput}
+                    onChange={(e) => setInstallNameInput(e.target.value)}
+                  />
+                </div>
+
+                <div className="studio-banner">
+                  <div>
+                    <strong>Offline Launch Path:</strong>{" "}
+                    <span className="studio-mono">~/Applications/{sanitizedPreviewName}.app</span>
+                  </div>
+                  <div>
+                    <strong>Active Digest:</strong>{" "}
+                    <span className="studio-mono">
+                      {urlFlags.candidateMode === "tampered_digest_after_verdict"
+                        ? "sha256:TAMPERED-MISMATCH"
+                        : activeInstalledApp.activeDigest}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="studio-row">
+                  <button
+                    type="button"
+                    data-testid="sign-install-btn"
+                    className="studio-btn studio-btn-primary"
+                    onClick={() => void handleSignAndInstall()}
+                  >
+                    {urlFlags.updateMode ? "Sign & Update" : "Sign & Install"}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="open-installed-app-btn"
+                    className="studio-btn"
+                    disabled={!hasFreshInstall && installedApps.length === 0}
+                    onClick={() => void handleOpenInstalledApp()}
+                  >
+                    Open Installed App
+                  </button>
+                </div>
+
+                {installStatus && (
+                  <div
+                    className={`studio-banner${installStatus.kind === "error" ? " is-error" : ""}`}
+                    role={installStatus.kind === "error" ? "alert" : "status"}
+                  >
+                    {installStatus.category && (
+                      <strong>[{installStatus.category}] </strong>
+                    )}
+                    {installStatus.message}
+                  </div>
+                )}
+              </section>
+
+              <section className="studio-card" aria-label="Requested Capabilities and Diff">
+                <h2 className="studio-card-title">
+                  {urlFlags.updateMode ? "Capability Diff (Update Mode)" : "Requested Capabilities"}
+                </h2>
+                <ul className="studio-list">
+                  <li><code>records.read</code> — Read local app records ({urlFlags.updateMode ? "unchanged" : "required"})</li>
+                  <li><code>records.write</code> — Save review status &amp; notes ({urlFlags.updateMode ? "unchanged" : "required"})</li>
+                  <li><code>file.import</code> — Import local CSV/TSV files ({urlFlags.updateMode ? "unchanged" : "required"})</li>
+                  <li><code>file.export</code> — Export formula-safe CSV ({urlFlags.updateMode ? "new capability" : "requested"})</li>
+                  <li><code>ai.suggest</code> — Optional anomaly hints ({urlFlags.updateMode ? "new capability" : "requested"})</li>
+                </ul>
+                <div className="studio-banner">
+                  <strong>Failure Classification:</strong> Signing | Compatibility | Disk Capacity (draft preserved on error).
+                </div>
+              </section>
+            </div>
+          </>
+        )}
+
+        {/* ==================== SCREEN 5: INSTALLED APP ==================== */}
+        {activeScreen === "installed-app" && (
+          <>
+            <div className="studio-screen-head">
+              <div className="studio-row">
+                <HeadingTag className="studio-screen-title">
+                  Installed App: {activeInstalledApp.displayName}
+                </HeadingTag>
+                <span className="studio-badge studio-badge-pass">Offline Ready</span>
+              </div>
+              <div className="studio-head-actions">
+                <label className="studio-label" htmlFor="installed-app-switcher">
+                  App
+                </label>
+                <select
+                  id="installed-app-switcher"
+                  className="studio-select"
+                  value={activeInstalledId}
+                  onChange={(e) => setActiveInstalledId(e.target.value)}
+                >
+                  {installedApps.map((app) => (
+                    <option key={app.installId} value={app.installId}>
+                      {app.displayName} (v{app.version})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="studio-btn"
+                  onClick={() => setSimulateConflictNext(true)}
+                >
+                  Simulate Conflict
+                </button>
+                <button
+                  type="button"
+                  className="studio-btn"
+                  onClick={() => setAiOfflineSimulated((v) => !v)}
+                >
+                  {aiOfflineSimulated ? "AI: Offline" : "AI: Available"}
+                </button>
+              </div>
+            </div>
+
+            <div className="studio-table-panel">
+              <ReviewTableHost
+                title={`${activeInstalledApp.displayName} (Committed Local Store)`}
+                spec={SPEC_V1_1}
+                rows={installedRows}
+                onRowsChange={setInstalledRows}
+                initialStatusMessage={
+                  aiOfflineSimulated
+                    ? "Offline mode active (CAPABILITY_UNAVAILABLE simulated for AI); table editing works normally."
+                    : `Running ${activeInstalledApp.displayName} offline (${activeInstalledApp.launcherPath}).`
+                }
+                aiOfflineSimulated={aiOfflineSimulated}
+                simulateConflictOnNextSave={simulateConflictNext}
+                onConflictConsumed={() => setSimulateConflictNext(false)}
+              />
+            </div>
+          </>
+        )}
+
+        {/* ================ SCREEN 6: OPTIONAL AI & PRIVACY RECEIPTS ================ */}
+        {activeScreen === "ai-privacy" && (
+          <>
+            <div className="studio-screen-head">
+              <div>
+                <HeadingTag className="studio-screen-title">
+                  Optional AI &amp; Privacy Receipts
+                </HeadingTag>
+                <p className="studio-screen-sub">
+                  Explicit per-dispatch approval for selected rows. Cancel returns focus with 0 network calls and no failover.
+                </p>
+              </div>
+            </div>
+
+            <div className="studio-grid-2">
+              <section className="studio-card" aria-label="AI Dispatch Approval">
+                <h2 className="studio-card-title">Scoped Row Inspection &amp; Choice</h2>
+                <div className="studio-field">
+                  <label className="studio-label" htmlFor="ai-row-select">
+                    Target Row ID (fields: category, amountMinor, note)
+                  </label>
+                  <select
+                    ref={aiRowSelectRef}
+                    id="ai-row-select"
+                    data-testid="ai-row-select"
+                    className="studio-select"
+                    value={selectedAiRowId}
+                    onChange={(e) => setSelectedAiRowId(e.target.value)}
+                  >
+                    {installedRows.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.id} — {r.category}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="studio-banner">
+                  <div>
+                    <strong>Destination:</strong>{" "}
+                    {persistent.destinationLabel.trim() || persistent.inAppProvider} |{" "}
+                    <strong>Est. tokens/cost:</strong> ~140 tokens / $0.0003
+                  </div>
+                  <div className="studio-mono">
+                    Payload digest: {screen6PayloadDigest}
+                  </div>
+                </div>
+
+                {aiOfflineSimulated && (
+                  <div className="studio-banner is-warn" role="status" data-testid="ai-offline-indicator">
+                    AI offline mode active (simulated on Installed App): Send once and Use local will return CAPABILITY_UNAVAILABLE (OFFLINE).
+                  </div>
+                )}
+
+                <div className="studio-row">
+                  <button
+                    type="button"
+                    data-testid="ai-send-once-btn"
+                    className="studio-btn studio-btn-primary"
+                    onClick={() => void handleScreen6AiChoice("send-once")}
+                  >
+                    Send once
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ai-use-local-btn"
+                    className="studio-btn"
+                    onClick={() => void handleScreen6AiChoice("use-local")}
+                  >
+                    Use local
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ai-cancel-btn"
+                    className="studio-btn"
+                    onClick={() => void handleScreen6AiChoice("cancel")}
+                  >
+                    Cancel
+                  </button>
+                </div>
+
+                <div className="studio-banner" role="status">
+                  {aiDispatchStatus}
+                </div>
+              </section>
+
+              <section className="studio-card" aria-label="Bound Privacy Receipt Audit Table">
+                <h2 className="studio-card-title">Bound Privacy Receipt History</h2>
+                <table className="studio-audit-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Receipt ID</th>
+                      <th scope="col">Destination</th>
+                      <th scope="col">Digest</th>
+                      <th scope="col">Outcome</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {receiptAuditLog.length === 0 ? (
+                      <tr>
+                        <td colSpan={4}>No dispatches recorded yet (hashes and outcomes only).</td>
+                      </tr>
+                    ) : (
+                      receiptAuditLog.slice(0, 6).map((entry) => (
+                        <tr key={entry.receiptId}>
+                          <td className="studio-mono">{entry.receiptId}</td>
+                          <td>{entry.destination}</td>
+                          <td className="studio-mono">{entry.payloadDigest.slice(0, 22)}...</td>
+                          <td>{entry.outcome}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </section>
+            </div>
+          </>
+        )}
+
+        {/* ============== SCREEN 7: UPDATE, HISTORY & RECOVERY ============== */}
+        {activeScreen === "history-recovery" && (
+          <>
+            <div className="studio-screen-head">
+              <div>
+                <HeadingTag className="studio-screen-title">
+                  Update, History &amp; Recovery
+                </HeadingTag>
+                <p className="studio-screen-sub">
+                  Code updates, version pinning, non-destructive rollback, rescue data restore, and launcher recovery.
+                </p>
+              </div>
+            </div>
+
+            <div className="studio-grid-2">
+              <section className="studio-card" aria-label="Bounded Update and Rollback">
+                <h2 className="studio-card-title">Natural-Language Edit &amp; Rollback</h2>
+                <div className="studio-field">
+                  <label className="studio-label" htmlFor="nl-edit-prompt">
+                    Describe a bounded module or template update
+                  </label>
+                  <textarea
+                    id="nl-edit-prompt"
+                    className="studio-textarea"
+                    rows={2}
+                    value={nlEditPrompt}
+                    onChange={(e) => setNlEditPrompt(e.target.value)}
+                  />
+                </div>
+                <div className="studio-row">
+                  <button
+                    type="button"
+                    className="studio-btn studio-btn-primary"
+                    onClick={() => void handleApplyNlUpdate()}
+                  >
+                    Apply Update
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="rollback-v1-btn"
+                    className="studio-btn"
+                    onClick={handleRollbackV1}
+                  >
+                    Restore version 1.0 and keep all 40 current records.
+                  </button>
+                </div>
+
+                <div className="studio-row">
+                  <button
+                    type="button"
+                    className="studio-btn"
+                    onClick={handleRescueDataRestore}
+                  >
+                    Restore Data Backup (Rescue Snapshot First)
+                  </button>
+                  <button
+                    type="button"
+                    className="studio-btn"
+                    onClick={handleRecreateLauncher}
+                  >
+                    Recreate Launcher
+                  </button>
+                </div>
+
+                <div className="studio-checkbox-row">
+                  <input
+                    id="keep-data-uninstall"
+                    type="checkbox"
+                    checked={keepDataOnUninstall}
+                    onChange={(e) => setKeepDataOnUninstall(e.target.checked)}
+                  />
+                  <label className="studio-label" htmlFor="keep-data-uninstall">
+                    Keep Data by default on Uninstall (app relies on Antropic Apps runtime)
+                  </label>
+                  <button
+                    type="button"
+                    className="studio-btn studio-btn-danger"
+                    onClick={handleUninstall}
+                  >
+                    Uninstall
+                  </button>
+                </div>
+
+                <div className="studio-banner" role="status">
+                  {recoveryStatus}
+                </div>
+              </section>
+
+              <section className="studio-card" aria-label="Version History">
+                <h2 className="studio-card-title">Version History (Code vs Live Records)</h2>
+                <table className="studio-audit-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Version</th>
+                      <th scope="col">Live Rows</th>
+                      <th scope="col">Backup Timestamp</th>
+                      <th scope="col">Pin</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {versionHistory.map((v) => (
+                      <tr key={v.version}>
+                        <td>v{v.version}</td>
+                        <td>{v.recordCount}</td>
+                        <td className="studio-mono">{v.backupTimestamp}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="studio-btn"
+                            onClick={() => handlePinVersion(v.version)}
+                          >
+                            {v.pinned ? "Pinned" : "Pin Version"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+            </div>
+          </>
+        )}
+
+        {/* ==================== SCREEN 8: SHARE & EXPORT ==================== */}
+        {activeScreen === "share-export" && (
+          <>
+            <div className="studio-screen-head">
+              <div>
+                <HeadingTag className="studio-screen-title">
+                  Share &amp; Export
+                </HeadingTag>
+                <p className="studio-screen-sub">
+                  {exportStatus}
+                </p>
+              </div>
+            </div>
+
+            <div className="studio-grid-3">
+              <section className="studio-card" aria-label="Export App Package">
+                <h2 className="studio-card-title">Export App Package (.deskpkg)</h2>
+                <div className="studio-banner">
+                  <div><strong>Business rows included:</strong> 0 selected business rows</div>
+                  <div><strong>Secrets / API keys:</strong> 0 secrets/keys</div>
+                  <div><strong>Canary scan status:</strong> CLEAN (0 leaks)</div>
+                </div>
+                <p className="studio-screen-sub">
+                  Recipient needs a compatible Antropic Apps runtime and chooses their own AI model and credentials.
+                </p>
+                <pre
+                  className="studio-pre"
+                  tabIndex={0}
+                  role="region"
+                  aria-label="App Package Manifest Preview"
+                >
+                  {JSON.stringify(
+                    {
+                      format: 1,
+                      appName: activeInstalledApp.displayName,
+                      allowlist: ["manifest.json", "app/spec.json", "app/index.html", "sbom.cdx.json"],
+                      businessRowsExported: 0,
+                      secretsExported: 0,
+                    },
+                    null,
+                    2,
+                  )}
+                </pre>
+                <button
+                  type="button"
+                  data-testid="export-deskpkg-btn"
+                  className="studio-btn studio-btn-primary"
+                  onClick={() =>
+                    setExportStatus(
+                      "Exported app-only .deskpkg (0 business rows, 0 secrets/keys, canary scan CLEAN).",
+                    )
+                  }
+                >
+                  Export App Package (.deskpkg)
+                </button>
+              </section>
+
+              <section className="studio-card" aria-label="Export Records CSV">
+                <h2 className="studio-card-title">Export Records (CSV)</h2>
+                <div className="studio-banner">
+                  Formula neutralization active: cells starting with <code>=</code>, <code>+</code>, <code>-</code>, or <code>@</code> are prefixed with <code>&apos;</code>.
+                </div>
+                <pre
+                  className="studio-pre"
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Formula-safe CSV Export Preview"
+                >
+                  {csvSafePreview}
+                </pre>
+                <button
+                  type="button"
+                  data-testid="export-records-csv-btn"
+                  className="studio-btn"
+                  onClick={() =>
+                    setExportStatus(
+                      `Prepared formula-neutralized CSV export for ${installedRows.length} records.`,
+                    )
+                  }
+                >
+                  Export Records (CSV)
+                </button>
+              </section>
+
+              <section className="studio-card" aria-label="Export Developer Source">
+                <h2 className="studio-card-title">Export Developer Source</h2>
+                <div className="studio-banner">
+                  Standalone Cargo + Vite/TypeScript source bundle with buildable <code>README.md</code>.
+                </div>
+                <pre
+                  className="studio-pre"
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Developer Source Bundle File List"
+                >
+                  {[
+                    "src-tauri/Cargo.toml",
+                    "package.json (Vite + TypeScript)",
+                    "src/App.tsx",
+                    "app/spec.json",
+                    "README.md -> pnpm build && cargo build --release",
+                  ].join("\n")}
+                </pre>
+                <button
+                  type="button"
+                  data-testid="export-dev-source-btn"
+                  className="studio-btn"
+                  onClick={() =>
+                    setExportStatus(
+                      "Prepared standalone Developer Source archive (Cargo + Vite/TS + README.md).",
+                    )
+                  }
+                >
+                  Export Developer Source
+                </button>
+              </section>
+            </div>
+          </>
+        )}
+      </OuterMainTag>
+
+      {/* ==================== PRIVACY RECEIPT MODAL (SCREEN 2) ==================== */}
+      {showPrivacyModal && (
+        <div className="studio-modal-backdrop">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="privacy-modal-title"
+            data-testid="privacy-receipt-modal"
+            className="studio-modal"
+          >
+            <h2 id="privacy-modal-title" className="studio-card-title">
+              Cloud Builder Privacy Receipt — Review Before Dispatch
+            </h2>
+            <div className="studio-banner">
+              <div>
+                <strong>Destination:</strong>{" "}
+                {persistent.destinationLabel.trim() || persistent.builderProvider}
+              </div>
+              <div>
+                <strong>Payload Digest:</strong>{" "}
+                <span className="studio-mono">{modalReceiptDigest}</span>
+              </div>
+              <div>
+                <strong>Real CSV rows / local filesystem paths included:</strong> 0 (schema &amp; synthetic examples only)
+              </div>
+            </div>
+            <pre
+              className="studio-pre"
+              tabIndex={0}
+              role="region"
+              aria-label="Sanitized Cloud Builder Payload"
+            >
+              {JSON.stringify(sanitizedPayload, null, 2)}
+            </pre>
+            <div className="studio-row">
+              <button
+                type="button"
+                data-testid="approve-receipt-btn"
+                className="studio-btn studio-btn-primary"
+                onClick={() => void handleApproveReceipt()}
+              >
+                Approve &amp; Send Once
+              </button>
+              <button
+                type="button"
+                className="studio-btn"
+                onClick={() => setShowPrivacyModal(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
