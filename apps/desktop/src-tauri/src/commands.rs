@@ -9645,6 +9645,7 @@ mod tests {
             while std::time::Instant::now() < deadline {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
                         let mut buf = [0u8; 16384];
                         let n = stream.read(&mut buf).unwrap_or(0);
