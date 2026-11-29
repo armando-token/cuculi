@@ -191,6 +191,41 @@ def inspect_bundle_and_codesign(bundle_or_bin: Path) -> Dict[str, Any]:
     }
 
 
+def _contains_flag_pair(args_str: str, flag: str, value: str) -> bool:
+    for needle in (f"{flag} {value}", f"{flag}={value}"):
+        start = 0
+        while True:
+            idx = args_str.find(needle, start)
+            if idx < 0:
+                break
+            before_ok = idx == 0 or args_str[idx - 1].isspace()
+            after_pos = idx + len(needle)
+            after_ok = after_pos == len(args_str) or args_str[after_pos].isspace()
+            if before_ok and after_ok:
+                return True
+            start = idx + len(needle)
+    return False
+
+
+def _args_match_guest_install(
+    args_str: str,
+    install_id: str,
+    expected_process: str = "antropic-desktop",
+) -> bool:
+    exe_part = args_str.split(" --", 1)[0].strip()
+    exe_name = Path(exe_part).name if exe_part else ""
+    exe_ok = (
+        exe_name == expected_process
+        or exe_part == expected_process
+        or exe_part.endswith(f"/{expected_process}")
+    )
+    return (
+        exe_ok
+        and _contains_flag_pair(args_str, "--mode", "guest")
+        and _contains_flag_pair(args_str, "--install-id", install_id)
+    )
+
+
 def observe_app(
     *,
     install_id: Optional[str] = None,
@@ -202,24 +237,39 @@ def observe_app(
     ps_procs = list_ps_processes(expected_process)
     if install_id:
         matching_ps = [
-            p for p in ps_procs if install_id in p["args"] and "--mode guest" in p["args"]
+            p
+            for p in ps_procs
+            if _args_match_guest_install(p["args"], install_id, expected_process=expected_process)
         ]
     else:
         matching_ps = ps_procs
 
-    target_pids = {p["pid"] for p in matching_ps}
+    target_pids = sorted({int(p["pid"]) for p in matching_ps})
+    target_pid_set = set(target_pids)
     probe = run_swift_probe(
-        pid=next(iter(target_pids)) if len(target_pids) == 1 else None,
+        pid=target_pids[0] if len(target_pids) == 1 else None,
         ax_dump=ax_dump and len(target_pids) == 1,
     )
     probe_procs = [
-        p for p in probe.get("processes", []) if (not target_pids or p["pid"] in target_pids)
+        p for p in probe.get("processes", []) if (not target_pid_set or p["pid"] in target_pid_set)
     ]
     probe_wins = [
-        w for w in probe.get("windows", []) if (not target_pids or w["ownerPID"] in target_pids)
+        w for w in probe.get("windows", []) if (not target_pid_set or w["ownerPID"] in target_pid_set)
     ]
+    onscreen_windows = [
+        w for w in probe_wins if w.get("layer") == 0 and w.get("isOnscreen") is True
+    ]
+    is_focused = bool(
+        target_pids
+        and probe.get("frontmostPID") in target_pid_set
+        and any(p.get("isActive") is True for p in probe_procs)
+    )
 
     bundle_info = inspect_bundle_and_codesign(bundle_path) if bundle_path else None
+    bundle_install_id_matched = True
+    if bundle_info is not None and install_id is not None:
+        plist_iid = (bundle_info.get("info_plist") or {}).get("AntropicInstallId")
+        bundle_install_id_matched = bool(bundle_info.get("ok")) and (plist_iid == install_id)
 
     title_matched = True
     if expected_title is not None:
@@ -229,11 +279,21 @@ def observe_app(
         title_matched = any(expected_title in t for t in win_titles)
 
     return {
-        "ok": bool(probe.get("ok")) and (not install_id or len(matching_ps) > 0) and title_matched,
+        "ok": (
+            bool(probe.get("ok"))
+            and (not install_id or len(matching_ps) > 0)
+            and title_matched
+            and bundle_install_id_matched
+        ),
         "ax_trusted": bool(probe.get("axTrusted")),
         "frontmost_pid": probe.get("frontmostPID"),
         "frontmost_bundle_id": probe.get("frontmostBundleID"),
+        "session_screen_locked": probe.get("frontmostBundleID") == "com.apple.loginwindow",
         "install_id": install_id,
+        "target_pids": target_pids,
+        "is_focused": is_focused,
+        "onscreen_windows": onscreen_windows,
+        "bundle_install_id_matched": bundle_install_id_matched,
         "expected_title": expected_title,
         "title_matched": title_matched,
         "ps_matches": matching_ps,
@@ -252,6 +312,14 @@ def run_self_test() -> int:
     assert isinstance(snap.get("axTrusted"), bool)
     assert isinstance(snap.get("processes"), list) and len(snap["processes"]) > 0
     assert isinstance(snap.get("windows"), list) and len(snap["windows"]) > 0
+    assert isinstance(snap["windows"][0].get("zOrder"), int), snap["windows"][0]
+
+    iid_sample = "11111111-2222-4333-8444-555555555555"
+    assert _args_match_guest_install(f"/tmp/Studio.app/Contents/MacOS/antropic-desktop --mode guest --install-id {iid_sample}", iid_sample)
+    assert _args_match_guest_install(f"antropic-desktop --mode=guest --install-id={iid_sample} --data-root /tmp/d", iid_sample)
+    assert not _args_match_guest_install(f"/usr/bin/python3 --mode guest --install-id {iid_sample}", iid_sample)
+    assert not _args_match_guest_install(f"/tmp/antropic-desktop --mode studio --install-id {iid_sample}", iid_sample)
+    assert not _args_match_guest_install(f"/tmp/antropic-desktop --mode guest --install-id {iid_sample}0", iid_sample)
 
     studio_app = REPO_ROOT / "target" / "aarch64-apple-darwin" / "release" / "bundle" / "macos" / "Studio.app"
     if studio_app.is_dir():

@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from eval.e2e.fixtures.holdout_gen import generate_holdout
 from eval.observers.evidence_schema import build_case_evidence
-from eval.observers.mac_window_observer import observe_app
+from eval.observers.mac_window_observer import observe_app, run_swift_probe
 from eval.observers.network_observer import analyze_network_logs, scan_for_secrets_and_canaries
 from eval.observers.registry_observer import (
     inspect_install,
@@ -324,18 +324,57 @@ def run_q03(case_dir: Path, run_id: str, lane: str = "controlled-provider") -> D
             res = run_proc(g_cmd, env=env, timeout=30)
             combined = res.stdout + "\n" + res.stderr
             leaked = secret_tok in combined
+            s_net = analyze_network_logs(ai_logs=[log_p], canaries=[secret_tok])
+            calls = int(s_net["ai_call_count"])
+            calls_ok = (calls == 1) if scen in ("http-401", "invalid-json", "ok-json") else (1 <= calls <= 2)
             events.append({
                 "name": f"provider_failure_{scen}",
-                "ok": (res.returncode != 0) and (not leaked),
+                "ok": (res.returncode != 0) and (not leaked) and s_net["ok"] and calls_ok,
                 "returncode": res.returncode,
                 "secret_leaked": leaked,
+                "ai_calls": calls,
             })
 
     reg = inspect_install(data_root, iid)
     obs_dig = reg.get("active_digest")
     events.append({"name": "prior_app_unchanged", "ok": obs_dig == prior_digest, "active_digest": obs_dig})
+
+    reservations = [
+        r for r in reg.get("budget_ledger", [])
+        if r.get("install_id") == iid and r.get("entry_kind") == "reservation"
+    ]
+    released = [r for r in reservations if r.get("status") == "RELEASED" and r.get("settled_micro_usd") == 0]
+    settled = [r for r in reservations if r.get("status") == "SETTLED" and (r.get("settled_micro_usd") or 0) > 0]
+    still_reserved = [r for r in reservations if r.get("status") == "RESERVED"]
+    avail_res = run_proc([str(router), "budget-available", "--app-id", iid], env=env)
+    try:
+        avail_micro = int(avail_res.stdout.strip()) if avail_res.returncode == 0 else -1
+    except ValueError:
+        avail_micro = -1
+    expected_avail = 500000 - sum(int(r["settled_micro_usd"]) for r in settled)
+    events.append({
+        "name": "budget_ledger_bounded_and_reconciled",
+        "ok": (
+            len(reservations) == 5
+            and len(released) == 4
+            and len(settled) == 1
+            and len(still_reserved) == 0
+            and avail_res.returncode == 0
+            and avail_micro == expected_avail
+        ),
+        "reservations": len(reservations),
+        "released": len(released),
+        "settled": len(settled),
+        "available_micro_usd": avail_micro,
+        "expected_available_micro_usd": expected_avail,
+    })
+
     net_res = analyze_network_logs(ai_logs=ai_logs, canaries=[secret_tok])
-    events.append({"name": "network_observer_no_leaks", "ok": net_res["ok"], "ai_calls": net_res["ai_call_count"]})
+    events.append({
+        "name": "network_observer_no_leaks",
+        "ok": net_res["ok"] and 5 <= net_res["ai_call_count"] <= 10,
+        "ai_calls": net_res["ai_call_count"],
+    })
 
     artifacts = [
         write_artifact_json(art_dir / "q03_registry.json", reg),
@@ -574,6 +613,27 @@ def run_q08(case_dir: Path, run_id: str, lane: str = "instrumented-native", stud
         artifacts.append(str(drv_out))
 
     l2_reg = inspect_install(Path(l2_env["ANTROPIC_DATA_ROOT"]))
+    events.append({
+        "name": "l2_operation_id_replay_and_conflict",
+        "ok": (
+            drv_json.get("replay_same_install_id") is True
+            and drv_json.get("replay_conflict_rejected") is True
+            and l2_reg.get("install_count") == 1
+        ),
+        "install_count": l2_reg.get("install_count"),
+        "operation_id": drv_json.get("operation_id_used"),
+    })
+
+    rust_replay = run_proc([
+        "cargo", "test", "-p", "antropic-desktop", "--features", "e2e", "--locked", "--lib",
+        "commands::tests::studio_install_idempotent_replay_conflict_bootstrap_and_records_readback",
+        "--", "--exact",
+    ], env=env, timeout=180)
+    events.append({
+        "name": "rust_studio_install_operation_id_replay",
+        "ok": rust_replay.returncode == 0 and "1 passed" in rust_replay.stdout,
+    })
+
     iid = l2_reg["install"]["install_id"] if l2_reg.get("install") else None
     obs_dig = l2_reg.get("active_digest")
     exp_dig = None
@@ -632,38 +692,140 @@ def run_q09(case_dir: Path, run_id: str, lane: str = "instrumented-native") -> D
         {"name": "collision_safe_bundles_distinct", "ok": iid_a != iid_b and ln_a["ok"] and ln_b["ok"] and ln_a["bundle_path"] != ln_b["bundle_path"]},
     ]
 
-    # Launch guest A for real external process & window observation
-    proc = subprocess.Popen(
-        [str(desktop_e2e), "--mode", "guest", "--install-id", iid_a, "--data-root", str(data_root)],
+    # Launch BOTH App B and App A concurrently via bundle launchers, focus App A while both are open
+    proc_b = subprocess.Popen(
+        [str(ln_b["executable_path"]), "--host-bin", str(desktop_e2e), "--data-root", str(data_root)],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    obs_res: Dict[str, Any] = {}
+    proc_a: Optional[subprocess.Popen] = None
+    obs_b: Dict[str, Any] = {}
+    obs_a: Dict[str, Any] = {}
+    focus_doc: Dict[str, Any] = {}
+    focus_rc = -1
+    observed_pids: set[int] = set()
     try:
-        deadline = time.monotonic() + 10.0
-        while time.monotonic() < deadline:
-            obs_res = observe_app(install_id=iid_a, bundle_path=Path(ln_a["bundle_path"]))
-            if obs_res.get("ps_matches"):
+        deadline_b = time.monotonic() + 12.0
+        while time.monotonic() < deadline_b:
+            obs_b = observe_app(install_id=iid_b, bundle_path=Path(ln_b["bundle_path"]))
+            for p in obs_b.get("target_pids", []):
+                observed_pids.add(int(p))
+            if obs_b.get("target_pids") and obs_b.get("onscreen_windows"):
                 break
             time.sleep(0.25)
-        sib_obs = observe_app(install_id=iid_b)
-        events.append({"name": "external_os_observer_matches_app_a", "ok": bool(obs_res.get("ps_matches")) and len(sib_obs.get("ps_matches") or []) == 0})
+
+        proc_a = subprocess.Popen(
+            [str(ln_a["executable_path"]), "--host-bin", str(desktop_e2e), "--data-root", str(data_root)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        deadline_a = time.monotonic() + 12.0
+        while time.monotonic() < deadline_a:
+            obs_a = observe_app(install_id=iid_a, bundle_path=Path(ln_a["bundle_path"]))
+            for p in obs_a.get("target_pids", []):
+                observed_pids.add(int(p))
+            if obs_a.get("target_pids") and obs_a.get("onscreen_windows"):
+                break
+            time.sleep(0.25)
+
+        focus_a2 = art_dir / "q09_focus_a2.json"
+        art_dir.mkdir(parents=True, exist_ok=True)
+        focus_res = run_proc(
+            [
+                str(ln_a["executable_path"]),
+                "--focus-report", str(focus_a2),
+                "--host-bin", str(desktop_e2e),
+                "--data-root", str(data_root),
+            ],
+            env=env,
+            timeout=20,
+        )
+        focus_rc = focus_res.returncode
+        focus_doc = json.loads(focus_a2.read_text(encoding="utf-8")) if focus_a2.is_file() else {}
+
+        deadline_foc = time.monotonic() + 5.0
+        while time.monotonic() < deadline_foc:
+            obs_a = observe_app(install_id=iid_a, bundle_path=Path(ln_a["bundle_path"]))
+            obs_b = observe_app(install_id=iid_b, bundle_path=Path(ln_b["bundle_path"]))
+            for p in obs_a.get("target_pids", []) + obs_b.get("target_pids", []):
+                observed_pids.add(int(p))
+            if obs_a.get("is_focused") and not obs_b.get("is_focused"):
+                break
+            time.sleep(0.2)
+
+        pids_a = obs_a.get("target_pids") or []
+        pids_b = obs_b.get("target_pids") or []
+        wins_a = obs_a.get("onscreen_windows") or []
+        wins_b = obs_b.get("onscreen_windows") or []
+        snap_both = run_swift_probe()
+        snap_wins_a = [
+            w for w in snap_both.get("windows", [])
+            if pids_a and w.get("ownerPID") in pids_a and w.get("layer") == 0 and w.get("isOnscreen")
+        ]
+        snap_wins_b = [
+            w for w in snap_both.get("windows", [])
+            if pids_b and w.get("ownerPID") in pids_b and w.get("layer") == 0 and w.get("isOnscreen")
+        ]
+        win_nums_a = {w.get("windowNumber") for w in wins_a}
+        win_nums_b = {w.get("windowNumber") for w in wins_b}
+        distinct_windows = bool(win_nums_a and win_nums_b and win_nums_a.isdisjoint(win_nums_b))
+        z_ok = bool(
+            snap_wins_a
+            and snap_wins_b
+            and min(w["zOrder"] for w in snap_wins_a) < min(w["zOrder"] for w in snap_wins_b)
+        )
+        screen_locked = bool(obs_a.get("session_screen_locked"))
+        focus_state_ok = (obs_b.get("is_focused") is False) and (
+            screen_locked or (obs_a.get("is_focused") is True and z_ok)
+        )
+        focus_ok = (
+            focus_rc == 0
+            and focus_doc.get("focusedExisting") is True
+            and len(pids_a) == 1
+            and len(pids_b) == 1
+            and pids_a[0] != pids_b[0]
+            and focus_doc.get("pid") == pids_a[0]
+            and obs_a.get("bundle_install_id_matched") is True
+            and obs_b.get("bundle_install_id_matched") is True
+            and distinct_windows
+            and focus_state_ok
+        )
+        events.append({
+            "name": "external_os_observer_matches_app_a",
+            "ok": focus_ok,
+            "pids_a": pids_a,
+            "pids_b": pids_b,
+            "distinct_windows": distinct_windows,
+            "a_focused": obs_a.get("is_focused"),
+            "b_focused": obs_b.get("is_focused"),
+            "session_screen_locked": screen_locked,
+            "z_order_a_front": z_ok,
+            "focus_report": focus_doc,
+        })
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=3)
+        for pid in sorted(observed_pids):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        for pr in (proc_a, proc_b):
+            if pr is not None:
+                pr.terminate()
+                try:
+                    pr.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pr.kill()
+                    pr.wait(timeout=3)
 
     # Verify launcher identity resolution via bundle Info.plist AntropicInstallId (no CLI --install-id)
     lv_out = art_dir / "q09_verify_identity.json"
     art_dir.mkdir(parents=True, exist_ok=True)
-    lv = run_proc([str(ln_a["executable_path"]), "--verify-identity", str(lv_out), "--data-root", str(data_root)], env=env)
+    lv = run_proc([str(ln_a["executable_path"]), "--verify-identity", str(lv_out), "--host-bin", str(desktop_e2e), "--data-root", str(data_root)], env=env)
     lv_doc = json.loads(lv_out.read_text(encoding="utf-8")) if lv_out.is_file() else {}
     events.append({"name": "launcher_verify_identity", "ok": lv.returncode == 0 and lv_doc.get("installId") == iid_a})
-    artifacts = [write_artifact_json(art_dir / "q09_observer.json", {"launcher_a": ln_a, "launcher_b": ln_b, "os_obs_a": obs_res})]
+    artifacts = [write_artifact_json(art_dir / "q09_observer.json", {"launcher_a": ln_a, "launcher_b": ln_b, "os_obs_a": obs_a, "os_obs_b": obs_b, "focus_report": focus_doc})]
     ok = all(e["ok"] for e in events)
     return _finish_case(
         case_id="Q09", run_id=run_id, lane=lane, provider_mode="none",
@@ -1060,6 +1222,43 @@ def run_q18(case_dir: Path, run_id: str, lane: str = "instrumented-native") -> D
     run_proc([str(broker), "records-update", "--install-id", iid, "--id", r06_id, "--expected-revision", "0", "--note", "LATER_EDIT_AT_RISK", "--operation-id", "q18-edit"], env=env)
     after_edit = inspect_app_db(app_db, record_selector="R06")
 
+    # Cancel restore (confirm=false) in Studio UI & Rust host -> 0 DB/backup changes
+    backups_dir = data_root / "apps" / iid / "backups"
+    pre_cancel_sha = sha256_file(app_db)
+    pre_cancel_backups = sorted(p.name for p in backups_dir.iterdir()) if backups_dir.is_dir() else []
+    l2_cancel_out = art_dir / "q18_l2_cancel.json"
+    dist = REPO_ROOT / "apps" / "studio" / "dist"
+    l2_cancel_ok = True
+    if (dist / "index.html").is_file():
+        l2_c = run_proc([
+            "node", str(REPO_ROOT / "eval" / "q_suite" / "q_l2_studio_driver.mjs"),
+            "--mode", "q18",
+            "--studio-dist", str(dist),
+            "--work-dir", str(case_dir),
+            "--data-root", str(data_root),
+            "--apps-dir", str(Path(env["HOME"]) / "Applications"),
+            "--out-json", str(l2_cancel_out),
+        ], env=env, timeout=120)
+        l2_c_json = json.loads(l2_cancel_out.read_text(encoding="utf-8")) if l2_cancel_out.is_file() else {}
+        l2_cancel_ok = l2_c.returncode == 0 and bool(l2_c_json.get("ok"))
+    else:
+        l2_cancel_ok = False
+
+    rust_cancel = run_proc([
+        "cargo", "test", "-p", "antropic-desktop", "--features", "e2e", "--locked", "--lib",
+        "commands::tests::m5_f18_f19_f20_update_cas_rollback_restore_pin_and_uninstall",
+        "--", "--exact",
+    ], env=env, timeout=180)
+    post_cancel_db = inspect_app_db(app_db, record_selector="R06")
+    post_cancel_backups = sorted(p.name for p in backups_dir.iterdir()) if backups_dir.is_dir() else []
+    cancel_zero_changes = (
+        l2_cancel_ok
+        and post_cancel_db["records_content_digest"] == after_edit["records_content_digest"]
+        and post_cancel_db["selected_record"]["revision"] == 1
+        and post_cancel_backups == pre_cancel_backups
+        and sha256_file(app_db) == pre_cancel_sha
+    )
+
     # Confirmed restore -> creates rescue snapshot containing LATER_EDIT_AT_RISK, restores checkpoint (revision=0)
     rest = run_proc([str(installer), "restore-backup", "--install-id", iid, "--backup", str(ckpt_path)], env=env)
     rest_json = json.loads(rest.stdout) if rest.returncode == 0 else {}
@@ -1070,11 +1269,15 @@ def run_q18(case_dir: Path, run_id: str, lane: str = "instrumented-native") -> D
 
     events = [
         {"name": "checkpoint_created", "ok": ckpt.returncode == 0 and ckpt_path.is_file()},
+        {"name": "cancel_restore_zero_changes", "ok": cancel_zero_changes},
+        {"name": "rust_cancel_restore_verified", "ok": rust_cancel.returncode == 0 and "1 passed" in rust_cancel.stdout},
         {"name": "restore_backup_succeeded", "ok": rest.returncode == 0},
         {"name": "rescue_snapshot_contains_later_edit", "ok": bool(rescue_db.get("ok")) and rescue_db["selected_record"]["revision"] == 1},
         {"name": "restored_db_integrity_and_pre_edit_state", "ok": restored_db["ok"] and restored_db["row_count"] == 7 and restored_db["totals_by_currency"] == {"USD": 5600} and restored_db["selected_record"]["revision"] == 0},
     ]
-    artifacts = [write_artifact_json(art_dir / "q18_restore.json", {"restored_db": restored_db, "rescue_db": rescue_db, "after_edit_digest": after_edit["records_content_digest"]})]
+    artifacts = [write_artifact_json(art_dir / "q18_restore.json", {"restored_db": restored_db, "rescue_db": rescue_db, "after_edit_digest": after_edit["records_content_digest"], "cancel_zero_changes": cancel_zero_changes})]
+    if l2_cancel_out.is_file():
+        artifacts.append(str(l2_cancel_out))
     ok = all(e["ok"] for e in events)
     return _finish_case(
         case_id="Q18", run_id=run_id, lane=lane, provider_mode="none",

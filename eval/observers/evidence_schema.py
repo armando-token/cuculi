@@ -35,6 +35,12 @@ ALLOWED_LANES = frozenset(
         "external-live",
     }
 )
+REQUIRED_LIVE_EVENTS: Dict[str, Sequence[str]] = {
+    "Q19": ("live_mac_b_transfer",),
+    "Q21": ("live_gemini_generate", "live_openai_generate"),
+    "Q22": ("live_ollama_generate", "live_ollama_outage_fallback"),
+    "Q24": ("live_notarized_dmg_mac_b",),
+}
 
 REQUIRED_EVIDENCE_FIELDS: Sequence[str] = (
     "case_id",
@@ -243,13 +249,32 @@ def validate_case_evidence(
 
         exp_dig = doc.get("expected_active_digest")
         obs_dig = doc.get("observed_active_digest")
+        is_q14 = str(doc.get("case_id") or "") == "Q14"
+        if is_q14 and (not isinstance(exp_dig, str) or not HEX64_RE.match(exp_dig)):
+            errors.append(f"Q14 PASS requires non-null 64-hex expected_active_digest, got {exp_dig!r}")
         if exp_dig is not None:
             if not isinstance(obs_dig, str) or obs_dig != exp_dig:
                 errors.append(f"Digest mismatch: expected_active_digest={exp_dig!r} != observed_active_digest={obs_dig!r}")
 
+        if lane == "external-live":
+            has_live_event = any(
+                isinstance(ev, dict)
+                and ev.get("ok") is True
+                and str(ev.get("name") or "").startswith("live_")
+                for ev in child_events
+            )
+            if not has_live_event:
+                errors.append("PASS on lane='external-live' requires at least one verified live_* child_event")
+            cid = str(doc.get("case_id") or "")
+            for req_ev in REQUIRED_LIVE_EVENTS.get(cid, ()):
+                if not any(
+                    isinstance(ev, dict) and ev.get("name") == req_ev and ev.get("ok") is True
+                    for ev in child_events
+                ):
+                    errors.append(f"{cid} PASS on lane='external-live' requires verified child_event '{req_ev}'")
+
         pre_wm = doc.get("pre_rollback_business_watermark")
         post_wm = doc.get("post_rollback_business_watermark")
-        is_q14 = str(doc.get("case_id") or "") == "Q14"
         if is_q14 or pre_wm is not None:
             if not isinstance(pre_wm, int) or isinstance(pre_wm, bool) or pre_wm < 0:
                 errors.append(f"Invalid pre_rollback_business_watermark: {pre_wm!r}")
@@ -362,6 +387,41 @@ def run_self_test() -> int:
 
         good_blocked = dict(bad_blocked, missing_prerequisites=["OPENAI_API_KEY"])
         assert validate_case_evidence(good_blocked) == []
+
+        # Q14 PASS with expected_active_digest=None must be rejected
+        bad_q14_null_dig = dict(valid_pass, expected_active_digest=None)
+        assert len(validate_case_evidence(bad_q14_null_dig)) > 0
+
+        # external-live PASS with only controlled_* events must be rejected
+        bad_live_pass = build_case_evidence(
+            case_id="Q21",
+            run_id="run-1",
+            commit="a" * 40,
+            host_sha256="b" * 64,
+            lane="external-live",
+            provider_mode="gemini+openai-live",
+            observer_artifacts=[str(art)],
+            disposition="PASS",
+            started_at_utc="2026-11-28T00:00:00Z",
+            finished_at_utc="2026-11-28T00:00:01Z",
+            duration_ms=100,
+            os_build="macOS-27.0.1-26A434-arm64",
+            child_events=[
+                {"name": "controlled_double_google", "ok": True},
+                {"name": "controlled_double_openai", "ok": True},
+            ],
+        )
+        assert len(validate_case_evidence(bad_live_pass)) > 0
+
+        good_live_pass = dict(
+            bad_live_pass,
+            child_events=[
+                {"name": "controlled_double_google", "ok": True},
+                {"name": "live_gemini_generate", "ok": True},
+                {"name": "live_openai_generate", "ok": True},
+            ],
+        )
+        assert validate_case_evidence(good_live_pass) == []
 
     print("SELF_TEST_OK: evidence_schema verified strict Megaplan §10 PASS/BLOCKED_ENV/leak/digest/Q14 validation")
     return 0

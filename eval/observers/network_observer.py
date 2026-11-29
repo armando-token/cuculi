@@ -133,8 +133,9 @@ def analyze_network_logs(
         if ev.get("scenario"):
             scenarios[str(ev["scenario"])] += 1
         hdrs = ev.get("headers") or {}
-        for sensitive in ("authorization", "x-api-key", "proxy-authorization", "cookie"):
-            if sensitive in hdrs and hdrs[sensitive] != "[REDACTED]":
+        hdrs_lc = {str(k).lower(): v for k, v in hdrs.items()} if isinstance(hdrs, dict) else {}
+        for sensitive in ("authorization", "x-api-key", "x-goog-api-key", "proxy-authorization", "cookie"):
+            if sensitive in hdrs_lc and hdrs_lc[sensitive] != "[REDACTED]":
                 unredacted_headers.append(f"{ev.get('mode', 'unknown')}:{sensitive}")
 
     ai_call_count = len(ai_events)
@@ -207,6 +208,24 @@ def run_self_test() -> int:
         res_bad = analyze_network_logs(ai_logs=[dirty_ai], canaries=["CANARY_ROW_1"])
         assert not res_bad["ok"]
         assert res_bad["leak_scan"]["leaks_found"] >= 1
+
+        dirty_goog = td_path / "dirty_goog.jsonl"
+        dirty_goog.write_text(
+            json.dumps(
+                {
+                    "request_id": "req_3",
+                    "mode": "ai-provider",
+                    "url": "/v1beta/models/gemini:generateContent",
+                    "headers": {"X-Goog-Api-Key": "custom-goog-token-999"},
+                    "status_code": 401,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        res_goog = analyze_network_logs(ai_logs=[dirty_goog])
+        assert not res_goog["ok"]
+        assert any("x-goog-api-key" in err for err in res_goog["errors"]), res_goog
 
         trap_hit = td_path / "trap_hit.jsonl"
         trap_hit.write_text(json.dumps({"mode": "egress-trap", "event": "http_request", "url": "/leak"}) + "\n", encoding="utf-8")

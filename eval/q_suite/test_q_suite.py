@@ -11,12 +11,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from eval.observers.evidence_schema import build_case_evidence, validate_case_evidence  # noqa: E402
+from eval.q_suite import q25_harness  # noqa: E402
 from eval.q_suite.q_cases_l1_l3 import run_holdout_check  # noqa: E402
 from eval.q_suite.run_q_suite import load_manifest, validate_manifest  # noqa: E402
 
@@ -111,6 +113,86 @@ class TestQSuiteUnitAndSmoke(unittest.TestCase):
             )
             self.assertTrue(validate_case_evidence(blocked))
 
+            # Q14 PASS with expected_active_digest=None rejected
+            self.assertTrue(validate_case_evidence(dict(base, expected_active_digest=None)))
+
+            # external-live PASS lacking live_* child_events rejected
+            fake_live_pass = build_case_evidence(
+                case_id="Q21",
+                run_id="r1",
+                commit="a" * 40,
+                host_sha256="b" * 64,
+                lane="external-live",
+                provider_mode="gemini+openai-live",
+                observer_artifacts=[str(art)],
+                disposition="PASS",
+                started_at_utc="2026-11-28T00:00:00Z",
+                finished_at_utc="2026-11-28T00:00:01Z",
+                duration_ms=100,
+                os_build="macOS-27.0.1",
+                child_events=[
+                    {"name": "controlled_double_google", "ok": True},
+                    {"name": "controlled_double_openai", "ok": True},
+                ],
+            )
+            self.assertTrue(validate_case_evidence(fake_live_pass))
+
+    def test_q21_dummy_keys_fail_closed_never_pass(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="q21_dummy_") as td:
+            out_dir = Path(td) / "q21_dummy_out"
+            env = os.environ.copy()
+            env["OPENAI_API_KEY"] = "sk-dummy-not-real-key-123456"
+            env["GEMINI_API_KEY"] = "AIzaDummyNotRealKey123456"
+            env.pop("GOOGLE_API_KEY", None)
+
+            r = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "eval/q_suite/run_q_suite.py",
+                    "--case",
+                    "Q21",
+                    "--out-dir",
+                    str(out_dir),
+                ],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            q21_doc = json.loads((out_dir / "cases" / "Q21.json").read_text(encoding="utf-8"))
+            self.assertEqual(q21_doc["disposition"], "FAIL", q21_doc)
+            raw_json = (out_dir / "cases" / "Q21.json").read_text(encoding="utf-8")
+            self.assertNotIn("sk-dummy-not-real-key-123456", raw_json)
+            self.assertNotIn("AIzaDummyNotRealKey123456", raw_json)
+
+    def test_q25_rejects_turned_red_when_ui_claimed_success_false(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="q25_ui_false_") as td:
+            case_dir = Path(td) / "q25_case"
+            with mock.patch.object(q25_harness, "_compile_mutant_pkg", return_value={
+                "compiled_dir": str(case_dir / "c"),
+                "pkg_path": str(case_dir / "m.deskpkg"),
+                "verdict_path": str(case_dir / "m.verdict.json"),
+                "release_digest": "0" * 64,
+                "tree_digest": "1" * 64,
+                "spec_hash": "2" * 64,
+            }), mock.patch.object(q25_harness, "_prepare_studio_copy", return_value=case_dir / "studio"), \
+               mock.patch.object(q25_harness, "_build_mutant_dist", return_value=None), \
+               mock.patch.object(q25_harness, "_run_driver_probe", side_effect=[
+                   {"returncode": 1, "ok": False, "result": {"ok": False, "ui_claimed_success": False, "distinct_in_dom": False, "error": "timeout"}, "stderr": ""},
+                   {"returncode": 0, "ok": True, "result": {"ok": True}, "stderr": ""},
+                   {"returncode": 0, "ok": True, "result": {"ok": True}, "stderr": ""},
+                   {"returncode": 0, "ok": True, "result": {"ok": True}, "stderr": ""},
+               ]):
+                res = q25_harness.run_q25(case_dir, "run-ui-false", mutants=("generate",))
+                self.assertEqual(res["disposition"], "FAIL", res)
+                ev = next(e for e in res["child_events"] if e["name"] == "mutant_generate_turns_Q02_red")
+                self.assertFalse(ev["ok"])
+                self.assertFalse(ev["ui_claimed_success"])
+
     def test_public_csv_7rows_and_holdout_oracle(self) -> None:
         csv_p = REPO_ROOT / "eval" / "fixtures" / "csv" / "public_invoice_7rows.csv"
         self.assertTrue(csv_p.is_file())
@@ -160,6 +242,11 @@ class TestQSuiteUnitAndSmoke(unittest.TestCase):
             for pass_id in ("Q01", "Q02", "Q10", "Q14", "Q25"):
                 self.assertEqual(by_id[pass_id]["disposition"], "PASS", f"{pass_id}: {by_id[pass_id]}")
             self.assertEqual(by_id["Q21"]["disposition"], "BLOCKED_ENV")
+
+            q25_report = json.loads((out_dir / "work" / "Q25" / "artifacts" / "q25_mutation_report.json").read_text(encoding="utf-8"))
+            self.assertTrue(q25_report["mutants"]["generate"]["turned_red"], q25_report)
+            self.assertTrue(q25_report["mutants"]["generate"]["ui_claimed_success"], q25_report)
+            self.assertIn("Q02_CONSTANT_SPEC_IN_DOM", q25_report["mutants"]["generate"]["error"])
 
             # Verify --validate-only passes on emitted artifacts
             rv = subprocess.run(

@@ -154,11 +154,13 @@ function createRealRustBridge({ dataRoot, appsDir, homeDir, workDir, delayGenera
 
   let strictLocalOnly = false;
   let lastBootstrapInstallId = null;
+  let lastInstallRequest = null;
+  const studioInstallOps = new Map();
   const canceledOps = new Set();
   const candidatesById = new Map();
   let candSeq = 0;
 
-  return async function invoke(cmd, argsJson) {
+  async function invoke(cmd, argsJson) {
     const args = argsJson ? JSON.parse(argsJson) : {};
     const req = args.request || {};
 
@@ -291,7 +293,96 @@ function createRealRustBridge({ dataRoot, appsDir, homeDir, workDir, delayGenera
     }
 
     if (cmd === 'studio_list_backups') {
-      return { ok: true, installId: req.installId, liveRowCount: 0, liveMutationWatermark: 0, backups: [] };
+      const iid = String(req.installId || '');
+      const reg = queryRegistryRo(dataRoot);
+      const receipts = (reg.backup_receipts || []).filter((r) => !iid || r.install_id === iid);
+      let liveRowCount = 0;
+      let liveMutationWatermark = 0;
+      const appDbPath = path.join(dataRoot, 'apps', iid, 'data', 'app.sqlite');
+      if (iid && fs.existsSync(appDbPath)) {
+        try {
+          const py = `
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from eval.observers.sqlite_wal_observer import inspect_app_db
+s = inspect_app_db(Path(sys.argv[2]))
+print(json.dumps({"row_count": s.get("row_count", 0), "mutation_watermark": s.get("mutation_watermark", 0)}))
+`;
+          const snap = JSON.parse(execFileSync('python3', ['-B', '-c', py, REPO_ROOT, appDbPath], { encoding: 'utf8' }));
+          liveRowCount = Number(snap.row_count || 0);
+          liveMutationWatermark = Number(snap.mutation_watermark || 0);
+        } catch {
+          liveRowCount = 0;
+          liveMutationWatermark = 0;
+        }
+      }
+      const backups = receipts
+        .filter((r) => r.checkpoint_path && fs.existsSync(r.checkpoint_path))
+        .map((r) => {
+          const totals = typeof r.totals_by_currency === 'string'
+            ? JSON.parse(r.totals_by_currency || '{}')
+            : (r.totals_by_currency || {});
+          const wm = Number(r.watermark_seq || 0);
+          return {
+            checkpointPath: r.checkpoint_path,
+            checkpointName: path.basename(r.checkpoint_path),
+            sha256: r.sha256 || '',
+            watermarkSeq: wm,
+            rowCount: Number(r.row_count || 0),
+            totalsByCurrency: totals,
+            createdAt: r.created_at || '',
+            laterWritesAtRisk: Math.max(0, liveMutationWatermark - wm),
+          };
+        });
+      return {
+        ok: true,
+        installId: iid,
+        liveRowCount,
+        liveMutationWatermark,
+        backups,
+      };
+    }
+
+    if (cmd === 'studio_restore_data_backup') {
+      const iid = String(req.installId || '');
+      if (!req.confirm) {
+        return {
+          ok: false,
+          status: 'canceled',
+          canceled: true,
+          installId: iid,
+          rescueCheckpointId: '',
+          rescueBackupPath: '',
+          restoredFrom: req.checkpointPath || '',
+          rowCount: 0,
+          watermarkSeq: 0,
+          totalsByCurrency: {},
+          message: 'Data backup restore canceled; live database and backups untouched.',
+        };
+      }
+      const r = await execCli(
+        installerBin,
+        ['restore-backup', '--install-id', iid, '--backup', String(req.checkpointPath || ''), '--data-root', dataRoot],
+        cliEnv
+      );
+      if (r.code !== 0) {
+        throw JSON.stringify({ code: 'RESTORE_FAILED', category: 'Storage', retryable: false, requestId: 'req-rest', message: r.stderr || r.stdout });
+      }
+      const resJson = JSON.parse(r.stdout);
+      return {
+        ok: true,
+        status: 'succeeded',
+        canceled: false,
+        installId: iid,
+        rescueCheckpointId: resJson.rescueCheckpointId || '',
+        rescueBackupPath: resJson.rescueBackupPath || '',
+        restoredFrom: req.checkpointPath || '',
+        rowCount: Number(resJson.rowCount || 0),
+        watermarkSeq: Number(resJson.watermarkSeq || 0),
+        totalsByCurrency: resJson.totalsByCurrency || {},
+        message: 'Restored backup cleanly.',
+      };
     }
 
     if (cmd === 'studio_privacy_preview') {
@@ -440,6 +531,35 @@ function createRealRustBridge({ dataRoot, appsDir, homeDir, workDir, delayGenera
     }
 
     if (cmd === 'studio_install_package') {
+      const opId = String(req.operationId || '').trim();
+      if (!opId) {
+        throw JSON.stringify({ code: 'VALIDATION_ERROR', category: 'Compatibility', retryable: false, requestId: 'req-ins-op', message: 'operationId is required' });
+      }
+      const reqHash = String(req.requestHash || '').trim() || crypto.createHash('sha256').update(JSON.stringify({
+        displayName: req.displayName || '',
+        installId: req.installId || '',
+        candidateId: req.candidateId || '',
+        packagePath: req.packagePath || '',
+        candidatePath: req.candidatePath || '',
+        expectedCandidateDigest: req.expectedCandidateDigest || '',
+        verdictPath: req.verdictPath || '',
+      })).digest('hex');
+      lastInstallRequest = { ...req, operationId: opId, requestHash: reqHash };
+
+      const prevOp = studioInstallOps.get(opId);
+      if (prevOp) {
+        if (prevOp.requestHash !== reqHash) {
+          throw JSON.stringify({
+            code: 'OPERATION_CONFLICT',
+            category: 'Conflict',
+            retryable: false,
+            requestId: 'req-op-conflict',
+            message: `operationId '${opId}' was reused with a different request payload`,
+          });
+        }
+        return prevOp.result;
+      }
+
       let pkgPath = req.packagePath;
       if (!pkgPath && req.candidateId && candidatesById.has(req.candidateId)) {
         pkgPath = candidatesById.get(req.candidateId).pkgPath;
@@ -460,11 +580,11 @@ function createRealRustBridge({ dataRoot, appsDir, homeDir, workDir, delayGenera
       }
       const resJson = JSON.parse(r.stdout);
       lastBootstrapInstallId = resJson.installId;
-      return {
+      const result = {
         ok: true,
         status: 'succeeded',
-        operationId: req.operationId,
-        requestHash: req.requestHash,
+        operationId: opId,
+        requestHash: reqHash,
         launcherRepairPending: false,
         installOutcomeStatus: 'installed',
         installedApp: {
@@ -483,6 +603,8 @@ function createRealRustBridge({ dataRoot, appsDir, homeDir, workDir, delayGenera
           backupTimestamp: new Date().toISOString(),
         },
       };
+      studioInstallOps.set(opId, { requestHash: reqHash, result });
+      return result;
     }
 
     if (cmd === 'studio_update_installed_app') {
@@ -566,7 +688,9 @@ function createRealRustBridge({ dataRoot, appsDir, homeDir, workDir, delayGenera
     }
 
     throw JSON.stringify({ code: 'UNKNOWN_COMMAND', category: 'NativeBridge', retryable: false, requestId: 'req-unk', message: `Unhandled command: ${cmd}` });
-  };
+  }
+  invoke.getLastInstallRequest = () => lastInstallRequest;
+  return invoke;
 }
 
 async function setupStudioPage(browser, studioUrl, hostInvoke, { width = 1024, height = 768, allowedPorts = [] } = {}) {
@@ -653,6 +777,10 @@ async function runQ02({ studioDist, dataRoot, appsDir, workDir, aiLog, outJson }
     await page.fill('[data-testid="install-name-input"]', 'Q02 Verified App');
     await page.click('[data-testid="sign-install-btn"]');
     await page.waitForSelector('[role="status"]', { timeout: 20000 });
+    const uiBanner = await page.evaluate(
+      () => Array.from(document.querySelectorAll('[role="status"]')).map((el) => el.textContent.trim()).join(' | ')
+    );
+    const uiClaimedSuccess = /installed/i.test(uiBanner);
 
     const reg = queryRegistryRo(dataRoot);
     let installedSpec = null;
@@ -669,6 +797,11 @@ async function runQ02({ studioDist, dataRoot, appsDir, workDir, aiLog, outJson }
       JSON.stringify(installedSpec?.views?.[0]?.columns) === JSON.stringify(SPEC_B.views[0].columns);
 
     const ok = distinctInDom && specMatchesB && pageErrors.length === 0;
+    const errMsg = ok
+      ? null
+      : (!distinctInDom
+          ? `Q02_CONSTANT_SPEC_IN_DOM: distinctInDom=false, specMatchesB=${specMatchesB}`
+          : `Q02 mismatch: distinctInDom=${distinctInDom}, specMatchesB=${specMatchesB}`);
     const result = {
       ok,
       mode: 'q02',
@@ -676,10 +809,12 @@ async function runQ02({ studioDist, dataRoot, appsDir, workDir, aiLog, outJson }
       dom_b: domB,
       distinct_in_dom: distinctInDom,
       spec_matches_b: specMatchesB,
+      ui_claimed_success: uiClaimedSuccess,
+      ui_banner: uiBanner,
       installed_spec: installedSpec,
       install_count: (reg.installs || []).length,
       page_errors: pageErrors,
-      error: ok ? null : `Q02 mismatch: distinctInDom=${distinctInDom}, specMatchesB=${specMatchesB}`,
+      error: errMsg,
     };
     fs.mkdirSync(path.dirname(outJson), { recursive: true });
     fs.writeFileSync(outJson, JSON.stringify(result, null, 2) + '\n', 'utf8');
@@ -717,12 +852,42 @@ async function runQ08({ studioDist, dataRoot, appsDir, workDir, outJson }) {
     await page.click('[data-testid="nav-install"]');
     await page.fill('[data-testid="install-name-input"]', 'Q08 Real App');
     await page.click('[data-testid="sign-install-btn"]');
-    await page.waitForTimeout(800);
+    await page.waitForSelector('[role="status"], [role="alert"]', { timeout: 15000 });
 
     const uiBanner = await page.evaluate(() => document.querySelector('[role="status"]')?.textContent?.trim() || '');
+    const lastInstallReq = hostInvoke.getLastInstallRequest();
+    let replaySameInstallId = false;
+    let replayConflictRejected = false;
+    if (lastInstallReq !== null) {
+      const preReg = queryRegistryRo(dataRoot);
+      const firstInstallId = (preReg.installs || [])[0]?.install_id || null;
+      const replayRes = await page.evaluate(
+        (r) => globalThis.__TAURI_INTERNALS__.invoke('studio_install_package', { request: r }),
+        lastInstallReq
+      );
+      replaySameInstallId = Boolean(
+        replayRes?.ok && firstInstallId && replayRes?.installedApp?.installId === firstInstallId
+      );
+      try {
+        await page.evaluate(
+          (r) => globalThis.__TAURI_INTERNALS__.invoke('studio_install_package', {
+            request: { ...r, displayName: 'Mutated Replay', requestHash: '0'.repeat(64) },
+          }),
+          lastInstallReq
+        );
+        replayConflictRejected = false;
+      } catch (err) {
+        replayConflictRejected = /OPERATION_CONFLICT/.test(String(err));
+      }
+    }
+
     const reg = queryRegistryRo(dataRoot);
     const bundleDirs = fs.existsSync(appsDir) ? fs.readdirSync(appsDir).filter((n) => n.endsWith('.app')) : [];
-    const ok = (reg.installs || []).length === 1 && bundleDirs.length === 1 && pageErrors.length === 0;
+    const ok = (reg.installs || []).length === 1 &&
+      bundleDirs.length === 1 &&
+      replaySameInstallId &&
+      replayConflictRejected &&
+      pageErrors.length === 0;
     const result = {
       ok,
       mode: 'q08',
@@ -730,7 +895,10 @@ async function runQ08({ studioDist, dataRoot, appsDir, workDir, outJson }) {
       ui_banner: uiBanner,
       registry_install_count: (reg.installs || []).length,
       app_bundle_count: bundleDirs.length,
-      error: ok ? null : `Q08_REAL_INSTALL_MISSING: registry_install_count=${(reg.installs || []).length}, app_bundle_count=${bundleDirs.length}`,
+      replay_same_install_id: replaySameInstallId,
+      replay_conflict_rejected: replayConflictRejected,
+      operation_id_used: lastInstallReq?.operationId || null,
+      error: ok ? null : `Q08_REAL_INSTALL_MISSING: registry_install_count=${(reg.installs || []).length}, app_bundle_count=${bundleDirs.length}, replaySameInstallId=${replaySameInstallId}, replayConflictRejected=${replayConflictRejected}`,
     };
     fs.mkdirSync(path.dirname(outJson), { recursive: true });
     fs.writeFileSync(outJson, JSON.stringify(result, null, 2) + '\n', 'utf8');
@@ -863,6 +1031,45 @@ async function runQ26({ studioDist, dataRoot, appsDir, workDir, outJson }) {
   }
 }
 
+async function runQ18({ studioDist, dataRoot, appsDir, workDir, outJson }) {
+  const staticSrv = startStaticStudioServer(studioDist);
+  const studioInfo = await staticSrv.start();
+  const { browser } = await launchPlaywrightWebKit();
+
+  try {
+    const hostInvoke = createRealRustBridge({ dataRoot, appsDir, homeDir: workDir, workDir });
+    const { page, pageErrors } = await setupStudioPage(browser, studioInfo.url, hostInvoke, {
+      allowedPorts: [studioInfo.port],
+    });
+    await page.click('[data-testid="nav-history-recovery"]');
+    await page.waitForSelector('[data-testid="restore-backup-btn"]', { timeout: 10000 });
+    await page.click('[data-testid="restore-backup-btn"]');
+    await page.waitForSelector('[data-testid="restore-confirm-panel"]', { timeout: 10000 });
+    await page.click('[data-testid="cancel-restore-btn"]');
+    await page.waitForSelector('[data-testid="restore-confirm-panel"]', { state: 'detached', timeout: 10000 });
+
+    const uiBanner = await page.evaluate(
+      () => document.querySelector('[data-testid="recovery-status-banner"], [role="status"]')?.textContent?.trim() || ''
+    );
+    const cancelBannerOk = /cancel/i.test(uiBanner);
+    const ok = cancelBannerOk && pageErrors.length === 0;
+    const result = {
+      ok,
+      mode: 'q18',
+      cancel_banner_ok: cancelBannerOk,
+      ui_banner: uiBanner,
+      page_errors: pageErrors,
+      error: ok ? null : `Q18 cancel-restore failed: uiBanner=${uiBanner}`,
+    };
+    fs.mkdirSync(path.dirname(outJson), { recursive: true });
+    fs.writeFileSync(outJson, JSON.stringify(result, null, 2) + '\n', 'utf8');
+    return ok ? 0 : 1;
+  } finally {
+    await browser.close();
+    await staticSrv.stop();
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const mode = args.mode;
@@ -882,6 +1089,8 @@ async function main() {
     rc = await runQ08({ studioDist, dataRoot, appsDir, workDir, outJson });
   } else if (mode === 'q14') {
     rc = await runQ14({ studioDist, dataRoot, appsDir, workDir, outJson });
+  } else if (mode === 'q18') {
+    rc = await runQ18({ studioDist, dataRoot, appsDir, workDir, outJson });
   } else if (mode === 'q26') {
     rc = await runQ26({ studioDist, dataRoot, appsDir, workDir, outJson });
   } else {

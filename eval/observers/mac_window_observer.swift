@@ -28,6 +28,7 @@ struct WindowInfoOut: Codable {
     let ownerName: String
     let title: String
     let layer: Int
+    let zOrder: Int
     let isOnscreen: Bool
     let alpha: Double
     let bounds: WindowBoundsOut
@@ -187,7 +188,7 @@ func run() {
 
     var winList: [WindowInfoOut] = []
     if let rawWindows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] {
-        for w in rawWindows {
+        for (zIdx, w) in rawWindows.enumerated() {
             let ownerPid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? -1
             let ownerName = (w[kCGWindowOwnerName as String] as? String) ?? ""
             let title = (w[kCGWindowName as String] as? String) ?? ""
@@ -218,6 +219,7 @@ func run() {
                     ownerName: ownerName,
                     title: title,
                     layer: layer,
+                    zOrder: zIdx,
                     isOnscreen: onscreen,
                     alpha: alpha,
                     bounds: bounds

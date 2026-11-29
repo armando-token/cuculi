@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import time
@@ -33,14 +34,27 @@ from .q_common import (
     REPO_ROOT,
     TEMPLATE_V1_PKG,
     HttpDoubleProc,
+    alloc_port,
     full_git_commit,
     make_isolated_env,
     os_build_str,
     resolve_bin,
     resolve_host_sha256,
     run_proc,
+    sha256_file,
     utc_now_iso,
     write_artifact_json,
+)
+
+LIVE_APPSPEC_PROMPT = (
+    "Return ONLY a valid JSON object matching AppSpecV1 with "
+    "specVersion=1, archetype='review-table', entity='records', "
+    "fields=[{id:'category',type:'text'},{id:'amountMinor',type:'money',currency:'USD',scale:2},"
+    "{id:'status',type:'enum',values:['new','approved','hold']},{id:'note',type:'text',editable:true}], "
+    "views=[{id:'ledger',component:'ReviewTable',columns:['category','amountMinor','status','note'],"
+    "filter:{field:'status',operator:'equals',optional:true},"
+    "footer:{aggregate:'sum',field:'amountMinor',scope:'filtered'}}], "
+    "actions=[{id:'save-review',kind:'update',fields:['status','note']}]."
 )
 
 
@@ -483,18 +497,7 @@ def run_q19(case_dir: Path, run_id: str, lane: str = "sealed-macos") -> Dict[str
     artifacts = [write_artifact_json(art_dir / "q19_local_export.json", {"scan": scan, "db_b": db_b})]
 
     missing = _check_q19_external_prereqs()
-    if lane != "sealed-macos" and missing:
-        return _finish_case(
-            case_id="Q19", run_id=run_id, lane=lane, provider_mode="none",
-            t0=t0, started_at=started, ok=False, child_events=events, observer_artifacts=artifacts,
-            install_id=iid_b, expected_active_digest=dig_a, observed_active_digest=dig_b,
-            row_count_after=db_b["row_count"],
-            disposition_override="BLOCKED_ENV", missing_prereqs=missing,
-            summary="L4 local export/reimport passed (0 leaks, 0 rows); L5 cross-Mac SSH transfer BLOCKED_ENV",
-        )
-    if missing and lane == "sealed-macos":
-        # Even in default run, keep L5 cross-Mac cleanly marked BLOCKED_ENV unless explicitly narrowed,
-        # OR wait: let's check missing prereqs so BLOCKED_ENV accurately surfaces unprovisioned Mac B!
+    if missing:
         return _finish_case(
             case_id="Q19", run_id=run_id, lane="external-live", provider_mode="none",
             t0=t0, started_at=started, ok=False, child_events=events, observer_artifacts=artifacts,
@@ -504,13 +507,100 @@ def run_q19(case_dir: Path, run_id: str, lane: str = "sealed-macos") -> Dict[str
             summary="L4 local export/reimport passed (0 leaks, 0 rows); L5 Mac B SSH transfer BLOCKED_ENV",
         )
 
+    mac_b_ssh = os.environ["ANTROPIC_SECOND_MAC_SSH"].strip()
+    local_sha = sha256_file(exported_pkg)
+    remote_dir = ""
+    transfer_ok = False
+    live_detail: Dict[str, Any] = {"local_sha256": local_sha}
+    try:
+        mk = run_proc(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", mac_b_ssh, "uname -m && mktemp -d /tmp/cuculi_q19_XXXXXX"],
+            timeout=20,
+        )
+        mk_lines = [ln.strip() for ln in mk.stdout.splitlines() if ln.strip()]
+        if mk.returncode != 0 or len(mk_lines) < 2 or mk_lines[0] != "arm64":
+            live_detail["error"] = f"Mac B SSH probe failed (rc={mk.returncode}): {(mk.stderr or mk.stdout)[:300]}"
+        else:
+            remote_dir = mk_lines[1]
+            live_detail["remote_arch"] = mk_lines[0]
+            scp_res = run_proc(
+                ["scp", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", str(exported_pkg), f"{mac_b_ssh}:{remote_dir}/q19_exported.deskpkg"],
+                timeout=30,
+            )
+            if scp_res.returncode != 0:
+                live_detail["error"] = f"scp failed (rc={scp_res.returncode}): {(scp_res.stderr or scp_res.stdout)[:300]}"
+            else:
+                remote_script = r"""set -euo pipefail
+RDIR="$1"
+EXPECTED_SHA="$2"
+PKG="$RDIR/q19_exported.deskpkg"
+ACTUAL_SHA="$(shasum -a 256 "$PKG" | awk '{print $1}')"
+test "$ACTUAL_SHA" = "$EXPECTED_SHA"
+python3 - "$PKG" <<'PY'
+import sys, zipfile
+pkg = sys.argv[1]
+with open(pkg, "rb") as f:
+    raw = f.read()
+for tok in (b"Q19_SENDER_CANARY_999", b"12.34"):
+    assert tok not in raw, f"Canary {tok!r} leaked in archive bytes"
+with zipfile.ZipFile(pkg, "r") as zf:
+    for name in zf.namelist():
+        data = zf.read(name)
+        for tok in (b"Q19_SENDER_CANARY_999", b"12.34"):
+            assert tok not in data, f"Canary {tok!r} leaked in {name}"
+PY
+find_bin() {
+  local name="$1"
+  if [[ -n "${ANTROPIC_SECOND_MAC_BIN_DIR:-}" && -x "${ANTROPIC_SECOND_MAC_BIN_DIR}/${name}" ]]; then
+    echo "${ANTROPIC_SECOND_MAC_BIN_DIR}/${name}"; return 0
+  fi
+  if command -v "$name" >/dev/null 2>&1; then
+    command -v "$name"; return 0
+  fi
+  for p in "$HOME/Projects/cuculi/target/release/$name" "$HOME/Projects/cuculi/target/debug/$name"; do
+    if [[ -x "$p" ]]; then echo "$p"; return 0; fi
+  done
+  return 1
+}
+PKG_BIN="$(find_bin antropic-pkg)"
+INS_BIN="$(find_bin antropic-installer)"
+"$PKG_BIN" verify "$PKG" >/dev/null
+INS_JSON="$("$INS_BIN" --data-root "$RDIR/data" install --package "$PKG" --name "Q19 Mac B App" --applications-dir "$RDIR/Applications" --approve)"
+IID="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["installId"])' <<<"$INS_JSON")"
+ROW_CNT="$(sqlite3 "$RDIR/data/apps/$IID/data/app.sqlite" "SELECT COUNT(*) FROM records;")"
+test "$ROW_CNT" = "0"
+echo "MAC_B_OK $ACTUAL_SHA $IID $ROW_CNT"
+"""
+                rem_res = subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", mac_b_ssh, "bash", "-s", "--", remote_dir, local_sha],
+                    input=remote_script,
+                    text=True,
+                    capture_output=True,
+                    timeout=60,
+                    check=False,
+                )
+                transfer_ok = rem_res.returncode == 0 and "MAC_B_OK" in rem_res.stdout
+                live_detail["remote_rc"] = rem_res.returncode
+                live_detail["remote_stdout_tail"] = rem_res.stdout[-300:]
+                if not transfer_ok:
+                    live_detail["remote_stderr_tail"] = rem_res.stderr[-300:]
+    finally:
+        if remote_dir:
+            run_proc(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", mac_b_ssh, f"rm -rf {shlex.quote(remote_dir)}"],
+                timeout=15,
+            )
+
+    events.append({"name": "live_mac_b_transfer", "ok": transfer_ok, **live_detail})
+    artifacts.append(write_artifact_json(art_dir / "q19_live_mac_b.json", live_detail))
+
     ok = all(e["ok"] for e in events)
     return _finish_case(
-        case_id="Q19", run_id=run_id, lane=lane, provider_mode="none",
+        case_id="Q19", run_id=run_id, lane="external-live", provider_mode="none",
         t0=t0, started_at=started, ok=ok, child_events=events, observer_artifacts=artifacts,
         install_id=iid_b, expected_active_digest=dig_a, observed_active_digest=dig_b,
         row_count_after=db_b["row_count"],
-        summary="Cross-machine app-only export/reimport verified",
+        summary="Cross-machine Mac B app-only export/reimport verified" if ok else "Mac B cross-machine verification failed",
     )
 
 
@@ -552,11 +642,105 @@ def run_q21(case_dir: Path, run_id: str, lane: str = "external-live") -> Dict[st
             summary="Controlled Gemini/OpenAI protocol checks passed via doubles; live cloud keys unprovisioned (BLOCKED_ENV)",
         )
 
+    live_env = make_isolated_env(case_dir / "live")
+    live_data_root = Path(live_env["ANTROPIC_DATA_ROOT"])
+    openai_key = os.environ["OPENAI_API_KEY"].strip()
+    google_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+    canaries = [k for k in (openai_key, google_key) if k]
+
+    kc_set_ok = True
+    for prov, key in (("google", google_key), ("openai", openai_key)):
+        ks = run_proc([str(router), "keychain-set", "--provider", prov, "--secret", key], env=live_env)
+        if ks.returncode != 0 or any(c in (ks.stdout + ks.stderr) for c in canaries):
+            kc_set_ok = False
+
+    live_reports: Dict[str, Any] = {"keychain_set_ok": kc_set_ok, "providers": {}}
+    for prov, ev_name in (("google", "live_gemini_generate"), ("openai", "live_openai_generate")):
+        spec_out = art_dir / f"q21_live_{prov}_spec.json"
+        gen_out = art_dir / f"q21_live_{prov}_gen.json"
+        g_res = run_proc(
+            [
+                str(router), "generate",
+                "--provider", prov,
+                "--goal", LIVE_APPSPEC_PROMPT,
+                "--max-attempts", "2",
+                "--deadline-ms", "45000",
+                "--out", str(spec_out),
+                "--out-json", str(gen_out),
+            ],
+            env=live_env,
+            timeout=60,
+        )
+        gen_doc: Dict[str, Any] = {}
+        if gen_out.is_file():
+            try:
+                gen_doc = json.loads(gen_out.read_text(encoding="utf-8"))
+            except Exception:
+                gen_doc = {}
+        usage = gen_doc.get("usage") or {}
+        prompt_toks = int(usage.get("promptTokens") or 0)
+        comp_toks = int(usage.get("completionTokens") or 0)
+        settled_usd = gen_doc.get("settledMicroUsd")
+        raw_out = g_res.stdout + "\n" + g_res.stderr
+        stdout_clean = not any(c in raw_out for c in canaries)
+        file_scan = scan_for_secrets_and_canaries([p for p in (spec_out, gen_out) if p.is_file()], canaries=canaries)
+        prov_ok = (
+            kc_set_ok
+            and g_res.returncode == 0
+            and gen_doc.get("ok") is True
+            and gen_doc.get("disposition") == "ACCEPTED"
+            and usage.get("isFinal") is True
+            and prompt_toks > 0
+            and comp_toks > 0
+            and isinstance(settled_usd, int) and not isinstance(settled_usd, bool) and settled_usd >= 0
+            and spec_out.is_file()
+            and stdout_clean
+            and file_scan["ok"]
+        )
+        live_reports["providers"][prov] = {
+            "ok": prov_ok,
+            "returncode": g_res.returncode,
+            "disposition": gen_doc.get("disposition"),
+            "model": gen_doc.get("model"),
+            "promptTokens": prompt_toks,
+            "completionTokens": comp_toks,
+            "settledMicroUsd": settled_usd,
+            "stdout_clean": stdout_clean,
+            "leak_scan_ok": file_scan["ok"],
+        }
+        events.append({
+            "name": ev_name,
+            "ok": prov_ok,
+            "returncode": g_res.returncode,
+            "disposition": gen_doc.get("disposition"),
+            "model": gen_doc.get("model"),
+        })
+
+    live_reg = inspect_install(live_data_root)
+    ledger_rows = live_reg.get("budget_ledger") or []
+    settled_provs = {
+        r.get("provider")
+        for r in ledger_rows
+        if r.get("status") == "SETTLED"
+        and r.get("usage_known") == 1
+        and (r.get("tokens_in") or 0) > 0
+        and (r.get("tokens_out") or 0) > 0
+    }
+    ledger_ok = ("google" in settled_provs) and ("openai" in settled_provs)
+    live_reports["budget_ledger"] = {"ok": ledger_ok, "settled_providers": sorted(settled_provs), "row_count": len(ledger_rows)}
+    events.append({"name": "live_budget_ledger_verified", "ok": ledger_ok, "settled_providers": sorted(settled_provs)})
+
+    live_art = Path(write_artifact_json(art_dir / "q21_live.json", live_reports))
+    art_scan = scan_for_secrets_and_canaries([live_art], canaries=canaries)
+    if not art_scan["ok"]:
+        events.append({"name": "live_artifact_leak_scan", "ok": False})
+    artifacts.append(str(live_art))
+
     ok = all(e["ok"] for e in events)
     return _finish_case(
-        case_id="Q21", run_id=run_id, lane=lane, provider_mode="gemini+openai-live",
+        case_id="Q21", run_id=run_id, lane="external-live", provider_mode="gemini+openai-live",
         t0=t0, started_at=started, ok=ok, child_events=events, observer_artifacts=artifacts,
-        summary="Live Gemini & OpenAI qualification completed",
+        summary="Live Gemini & OpenAI qualification completed" if ok else "Live Gemini/OpenAI qualification failed",
     )
 
 
@@ -605,12 +789,109 @@ def run_q22(case_dir: Path, run_id: str, lane: str = "external-live") -> Dict[st
             summary="Controlled Ollama double & outage fallback passed; local ollama binary/weights unprovisioned (BLOCKED_ENV)",
         )
 
+    live_env = make_isolated_env(case_dir / "live")
+    live_tag: Optional[str] = None
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=3) as resp:
+            tags_data = json.loads(resp.read().decode("utf-8"))
+            names = [m.get("name", "") for m in tags_data.get("models", [])]
+            for cand_tag in ("qwen2.5-coder:3b", "qwen3.5:4b"):
+                if any(cand_tag in n for n in names):
+                    live_tag = cand_tag
+                    break
+    except Exception:
+        pass
+    if live_tag is None:
+        ollama_bin = shutil.which("ollama")
+        if ollama_bin:
+            ol_list = run_proc([ollama_bin, "list"], timeout=5)
+            for cand_tag in ("qwen2.5-coder:3b", "qwen3.5:4b"):
+                if cand_tag in ol_list.stdout:
+                    live_tag = cand_tag
+                    break
+
+    prof_out = art_dir / "q22_live_profile.json"
+    prof_res = run_proc([str(router), "local-profile", "--out-json", str(prof_out)], env=live_env, timeout=120)
+    prof_doc = json.loads(prof_out.read_text(encoding="utf-8")) if prof_out.is_file() else {}
+    prof_ok = prof_res.returncode == 0 and prof_doc.get("ok") is True and float(prof_doc.get("decodeTokPerSec") or 0) > 0
+
+    live_ol_ok = False
+    ol_gen_doc: Dict[str, Any] = {}
+    if live_tag:
+        pol = run_proc([
+            str(router), "policy-set-local-only",
+            "--enabled", "true",
+            "--verified-ollama", "http://127.0.0.1:11434",
+            "--model", live_tag,
+        ], env=live_env)
+        live_spec_out = art_dir / "q22_live_spec.json"
+        live_gen_out = art_dir / "q22_live_gen.json"
+        g_live = run_proc([
+            str(router), "generate",
+            "--provider", "ollama",
+            "--model", live_tag,
+            "--work-class", "strict-local",
+            "--goal", LIVE_APPSPEC_PROMPT,
+            "--max-attempts", "2",
+            "--deadline-ms", "120000",
+            "--out", str(live_spec_out),
+            "--out-json", str(live_gen_out),
+        ], env=live_env, timeout=180)
+        if live_gen_out.is_file():
+            try:
+                ol_gen_doc = json.loads(live_gen_out.read_text(encoding="utf-8"))
+            except Exception:
+                ol_gen_doc = {}
+        live_ol_ok = (
+            pol.returncode == 0
+            and prof_ok
+            and g_live.returncode == 0
+            and ol_gen_doc.get("ok") is True
+            and ol_gen_doc.get("disposition") == "ACCEPTED"
+            and ol_gen_doc.get("settledMicroUsd") == 0
+            and live_spec_out.is_file()
+        )
+    events.append({"name": "live_ollama_generate", "ok": live_ol_ok, "model": live_tag, "profile_ok": prof_ok})
+
+    # Live dead-port outage + cloud egress trap + manual guest operation
+    dead_port = alloc_port()
+    live_trap_log = art_dir / "q22_live_cloud_trap.jsonl"
+    with HttpDoubleProc(mode="egress-trap", log_path=live_trap_log):
+        g_live_down = run_proc([
+            str(router), "generate",
+            "--provider", "ollama",
+            "--model", live_tag or "qwen2.5-coder:3b",
+            "--work-class", "strict-local",
+            "--endpoint", f"http://127.0.0.1:{dead_port}",
+            "--goal", "Live outage check",
+        ], env=live_env, timeout=30)
+        ins_live = run_proc([
+            str(installer), "install",
+            "--package", str(TEMPLATE_V1_PKG),
+            "--name", "Q22 Live Manual Guest",
+            "--applications-dir", str(Path(live_env["HOME"]) / "Applications"),
+            "--approve",
+        ], env=live_env)
+        iid_live = json.loads(ins_live.stdout)["installId"] if ins_live.returncode == 0 else ""
+        imp_live = run_proc([str(broker), "files-import", "--install-id", iid_live, "--file", str(PUBLIC_CSV_7ROWS)], env=live_env) if iid_live else None
+
+    net_live = analyze_network_logs(egress_logs=[live_trap_log])
+    outage_ok = (
+        g_live_down.returncode != 0
+        and net_live["ok"]
+        and net_live["forbidden_egress_count"] == 0
+        and imp_live is not None
+        and imp_live.returncode == 0
+    )
+    events.append({"name": "live_ollama_outage_fallback", "ok": outage_ok})
+    artifacts.append(write_artifact_json(art_dir / "q22_live.json", {"profile": prof_doc, "gen": ol_gen_doc, "outage_net": net_live}))
+
     ok = all(e["ok"] for e in events)
     return _finish_case(
-        case_id="Q22", run_id=run_id, lane=lane, provider_mode="ollama-local",
+        case_id="Q22", run_id=run_id, lane="external-live", provider_mode="ollama-local",
         t0=t0, started_at=started, ok=ok, child_events=events, observer_artifacts=artifacts,
         install_id=iid, row_count_after=db_snap["row_count"],
-        summary="Live local Ollama generation & outage handling verified",
+        summary="Live local Ollama generation & outage handling verified" if ok else "Live local Ollama qualification failed",
     )
 
 
@@ -652,13 +933,85 @@ def run_q24(case_dir: Path, run_id: str, lane: str = "external-live") -> Dict[st
             summary="Controlled host-upgrade state preservation passed; Dev ID cert/notary/clean-Mac unprovisioned (BLOCKED_ENV)",
         )
 
+    studio_app = resolve_bin("Studio.app", "ANTROPIC_DESKTOP_RELEASE_APP")
+    stage_dir = case_dir / "notary_stage"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    staged_app = stage_dir / "Studio.app"
+    dmg_path = stage_dir / "Studio.dmg"
+    live_info: Dict[str, Any] = {}
+
+    if studio_app is None or not studio_app.is_dir():
+        events.append({"name": "live_codesign_and_notarize", "ok": False, "detail": "Studio.app missing"})
+        events.append({"name": "live_stapler_and_spctl", "ok": False})
+        events.append({"name": "live_notarized_dmg_mac_b", "ok": False})
+    else:
+        shutil.copytree(studio_app, staged_app, symlinks=True)
+        hdi = run_proc(["hdiutil", "create", "-volname", "Studio", "-srcfolder", str(staged_app), "-ov", "-format", "UDZO", str(dmg_path)], timeout=120)
+        vr = run_proc(
+            ["bash", str(REPO_ROOT / "tools" / "verify-release.sh"), "--app", str(staged_app), "--dmg", str(dmg_path), "--sign-and-notarize"],
+            timeout=600,
+        ) if hdi.returncode == 0 else hdi
+        events.append({"name": "live_codesign_and_notarize", "ok": hdi.returncode == 0 and vr.returncode == 0, "rc": vr.returncode})
+
+        stap = run_proc(["xcrun", "stapler", "validate", str(dmg_path)], timeout=30)
+        spctl = run_proc(["spctl", "--assess", "--type", "execute", "--verbose=4", str(staged_app)], timeout=30)
+        events.append({"name": "live_stapler_and_spctl", "ok": stap.returncode == 0 and spctl.returncode == 0})
+
+        clean_ssh = os.environ.get("ANTROPIC_CLEAN_MAC_SSH", "").strip()
+        mac_b_ok = False
+        if not clean_ssh:
+            live_info["mac_b_error"] = "ANTROPIC_CLEAN_MAC_SSH required for clean-Mac quarantine DMG launch (ANTROPIC_CLEAN_MAC_VM only has no automated runner)"
+        else:
+            rdir = ""
+            try:
+                mk = run_proc(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", clean_ssh, "mktemp -d /tmp/cuculi_q24_XXXXXX"], timeout=20)
+                if mk.returncode == 0 and mk.stdout.strip().startswith("/tmp/cuculi_q24_"):
+                    rdir = mk.stdout.strip()
+                    scp_r = run_proc(["scp", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", str(dmg_path), f"{clean_ssh}:{rdir}/Studio.dmg"], timeout=60)
+                    if scp_r.returncode == 0:
+                        rem_q24 = r"""set -euo pipefail
+RDIR="$1"
+DMG="$RDIR/Studio.dmg"
+MNT="$RDIR/mnt"
+mkdir -p "$MNT" "$RDIR/data"
+xattr -w com.apple.quarantine "0081;65000000;Safari;" "$DMG"
+hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG"
+trap 'hdiutil detach "$MNT" >/dev/null 2>&1 || true' EXIT
+xcrun stapler validate "$DMG"
+spctl --assess --type execute --verbose=4 "$MNT/Studio.app"
+"$MNT/Studio.app/Contents/MacOS/antropic-desktop" --mode studio --data-root "$RDIR/data" >/dev/null 2>&1 &
+HPID=$!
+sleep 2
+kill -0 "$HPID"
+kill "$HPID" >/dev/null 2>&1 || true
+wait "$HPID" >/dev/null 2>&1 || true
+echo "Q24_CLEAN_MAC_OK"
+"""
+                        rr = subprocess.run(
+                            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", clean_ssh, "bash", "-s", "--", rdir],
+                            input=rem_q24,
+                            text=True,
+                            capture_output=True,
+                            timeout=120,
+                            check=False,
+                        )
+                        mac_b_ok = rr.returncode == 0 and "Q24_CLEAN_MAC_OK" in rr.stdout
+                        live_info["mac_b_rc"] = rr.returncode
+                        live_info["mac_b_stdout_tail"] = rr.stdout[-300:]
+                        live_info["mac_b_stderr_tail"] = rr.stderr[-300:]
+            finally:
+                if rdir:
+                    run_proc(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", clean_ssh, f"rm -rf {shlex.quote(rdir)}"], timeout=15)
+        events.append({"name": "live_notarized_dmg_mac_b", "ok": mac_b_ok, **live_info})
+
+    artifacts.append(write_artifact_json(art_dir / "q24_live_release.json", {"events": events, "live": live_info}))
     ok = all(e["ok"] for e in events)
     return _finish_case(
-        case_id="Q24", run_id=run_id, lane=lane, provider_mode="none",
+        case_id="Q24", run_id=run_id, lane="external-live", provider_mode="none",
         t0=t0, started_at=started, ok=ok, child_events=events, observer_artifacts=artifacts,
         install_id=iid, expected_active_digest=dig, observed_active_digest=reg.get("active_digest"),
         row_count_after=db_snap["row_count"],
-        summary="Signed/notarized DMG Gatekeeper and host upgrade verified",
+        summary="Signed/notarized DMG Gatekeeper and host upgrade verified" if ok else "Signed/notarized DMG Gatekeeper verification failed",
     )
 
 

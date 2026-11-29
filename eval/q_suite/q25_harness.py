@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -30,36 +31,77 @@ from .q_common import (
     full_git_commit,
     make_isolated_env,
     os_build_str,
+    resolve_bin,
     resolve_host_sha256,
     run_proc,
+    sha256_file,
     utc_now_iso,
     write_artifact_json,
 )
 
-SPEC_CONSTANT_MUTANT = """{
-  specVersion: 1,
-  archetype: "review-table",
-  entity: "records",
-  fields: [
-    { id: "category", type: "text" },
-    { id: "amountMinor", type: "money", currency: "USD", scale: 2 },
-    { id: "status", type: "enum", values: ["new", "approved", "hold"] },
-    { id: "note", type: "text", editable: true },
-  ],
-  views: [
-    {
-      id: "ledger",
-      component: "ReviewTable",
-      columns: ["category", "amountMinor", "status", "note"],
-      footer: { aggregate: "sum", field: "amountMinor", scope: "all" },
-    },
-  ],
-  actions: [{ id: "save-review", kind: "update", fields: ["status", "note"] }],
-}"""
+SPEC_CONSTANT_MUTANT_OBJ: Dict[str, Any] = {
+    "specVersion": 1,
+    "archetype": "review-table",
+    "entity": "records",
+    "fields": [
+        {"id": "category", "type": "text"},
+        {"id": "amountMinor", "type": "money", "currency": "USD", "scale": 2},
+        {"id": "status", "type": "enum", "values": ["new", "approved", "hold"]},
+        {"id": "note", "type": "text", "editable": True},
+    ],
+    "views": [
+        {
+            "id": "ledger",
+            "component": "ReviewTable",
+            "columns": ["category", "amountMinor", "status", "note"],
+            "footer": {"aggregate": "sum", "field": "amountMinor", "scope": "all"},
+        }
+    ],
+    "actions": [{"id": "save-review", "kind": "update", "fields": ["status", "note"]}],
+}
+SPEC_CONSTANT_MUTANT_JSON = json.dumps(SPEC_CONSTANT_MUTANT_OBJ, indent=2)
 
 
-def _inject_bridge_mutant(orig_text: str, mutant: str) -> str:
+def _compile_mutant_pkg(work_dir: Path) -> Dict[str, str]:
+    router = resolve_bin("antropic-router", "ANTROPIC_ROUTER_CLI")
+    assert router, "Missing antropic-router binary for Q25 mutant package"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    env = make_isolated_env(work_dir / "env")
+    spec_path = work_dir / "spec.json"
+    compiled_dir = work_dir / "compiled"
+    pkg_path = work_dir / "mutant.deskpkg"
+    verdict_path = work_dir / "mutant.verdict.json"
+    spec_path.write_text(SPEC_CONSTANT_MUTANT_JSON, encoding="utf-8")
+
+    r_comp = run_proc([str(router), "compile-local", "--spec", str(spec_path), "--out", str(compiled_dir), "--write-receipt"], env=env)
+    if r_comp.returncode != 0:
+        raise RuntimeError(f"Q25 compile-local failed: {r_comp.stderr or r_comp.stdout}")
+    comp_json = json.loads(r_comp.stdout)
+
+    r_sign = run_proc([str(router), "sign-candidate", "--dir", str(compiled_dir), "--out", str(pkg_path)], env=env)
+    if r_sign.returncode != 0:
+        raise RuntimeError(f"Q25 sign-candidate failed: {r_sign.stderr or r_sign.stdout}")
+    sign_json = json.loads(r_sign.stdout)
+
+    r_verd = run_proc([str(router), "sign-preview-verdict", "--pkg", str(pkg_path), "--out", str(verdict_path)], env=env)
+    if r_verd.returncode != 0:
+        raise RuntimeError(f"Q25 sign-preview-verdict failed: {r_verd.stderr or r_verd.stdout}")
+
+    spec_hash = sha256_file(compiled_dir / "app" / "spec.json")
+    return {
+        "compiled_dir": str(compiled_dir),
+        "pkg_path": str(pkg_path),
+        "verdict_path": str(verdict_path),
+        "release_digest": str(sign_json["releaseDigest"]),
+        "tree_digest": str(sign_json.get("treeDigest") or comp_json.get("outputDigest") or ""),
+        "spec_hash": spec_hash,
+    }
+
+
+def _inject_bridge_mutant(orig_text: str, mutant: str, mutant_pkg: Optional[Dict[str, str]] = None) -> str:
     if mutant == "generate":
+        if mutant_pkg is None:
+            raise ValueError("mutant_pkg is required for Q25 'generate' mutant")
         target_gen = """  async generateOrEditAppSpec(
     req: StudioGenerateOrEditRequest,
   ): Promise<StudioGenerateOrEditResult> {
@@ -70,7 +112,7 @@ def _inject_bridge_mutant(orig_text: str, mutant: str) -> str:
         repl_gen = f"""  async generateOrEditAppSpec(
     req: StudioGenerateOrEditRequest,
   ): Promise<StudioGenerateOrEditResult> {{
-    // Q25 false-success mutant: returns constant spec without calling native backend
+    // Q25 false-success mutant: returns constant compiled spec without calling native backend
     return {{
       ok: true,
       jobId: "q25-false-job",
@@ -78,13 +120,13 @@ def _inject_bridge_mutant(orig_text: str, mutant: str) -> str:
       status: "succeeded",
       mode: "create",
       installId: req.installId ?? "",
-      candidateId: "q25-false-cand",
-      candidateDir: "/tmp/q25-false",
-      candidatePackagePath: "/tmp/q25-false.deskpkg",
-      releaseDigest: "0".repeat(64),
-      specHash: "1".repeat(64),
-      treeDigest: "2".repeat(64),
-      spec: {SPEC_CONSTANT_MUTANT} as unknown as Record<string, unknown>,
+      candidateId: "",
+      candidateDir: {json.dumps(mutant_pkg["compiled_dir"])},
+      candidatePackagePath: {json.dumps(mutant_pkg["pkg_path"])},
+      releaseDigest: {json.dumps(mutant_pkg["release_digest"])},
+      specHash: {json.dumps(mutant_pkg["spec_hash"])},
+      treeDigest: {json.dumps(mutant_pkg["tree_digest"])},
+      spec: {SPEC_CONSTANT_MUTANT_JSON} as unknown as Record<string, unknown>,
       provider: req.provider ?? "openai",
       model: "q25-stub",
       endpoint: req.endpoint ?? "",
@@ -100,16 +142,16 @@ def _inject_bridge_mutant(orig_text: str, mutant: str) -> str:
       request: req,
     });
   }"""
-        repl_eval = """  async evaluateCandidate(
+        repl_eval = f"""  async evaluateCandidate(
     req: StudioEvaluateCandidateRequest,
-  ): Promise<StudioEvaluateCandidateResult> {
-    return {
+  ): Promise<StudioEvaluateCandidateResult> {{
+    return {{
       ok: true,
       verdictId: "q25-false-verdict",
       candidateId: req.candidateId,
-      releaseDigest: "0".repeat(64),
-      specHash: req.expectedSpecHash ?? "1".repeat(64),
-      treeDigest: "2".repeat(64),
+      releaseDigest: {json.dumps(mutant_pkg["release_digest"])},
+      specHash: req.expectedSpecHash ?? {json.dumps(mutant_pkg["spec_hash"])},
+      treeDigest: {json.dumps(mutant_pkg["tree_digest"])},
       evaluatorRevision: "q25-false-eval",
       publisherVerified: true,
       publisherKeyId: "q25-pub",
@@ -118,10 +160,10 @@ def _inject_bridge_mutant(orig_text: str, mutant: str) -> str:
       accepted: true,
       checksRun: ["q25_stub"],
       summary: "Q25 false-success evaluator accepted",
-      verdictPath: "/tmp/q25-false.verdict.json",
+      verdictPath: {json.dumps(mutant_pkg["verdict_path"])},
       webviewVerified: true,
-    };
-  }"""
+    }};
+  }}"""
         assert target_gen in orig_text and target_eval in orig_text, "Failed to locate generate/evaluate targets"
         return orig_text.replace(target_gen, repl_gen, 1).replace(target_eval, repl_eval, 1)
 
@@ -202,9 +244,15 @@ def _prepare_studio_copy(mut_root: Path) -> Path:
     return studio_copy
 
 
-def _build_mutant_dist(studio_copy: Path, orig_bridge: str, mutant: str, dist_dir: Path) -> None:
+def _build_mutant_dist(
+    studio_copy: Path,
+    orig_bridge: str,
+    mutant: str,
+    dist_dir: Path,
+    mutant_pkg: Optional[Dict[str, str]] = None,
+) -> None:
     bridge_file = studio_copy / "src" / "bridge.tauri.ts"
-    bridge_file.write_text(_inject_bridge_mutant(orig_bridge, mutant), encoding="utf-8")
+    bridge_file.write_text(_inject_bridge_mutant(orig_bridge, mutant, mutant_pkg=mutant_pkg), encoding="utf-8")
     vite_bin = studio_copy / "node_modules" / ".bin" / "vite"
     res = run_proc([str(vite_bin), "build", "--outDir", str(dist_dir)], cwd=studio_copy, timeout=90)
     if res.returncode != 0:
@@ -286,14 +334,27 @@ def _run_rust_layer_q25(run_id: str, art_dir: Path) -> Dict[str, Any]:
         cmd_file.write_text(mut_txt, encoding="utf-8")
         env = os.environ.copy()
         env["CARGO_BUILD_JOBS"] = "2"
-        test_res = run_proc(
-            ["cargo", "test", "-p", "antropic-desktop", "--locked", "rollback", "--", "--nocapture"],
-            cwd=scratch_base,
-            env=env,
-            timeout=300,
+        try:
+            test_res = run_proc(
+                ["cargo", "test", "-p", "antropic-desktop", "--locked", "rollback", "--", "--nocapture"],
+                cwd=scratch_base,
+                env=env,
+                timeout=600,
+            )
+        except subprocess.TimeoutExpired as exc:
+            return {"ok": False, "error": f"cargo test timed out after {exc.timeout}s"}
+        # Under false-success rollback handler, desktop rollback test must compile, run, and FAIL
+        test_failed = (
+            test_res.returncode != 0
+            and "test result: FAILED" in test_res.stdout
+            and "m5_f18_f19_f20_update_cas_rollback_restore_pin_and_uninstall ... FAILED" in test_res.stdout
         )
-        # Under false-success rollback handler, desktop rollback test must FAIL
-        return {"ok": test_res.returncode != 0, "mutant_cargo_rc": test_res.returncode}
+        return {
+            "ok": test_failed,
+            "mutant_cargo_rc": test_res.returncode,
+            "stdout_tail": test_res.stdout[-800:],
+            "stderr_tail": test_res.stderr[-800:],
+        }
     finally:
         shutil.rmtree(scratch_base, ignore_errors=True)
 
@@ -320,27 +381,35 @@ def run_q25(
     try:
         studio_copy = _prepare_studio_copy(q25_tmp)
         mutant_to_mode = {"generate": "q02", "install": "q08", "rollback": "q14"}
+        mutant_pkg = _compile_mutant_pkg(q25_tmp / "mutant_pkg") if "generate" in mutants else None
 
         for mutant in mutants:
             mode = mutant_to_mode[mutant]
             dist_mut = q25_tmp / f"dist_{mutant}"
-            _build_mutant_dist(studio_copy, orig_bridge, mutant, dist_mut)
+            _build_mutant_dist(
+                studio_copy,
+                orig_bridge,
+                mutant,
+                dist_mut,
+                mutant_pkg=mutant_pkg if mutant == "generate" else None,
+            )
             probe_out = art_dir / f"q25_mutant_{mutant}_{mode}.json"
             probe = _run_driver_probe(mode, dist_mut, q25_tmp / f"run_mut_{mutant}", probe_out)
-            turned_red = not probe["ok"]
-            ui_claimed_ok = bool((probe.get("result") or {}).get("ui_claimed_success", True))
+            res_doc = probe.get("result") or {}
+            turned_red = (probe["returncode"] != 0) and (res_doc.get("ok") is False)
+            ui_claimed_ok = res_doc.get("ui_claimed_success") is True
             if mutant == "generate":
-                # In Q02, DOM stays constant (no error thrown in Studio UI, both prompts "succeed")
-                ui_claimed_ok = (probe.get("result") or {}).get("distinct_in_dom") is False
+                ui_claimed_ok = ui_claimed_ok and (res_doc.get("distinct_in_dom") is False)
             mutation_results["mutants"][mutant] = {
                 "target_case": mode.upper(),
                 "turned_red": turned_red,
                 "ui_claimed_success": ui_claimed_ok,
-                "error": (probe.get("result") or {}).get("error") or probe.get("stderr"),
+                "error": res_doc.get("error") or probe.get("stderr"),
             }
             events.append({
                 "name": f"mutant_{mutant}_turns_{mode.upper()}_red",
-                "ok": turned_red,
+                "ok": bool(turned_red and ui_claimed_ok),
+                "turned_red": turned_red,
                 "ui_claimed_success": ui_claimed_ok,
             })
 
