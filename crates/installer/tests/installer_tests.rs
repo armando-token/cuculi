@@ -2441,3 +2441,106 @@ fn test_f21_export_package_and_source_directory_guard() {
             .contains(&"lockfiles/export-lock.json".to_owned())
     );
 }
+
+#[test]
+fn test_f21_canary_guard_catches_partial_tokens_from_multiword_notes_and_categories() {
+    let h = TempHarness::new("f21_canary_partial_tokens");
+    let dr = h.data_root();
+    let reg = h.registry();
+    let key = deterministic_key(104);
+    let app_id = Uuid::new_v4().to_string();
+
+    let pkg_v1 = h.write_deskpkg(
+        "canary-v1.deskpkg",
+        &key,
+        &app_id,
+        "CanaryApp",
+        "1.0.0",
+        vec![Capability::RecordsRead, Capability::FileExport],
+        default_compat(),
+        ">=0.1.0 <0.2.0",
+        1,
+        None,
+    );
+    let out1 =
+        install_package(&dr, &reg, &install_req(pkg_v1, h.apps_dir.clone())).expect("install");
+
+    let db = AppDatabase::open(&dr, &out1.install_id).expect("db");
+    db.seed_records(&[SeedRecord {
+        id: "R01".to_owned(),
+        external_id: None,
+        category: "Ops CANARY_CAT_99 SecretDepartmentX".to_owned(),
+        amount_minor: 1500,
+        currency: "USD".to_owned(),
+        status: Status::New,
+        note: "+cmd CANARY_PRIVATE_NOTE_77 CONFIDENTIAL_PROJECT_ALPHA".to_owned(),
+        source_fields_json: "{}".to_owned(),
+    }])
+    .expect("seed canary row");
+
+    for leaked_token in [
+        "CANARY_PRIVATE_NOTE_77",
+        "CONFIDENTIAL_PROJECT_ALPHA",
+        "CANARY_CAT_99",
+        "SecretDepartmentX",
+    ] {
+        let pkg_leak = h.write_deskpkg(
+            &format!("leak-{leaked_token}.deskpkg"),
+            &key,
+            &app_id,
+            "CanaryApp",
+            "1.0.1",
+            vec![Capability::RecordsRead, Capability::FileExport],
+            default_compat(),
+            ">=0.1.0 <0.2.0",
+            1,
+            Some((
+                "app/leaked.js",
+                &format!("const leak = \"{leaked_token}\";"),
+            )),
+        );
+        let mut upd_req = UpdateRequest {
+            install_id: out1.install_id.clone(),
+            package_path: pkg_leak,
+            expected_base_digest: None,
+            verdict_path: None,
+            approve: true,
+            deny_new_caps: false,
+            rotation_proof_path: None,
+            confirm_rotation: false,
+            host_bin: None,
+            drain_timeout_ms: None,
+            storage_ceiling_bytes: None,
+            pause_at_state: None,
+            simulate_open_window: false,
+            simulate_incompatible_migration: false,
+            simulate_free_bytes_shortfall: None,
+            host_version: None,
+        };
+        upd_req.approve = true;
+        update_package(&dr, &reg, &upd_req).expect("stage leaky package");
+
+        let pkg_out = h.root.join(format!("out-{leaked_token}.deskpkg"));
+        let err = export_package(
+            &dr,
+            &reg,
+            &out1.install_id,
+            &pkg_out,
+            None,
+            None,
+            &[],
+            None,
+            false,
+            false,
+        )
+        .expect_err("partial canary token leak must fail export_package");
+        assert!(
+            matches!(err, InstallerError::CanaryLeakDetected(_)),
+            "expected CanaryLeakDetected for '{leaked_token}', got {err:?}"
+        );
+        assert!(
+            !pkg_out.exists(),
+            "failed export must not leave output file for '{leaked_token}'"
+        );
+    }
+}

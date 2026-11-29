@@ -514,6 +514,7 @@ fn collect_export_canaries(
                             src_set.insert(note_trimmed.to_owned());
                         }
                     }
+                    collect_partial_tokens(note_trimmed, &mut global_set, &mut src_set);
                 }
                 let id_trimmed = row.id.trim();
                 if !id_trimmed.is_empty() {
@@ -525,12 +526,14 @@ fn collect_export_canaries(
                     }
                 }
                 let cat_trimmed = row.category.trim();
-                if !cat_trimmed.is_empty()
-                    && (cat_trimmed.contains("CANARY")
-                        || (cat_trimmed.len() >= 10 && !is_boilerplate_token(cat_trimmed)))
-                {
-                    global_set.insert(cat_trimmed.to_owned());
-                    src_set.insert(cat_trimmed.to_owned());
+                if !cat_trimmed.is_empty() {
+                    if cat_trimmed.contains("CANARY")
+                        || (cat_trimmed.len() >= 10 && !is_boilerplate_token(cat_trimmed))
+                    {
+                        global_set.insert(cat_trimmed.to_owned());
+                        src_set.insert(cat_trimmed.to_owned());
+                    }
+                    collect_partial_tokens(cat_trimmed, &mut global_set, &mut src_set);
                 }
             }
             if page.next.is_none() {
@@ -781,6 +784,28 @@ fn assemble_preserved_deskpkg_zip(
             .map_err(|e| InstallerError::InvalidInput(format!("zip finish error: {e}")))?;
     }
     Ok(cursor.into_inner())
+}
+
+fn collect_partial_tokens(
+    value: &str,
+    global_set: &mut BTreeSet<String>,
+    src_set: &mut BTreeSet<String>,
+) {
+    for raw in value.split_whitespace() {
+        let tok = raw.trim_matches(|c: char| {
+            matches!(
+                c,
+                ',' | ';' | '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}'
+            )
+        });
+        if tok.is_empty() {
+            continue;
+        }
+        if tok.contains("CANARY") || (tok.len() >= 10 && !is_boilerplate_token(tok)) {
+            global_set.insert(tok.to_owned());
+            src_set.insert(tok.to_owned());
+        }
+    }
 }
 
 fn is_boilerplate_token(token: &str) -> bool {

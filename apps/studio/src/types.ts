@@ -131,6 +131,7 @@ export type StudioPersistentState = {
   builderProvider: BuilderProvider;
   inAppProvider: InAppProvider;
   builderEndpoint: string;
+  inAppEndpoint: string;
   destinationLabel: string;
   localModel: LocalModelTag;
   hardwareProfile: HardwareProfile;
@@ -440,6 +441,7 @@ export type StudioGenerateOrEditRequest = {
   endpoint?: string;
   destinationLabel?: string;
   installId?: string;
+  appId?: string;
   appName?: string;
   nextVersion?: string;
   workClass?: string;

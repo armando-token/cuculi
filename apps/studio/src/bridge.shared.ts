@@ -110,6 +110,7 @@ export const DEFAULT_PERSISTENT_STATE: StudioPersistentState = {
   builderProvider: "openai",
   inAppProvider: "off",
   builderEndpoint: "",
+  inAppEndpoint: "",
   destinationLabel: "",
   localModel: "qwen2.5-coder:3b",
   hardwareProfile: "8gb",
@@ -202,6 +203,9 @@ export function sanitizeStudioUiPrefs(rawInput: unknown): StudioPersistentState 
   }
   if (typeof obj.builderEndpoint === "string") {
     base.builderEndpoint = obj.builderEndpoint;
+  }
+  if (typeof obj.inAppEndpoint === "string") {
+    base.inAppEndpoint = obj.inAppEndpoint;
   }
   if (typeof obj.destinationLabel === "string") {
     base.destinationLabel = obj.destinationLabel;

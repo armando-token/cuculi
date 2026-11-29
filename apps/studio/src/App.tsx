@@ -36,6 +36,7 @@ import type {
   DelimiterOption,
   HardwareProfile,
   InAppProvider,
+  InferredColumnSchema,
   InstalledAppRecord,
   LegacyLauncherEntryDto,
   LocalModelTag,
@@ -130,6 +131,7 @@ export function App() {
   const [privacyPreview, setPrivacyPreview] = useState<StudioPrivacyPreviewResult | null>(null);
   const [activeCandidate, setActiveCandidate] = useState<ActiveCandidateState | null>(null);
   const [editingInstallId, setEditingInstallId] = useState<string | null>(null);
+  const [rebindInstallId, setRebindInstallId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const fileUploadSeqRef = useRef<number>(0);
   const latestDelimiterRef = useRef<DelimiterOption>(persistent.spreadsheetDraftMeta.delimiter);
@@ -315,12 +317,18 @@ export function App() {
           hostInAppProvider === "google"
             ? hostInAppProvider
             : undefined;
+        const hostInAppEndpoint = dto.inAppAiConfig?.endpoint;
         updatePersistent((prev) => {
           const nextStrict = dto.strictLocalOnly;
           const nextProvider = validHostProvider ?? prev.inAppProvider;
+          const nextInAppEndpoint =
+            typeof hostInAppEndpoint === "string"
+              ? hostInAppEndpoint
+              : prev.inAppEndpoint;
           if (
             prev.strictLocalOnly === nextStrict &&
-            prev.inAppProvider === nextProvider
+            prev.inAppProvider === nextProvider &&
+            prev.inAppEndpoint === nextInAppEndpoint
           ) {
             return prev;
           }
@@ -328,6 +336,7 @@ export function App() {
             ...prev,
             strictLocalOnly: nextStrict,
             inAppProvider: nextProvider,
+            inAppEndpoint: nextInAppEndpoint,
           };
         });
         if (resolvedId) {
@@ -435,20 +444,24 @@ export function App() {
     }
   }, [activeInstalledApp?.specJson]);
 
-  const editingTargetId =
-    editingInstallId ?? (urlFlags.updateMode ? activeInstalledId : activeCandidate?.installId);
+  const rebindTargetApp = rebindInstallId
+    ? retainedUninstalledApps.find((a) => a.installId === rebindInstallId) ?? null
+    : null;
+  const editingTargetId = rebindInstallId
+    ? null
+    : editingInstallId ?? (urlFlags.updateMode ? activeInstalledId : activeCandidate?.installId);
   const editingTargetApp = editingTargetId
     ? installedApps.find((a) => a.installId === editingTargetId) ?? null
     : null;
   const editingBaseSpec = useMemo<AppSpecV1>(() => {
-    const raw = editingTargetApp?.specJson;
+    const raw = editingTargetApp?.specJson ?? rebindTargetApp?.specJson;
     if (!raw) return SPEC_V1_0;
     try {
       return validateAppSpec(JSON.parse(raw));
     } catch {
       return SPEC_V1_0;
     }
-  }, [editingTargetApp?.specJson]);
+  }, [editingTargetApp?.specJson, rebindTargetApp?.specJson]);
 
   const semanticDiffItems = useMemo(
     () => computeSemanticDiff(editingBaseSpec, draftSpec),
@@ -642,7 +655,7 @@ export function App() {
           await bridge.setInAppAiConfig({
             installId: activeInstalledIdRef.current || undefined,
             provider: persistent.inAppProvider,
-            endpoint: persistent.builderEndpoint.trim() || undefined,
+            endpoint: persistent.inAppEndpoint.trim() || undefined,
             destinationLabel: persistent.destinationLabel.trim() || undefined,
           });
         } catch {
@@ -801,6 +814,7 @@ export function App() {
   };
 
   const handleGenerateSyntheticPreview = () => {
+    fileUploadSeqRef.current += 1;
     guardsRef.current.bumpDraftEpoch();
     const synth = generateSyntheticSampleRows(
       persistent.spreadsheetDraftMeta.inferredSchemas,
@@ -895,6 +909,9 @@ export function App() {
             ? { destinationLabel: persistent.destinationLabel.trim() }
             : {}),
           ...(editingInstallId ? { installId: editingInstallId } : {}),
+          ...(!editingInstallId && rebindTargetApp?.appId
+            ? { appId: rebindTargetApp.appId }
+            : {}),
           appName: installNameInput,
           fields,
           operationId: slot.operationId,
@@ -1057,6 +1074,7 @@ export function App() {
     setActiveCandidate(null);
     setPrivacyPreview(null);
     setEditingInstallId(null);
+    setRebindInstallId(null);
     setDraftPreviewRows(bridge.mode === "browser-fixture" ? createGolden3Rows() : []);
     setDraftSpec(SPEC_V1_0);
     setDraftPreviewStatus(
@@ -1084,12 +1102,16 @@ export function App() {
       }
       importBatchId = installBatchRef.current.batchId;
     }
-    const targetUpdateApp =
-      (editingInstallId
-        ? installedApps.find((a) => a.installId === editingInstallId)
-        : undefined) ?? activeInstalledApp;
+    const targetUpdateApp = rebindInstallId
+      ? null
+      : editingInstallId
+        ? installedApps.find((a) => a.installId === editingInstallId) ?? null
+        : urlFlags.updateMode
+          ? activeInstalledApp
+          : null;
     const isUpdateViaHost =
       bridge.mode === "tauri" &&
+      !rebindInstallId &&
       (urlFlags.updateMode || Boolean(editingInstallId)) &&
       Boolean(targetUpdateApp) &&
       Boolean(activeCandidate) &&
@@ -1117,11 +1139,34 @@ export function App() {
           return;
         }
         if (!updateRes.ok || !updateRes.installedApp) {
-          setInstallStatus({
-            kind: "error",
-            category: updateRes.error?.category ?? "Compatibility",
-            message: updateRes.error?.message ?? "Update failed.",
-          });
+          const reason = updateRes.error?.reason;
+          const cat: StudioErrorCategory =
+            updateRes.error?.category ??
+            (reason === "CAS_CONFLICT" ? "Conflict" : "Compatibility");
+          const msg = updateRes.error?.message ?? "Update failed.";
+          if (reason === "CAS_CONFLICT") {
+            setPendingUpdateCandidate(null);
+            setUpdateConflictState({ reason: "CAS_CONFLICT", message: msg });
+            setInstallStatus({
+              kind: "error",
+              category: cat,
+              message: msg,
+            });
+            await hydrateFromHost(targetUpdateApp.installId);
+          } else if (reason === "SESSION_ACTIVE" || reason === "LOCK_HELD") {
+            setUpdateConflictState({ reason, message: msg });
+            setInstallStatus({
+              kind: "error",
+              category: cat,
+              message: msg,
+            });
+          } else {
+            setInstallStatus({
+              kind: "error",
+              category: cat,
+              message: msg,
+            });
+          }
           return;
         }
         const updatedApp = updateRes.installedApp;
@@ -1132,6 +1177,8 @@ export function App() {
         activeInstalledIdRef.current = updatedApp.installId;
         setActiveInstalledId(updatedApp.installId);
         setEditingInstallId(null);
+        setRebindInstallId(null);
+        setUpdateConflictState(null);
         setHasFreshInstall(true);
         setOfferLauncherRepair(Boolean(updatedApp.launcherRepairPending));
         setOpenVerificationSummary(null);
@@ -1143,19 +1190,21 @@ export function App() {
         return;
       }
 
-      const retainedTarget = editingInstallId
-        ? retainedUninstalledApps.find((a) => a.installId === editingInstallId)
+      const retainedTarget = rebindInstallId
+        ? retainedUninstalledApps.find((a) => a.installId === rebindInstallId)
         : undefined;
       const res = await bridge.installPackage({
         operationId: slot.operationId,
         displayName: installNameInput,
         spec: draftSpec,
         candidateMode: urlFlags.candidateMode,
-        updateMode: urlFlags.updateMode,
+        updateMode: urlFlags.updateMode && !rebindInstallId,
         recordCount: shouldImportPreviewRows ? draftPreviewRows.length : 0,
-        installId: urlFlags.updateMode
-          ? activeInstalledApp?.installId
-          : retainedTarget?.installId ?? activeCandidate?.installId,
+        installId: rebindInstallId
+          ? retainedTarget?.installId ?? rebindInstallId
+          : urlFlags.updateMode
+            ? activeInstalledApp?.installId
+            : activeCandidate?.installId,
         candidateId: activeCandidate?.candidateId,
         ...(activeCandidate?.candidateId
           ? {}
@@ -1165,7 +1214,8 @@ export function App() {
             }),
         expectedCandidateDigest: activeCandidate?.releaseDigest,
         verdictPath: activeCandidate?.evaluationReport?.verdictPath,
-        expectedBaseDigest: urlFlags.updateMode ? activeInstalledApp?.activeDigest : undefined,
+        expectedBaseDigest:
+          urlFlags.updateMode && !rebindInstallId ? activeInstalledApp?.activeDigest : undefined,
         importInitialRows: shouldImportPreviewRows ? draftPreviewRows : undefined,
         importBatchId,
       });
@@ -1191,6 +1241,9 @@ export function App() {
 
       installBatchRef.current = null;
       setImportPreviewRowsOnInstall(false);
+      setEditingInstallId(null);
+      setRebindInstallId(null);
+      setUpdateConflictState(null);
       const newApp = res.installedApp;
       setInstalledApps((prev) => [
         ...prev.filter((a) => a.installId !== newApp.installId),
@@ -1211,6 +1264,17 @@ export function App() {
     } catch (err) {
       if (guardsRef.current.isCanceled(slot.operationId)) return;
       const parsed = parseStudioErrorPayload(err);
+      if (isUpdateViaHost && targetUpdateApp && parsed.reason === "CAS_CONFLICT") {
+        setPendingUpdateCandidate(null);
+        setUpdateConflictState({ reason: "CAS_CONFLICT", message: parsed.message });
+        setInstallStatus({
+          kind: "error",
+          category: parsed.category,
+          message: parsed.message,
+        });
+        await hydrateFromHost(targetUpdateApp.installId);
+        return;
+      }
       setInstallStatus({
         kind: "error",
         category: parsed.category,
@@ -1303,7 +1367,7 @@ export function App() {
     const startInstallEpoch = guardsRef.current.installEpoch;
     const destination =
       persistent.destinationLabel.trim() ||
-      persistent.builderEndpoint.trim() ||
+      persistent.inAppEndpoint.trim() ||
       persistent.inAppProvider;
     try {
       const res = await bridge.runInAppAiSuggest({
@@ -1314,7 +1378,7 @@ export function App() {
         action,
         strictLocalOnly: persistent.strictLocalOnly,
         inAppProvider: persistent.inAppProvider,
-        endpoint: persistent.builderEndpoint,
+        endpoint: persistent.inAppEndpoint,
         destination,
         aiOfflineSimulated,
       });
@@ -1367,6 +1431,7 @@ export function App() {
     setDraftSpec(activeInstalledSpec);
     setInstallNameInput(activeInstalledApp.displayName);
     setEditingInstallId(activeInstalledApp.installId);
+    setRebindInstallId(null);
     setActiveCandidate(null);
     setDraftPreviewStatus(
       `Editing ${activeInstalledApp.displayName} v${activeInstalledApp.version} in isolated draft preview; live app.sqlite is untouched.`,
@@ -1766,16 +1831,47 @@ export function App() {
   };
 
   const handleReinstallRetained = (retained: InstalledAppRecord) => {
+    let parsedRetainedSpec = SPEC_V1_0;
     try {
-      setDraftSpec(
-        retained.specJson ? validateAppSpec(JSON.parse(retained.specJson)) : SPEC_V1_0,
-      );
+      if (retained.specJson) {
+        parsedRetainedSpec = validateAppSpec(JSON.parse(retained.specJson));
+      }
     } catch {
-      setDraftSpec(SPEC_V1_0);
+      parsedRetainedSpec = SPEC_V1_0;
     }
+    setDraftSpec(parsedRetainedSpec);
     setInstallNameInput(retained.displayName);
-    setEditingInstallId(retained.installId);
+    setRebindInstallId(retained.installId);
+    setEditingInstallId(null);
     setActiveCandidate(null);
+    setPrivacyPreview(null);
+    const validRoles = new Set<TargetColumnRole>([
+      "id",
+      "category",
+      "amountMinor",
+      "currency",
+      "status",
+      "note",
+      "ignore",
+    ]);
+    const retainedSchemas: InferredColumnSchema[] = parsedRetainedSpec.fields.map((f) => ({
+      header: f.id,
+      role: validRoles.has(f.id as TargetColumnRole) ? (f.id as TargetColumnRole) : "ignore",
+      inferredType: f.type,
+    }));
+    updatePersistent((prev) => ({
+      ...prev,
+      spreadsheetDraftMeta: {
+        ...prev.spreadsheetDraftMeta,
+        goalPrompt:
+          prev.spreadsheetDraftMeta.goalPrompt.trim() ||
+          `Reinstall ${retained.displayName} and recover ${retained.recordCount} retained records.`,
+        inferredSchemas:
+          retainedSchemas.length > 0
+            ? retainedSchemas
+            : prev.spreadsheetDraftMeta.inferredSchemas,
+      },
+    }));
     setDraftPreviewStatus(
       `Reinstalling retained app ${retained.displayName} (${retained.recordCount} retained records preserved).`,
     );
@@ -2213,7 +2309,13 @@ export function App() {
                       value={persistent.inAppProvider}
                       onChange={(e) => {
                         const next = e.target.value as InAppProvider;
-                        updatePersistent((prev) => ({ ...prev, inAppProvider: next }));
+                        const nextEndpoint =
+                          persistent.inAppProvider === next ? persistent.inAppEndpoint : "";
+                        updatePersistent((prev) => ({
+                          ...prev,
+                          inAppProvider: next,
+                          inAppEndpoint: prev.inAppProvider === next ? prev.inAppEndpoint : "",
+                        }));
                         setInAppMessage(
                           next === "off"
                             ? "In-App AI disabled (0 optional egress)."
@@ -2224,7 +2326,7 @@ export function App() {
                             .setInAppAiConfig({
                               installId: activeInstalledIdRef.current || undefined,
                               provider: next,
-                              endpoint: persistent.builderEndpoint.trim() || undefined,
+                              endpoint: nextEndpoint.trim() || undefined,
                               destinationLabel:
                                 persistent.destinationLabel.trim() || undefined,
                             })
@@ -2256,30 +2358,50 @@ export function App() {
                   </div>
 
                   <div className="studio-field">
-                    <label className="studio-label" htmlFor="inapp-api-key-input">
-                      In-App AI Key (memory-only)
+                    <label className="studio-label" htmlFor="inapp-endpoint-input">
+                      In-App Endpoint URL
                     </label>
-                    <div className="studio-inline-input">
-                      <input
-                        id="inapp-api-key-input"
-                        data-testid="inapp-api-key-input"
-                        type="password"
-                        className="studio-input"
-                        autoComplete="off"
-                        placeholder="Separate In-App key"
-                        value={inAppKeyInput}
-                        onChange={(e) => setInAppKeyInput(e.target.value)}
-                      />
-                      <button
-                        type="button"
-                        data-testid="save-inapp-key-btn"
-                        className="studio-btn"
-                        disabled={Boolean(pendingOps.keychain)}
-                        onClick={() => void handleSaveInAppKey()}
-                      >
-                        Save Key
-                      </button>
-                    </div>
+                    <input
+                      id="inapp-endpoint-input"
+                      data-testid="inapp-endpoint-input"
+                      type="text"
+                      className="studio-input"
+                      placeholder="Default provider endpoint"
+                      value={persistent.inAppEndpoint}
+                      onChange={(e) =>
+                        updatePersistent((prev) => ({
+                          ...prev,
+                          inAppEndpoint: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="studio-field">
+                  <label className="studio-label" htmlFor="inapp-api-key-input">
+                    In-App AI Key (memory-only)
+                  </label>
+                  <div className="studio-inline-input">
+                    <input
+                      id="inapp-api-key-input"
+                      data-testid="inapp-api-key-input"
+                      type="password"
+                      className="studio-input"
+                      autoComplete="off"
+                      placeholder="Separate In-App key"
+                      value={inAppKeyInput}
+                      onChange={(e) => setInAppKeyInput(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      data-testid="save-inapp-key-btn"
+                      className="studio-btn"
+                      disabled={Boolean(pendingOps.keychain)}
+                      onClick={() => void handleSaveInAppKey()}
+                    >
+                      Save Key
+                    </button>
                   </div>
                 </div>
 
@@ -2692,7 +2814,9 @@ export function App() {
                 <strong>
                   {editingTargetApp
                     ? `Semantic Diff (v${editingTargetApp.version} -> draft):`
-                    : "Semantic Diff (v1.0 -> v1.1-draft):"}
+                    : rebindTargetApp
+                      ? `Semantic Diff (retained v${rebindTargetApp.version} -> reinstall draft):`
+                      : "Semantic Diff (v1.0 -> v1.1-draft):"}
                 </strong>{" "}
                 {semanticDiffItems.join(" | ")}
               </div>
@@ -2817,7 +2941,10 @@ export function App() {
                     }
                     onClick={() => void handleSignAndInstall()}
                   >
-                    {urlFlags.updateMode || editingInstallId
+                    {!rebindInstallId &&
+                    (urlFlags.updateMode ||
+                      (editingInstallId &&
+                        installedApps.some((a) => a.installId === editingInstallId)))
                       ? "Sign & Update"
                       : "Sign & Install"}
                   </button>

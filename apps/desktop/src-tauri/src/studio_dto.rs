@@ -499,6 +499,8 @@ pub struct StudioGenerateOrEditRequest {
     #[serde(default)]
     pub install_id: Option<String>,
     #[serde(default)]
+    pub app_id: Option<String>,
+    #[serde(default)]
     pub app_name: Option<String>,
     #[serde(default)]
     pub next_version: Option<String>,

@@ -3729,6 +3729,14 @@ pub(crate) async fn studio_generate_or_edit_core(
         (None, None)
     };
 
+    if let Some(ref aid) = req.app_id {
+        let trimmed = aid.trim();
+        if !trimmed.is_empty() {
+            validate_safe_id(trimmed, "app_id")
+                .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+        }
+    }
+
     #[derive(serde::Serialize)]
     struct GenerateReqHashPayload<'a> {
         mode: &'a str,
@@ -3740,6 +3748,7 @@ pub(crate) async fn studio_generate_or_edit_core(
         goal: &'a str,
         destination_label: Option<&'a str>,
         install_id: Option<&'a str>,
+        app_id: Option<&'a str>,
         app_name: Option<&'a str>,
         next_version: Option<&'a str>,
         work_class: Option<&'a str>,
@@ -3761,6 +3770,11 @@ pub(crate) async fn studio_generate_or_edit_core(
         goal: &req.goal,
         destination_label: req.destination_label.as_deref(),
         install_id: req.install_id.as_deref(),
+        app_id: req
+            .app_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
         app_name: req.app_name.as_deref(),
         next_version: req.next_version.as_deref(),
         work_class: req.work_class.as_deref(),
@@ -4085,6 +4099,13 @@ pub(crate) async fn studio_generate_or_edit_core(
     let app_id_meta = base_install
         .as_ref()
         .map(|i| i.app_id.clone())
+        .or_else(|| {
+            req.app_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
         .unwrap_or_else(|| target_install_id.clone());
     let app_name_meta = req
         .app_name
@@ -5335,33 +5356,51 @@ pub(crate) fn studio_update_installed_app_core(
 
     match state.installer.update(&upd_req) {
         Ok(outcome) => {
-            let persisted = state
-                .installer
-                .get_install(&iid)
-                .map_err(|e| {
-                    serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
-                })?
-                .ok_or_else(|| {
-                    format_studio_error_json(
+            let post_commit_res = (|| -> Result<antropic_storage::InstallRecord, String> {
+                let persisted = state
+                    .installer
+                    .get_install(&iid)
+                    .map_err(|e| {
+                        serde_json::to_string(&map_installer_err_to_studio_dto(&e))
+                            .unwrap_or_default()
+                    })?
+                    .ok_or_else(|| {
+                        format_studio_error_json(
+                            "STORAGE_ERROR",
+                            StudioErrorCategory::Storage,
+                            false,
+                            None,
+                            &format!("install '{iid}' missing after update commit"),
+                        )
+                    })?;
+
+                if persisted.active_digest.as_deref() != Some(outcome.active_digest.as_str())
+                    || persisted.app_id != verified_pkg.manifest.app_id
+                {
+                    return Err(format_studio_error_json(
                         "STORAGE_ERROR",
                         StudioErrorCategory::Storage,
                         false,
                         None,
-                        &format!("install '{iid}' missing after update commit"),
-                    )
-                })?;
-
-            if persisted.active_digest.as_deref() != Some(outcome.active_digest.as_str())
-                || persisted.app_id != verified_pkg.manifest.app_id
-            {
-                return Err(format_studio_error_json(
-                    "STORAGE_ERROR",
-                    StudioErrorCategory::Storage,
-                    false,
-                    None,
-                    &format!("post-commit update readback mismatch for '{iid}'"),
-                ));
-            }
+                        &format!("post-commit update readback mismatch for '{iid}'"),
+                    ));
+                }
+                Ok(persisted)
+            })();
+            let persisted = match post_commit_res {
+                Ok(p) => p,
+                Err(err_json) => {
+                    let _ = state.broker.registry().complete_studio_op(
+                        &binding.label,
+                        op_id,
+                        "failed",
+                        Some(&iid),
+                        None,
+                        Some(&err_json),
+                    );
+                    return Err(err_json);
+                }
+            };
 
             let installed_app = build_installed_app_dto(state, &persisted);
             let history = build_version_history_for_install(state, &iid, Some(&installed_app));
@@ -6814,8 +6853,9 @@ pub(crate) async fn studio_in_app_ai_suggest_core(
         ));
     }
 
+    let is_local_norm = is_local_provider(&norm_provider);
     let effective_provider = if action == "use-local" {
-        if is_local_provider(&norm_provider) {
+        if is_local_norm {
             norm_provider
         } else {
             "ollama".to_owned()
@@ -6823,14 +6863,14 @@ pub(crate) async fn studio_in_app_ai_suggest_core(
     } else {
         norm_provider
     };
-    let effective_endpoint = if action == "use-local" && !is_local_provider(raw_provider) {
+    let effective_endpoint = if action == "use-local" && !is_local_norm {
         default_endpoint_for_provider("ollama")
             .unwrap_or("http://127.0.0.1:11434")
             .to_owned()
     } else {
         endpoint
     };
-    let effective_model = if action == "use-local" && !is_local_provider(raw_provider) {
+    let effective_model = if action == "use-local" && !is_local_norm {
         default_model_for_provider("ollama").to_owned()
     } else {
         model
@@ -7293,6 +7333,7 @@ mod tests {
                     endpoint: None,
                     destination_label: Some("OpenAI".to_owned()),
                     install_id: None,
+                    app_id: None,
                     app_name: None,
                     next_version: None,
                     work_class: None,
@@ -7366,6 +7407,7 @@ mod tests {
                     endpoint: None,
                     destination_label: Some("OpenAI".to_owned()),
                     install_id: None,
+                    app_id: None,
                     app_name: Some("Invoice Hold Review".to_owned()),
                     next_version: Some("1.0.0".to_owned()),
                     work_class: None,
@@ -7564,6 +7606,7 @@ mod tests {
                     endpoint: None,
                     destination_label: None,
                     install_id: None,
+                    app_id: None,
                     app_name: None,
                     next_version: None,
                     work_class: None,
@@ -7896,6 +7939,7 @@ mod tests {
                     endpoint: Some(ep.clone()),
                     destination_label: None,
                     install_id: Some(app.install_id.clone()),
+                    app_id: None,
                     app_name: None,
                     next_version: None,
                     work_class: None,
@@ -7927,6 +7971,7 @@ mod tests {
                     endpoint: Some(ep.clone()),
                     destination_label: None,
                     install_id: Some(app.install_id.clone()),
+                    app_id: None,
                     app_name: None,
                     next_version: None,
                     work_class: None,
@@ -7958,6 +8003,7 @@ mod tests {
                     endpoint: Some(ep.clone()),
                     destination_label: None,
                     install_id: Some(app.install_id.clone()),
+                    app_id: None,
                     app_name: None,
                     next_version: None,
                     work_class: None,
@@ -7995,6 +8041,7 @@ mod tests {
                     endpoint: Some(ep),
                     destination_label: None,
                     install_id: Some(app.install_id),
+                    app_id: None,
                     app_name: Some("Different Name".to_owned()),
                     next_version: None,
                     work_class: None,
@@ -8060,6 +8107,7 @@ mod tests {
                     endpoint: None,
                     destination_label: Some("OpenAI".to_owned()),
                     install_id: None,
+                    app_id: None,
                     app_name: Some("Supplier M4 App".to_owned()),
                     next_version: Some("1.0.0".to_owned()),
                     work_class: None,
@@ -8558,6 +8606,7 @@ mod tests {
                     endpoint: None,
                     destination_label: Some("OpenAI".to_owned()),
                     install_id: None,
+                    app_id: None,
                     app_name: Some("Guard Test App".to_owned()),
                     next_version: Some("1.0.0".to_owned()),
                     work_class: None,
@@ -8815,6 +8864,7 @@ mod tests {
                     endpoint: None,
                     destination_label: Some("OpenAI".to_owned()),
                     install_id: Some(app_v1.install_id.clone()),
+                    app_id: None,
                     app_name: Some("Guard Test App".to_owned()),
                     next_version: Some("1.0.1".to_owned()),
                     work_class: None,
@@ -9454,6 +9504,7 @@ mod tests {
                     endpoint: None,
                     destination_label: Some("OpenAI".to_owned()),
                     install_id: install_id.map(str::to_owned),
+                    app_id: None,
                     app_name: Some("M5 Alpha Review".to_owned()),
                     next_version: Some(if install_id.is_some() {
                         "1.1.0".to_owned()
@@ -10734,5 +10785,210 @@ mod tests {
             String::from_utf8_lossy(&sub.stdout),
             String::from_utf8_lossy(&sub.stderr)
         );
+    }
+
+    #[test]
+    fn m5_r2_reinstall_retained_fresh_generate_with_app_id_and_provider_norm() {
+        let tmp = TmpRoot::new("m5_r2_rebind_and_norm");
+        let dr_path = tmp.0.join("data_root");
+        let apps_dir = tmp.0.join("Applications");
+        fs::create_dir_all(&dr_path).unwrap();
+        fs::create_dir_all(&apps_dir).unwrap();
+        let state = Arc::new(HostState::open(Some(&dr_path), HostMode::Studio, false).unwrap());
+        let binding = studio_binding_for(&state, "studio", "tauri://localhost");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let spec = json!({
+            "specVersion": 1,
+            "archetype": "review-table",
+            "entity": "records",
+            "fields": [
+                { "id": "category", "type": "text" },
+                { "id": "amountMinor", "type": "money", "currency": "USD", "scale": 2 },
+                { "id": "status", "type": "enum", "values": ["new", "approved", "hold"] },
+                { "id": "note", "type": "text", "editable": true }
+            ],
+            "views": [{
+                "id": "ledger",
+                "component": "ReviewTable",
+                "columns": ["category", "amountMinor", "status", "note"],
+                "filter": { "field": "category", "operator": "equals", "optional": true },
+                "footer": { "aggregate": "sum", "field": "amountMinor", "scope": "all" }
+            }],
+            "actions": [
+                { "id": "save-review", "kind": "update", "fields": ["status", "note"] },
+                { "id": "ai-review", "kind": "ai.suggest", "purpose": "review-anomaly", "fields": ["category", "amountMinor", "note"] }
+            ]
+        });
+
+        let (gen1, eval1) = generate_eval_candidate_for_spec(
+            &rt,
+            &state,
+            &binding,
+            None,
+            "RebindApp",
+            spec.clone(),
+        );
+        let app1 = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-r2-init".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("RebindApp".to_owned()),
+                install_id: None,
+                candidate_id: Some(gen1.candidate_id),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen1.release_digest),
+                verdict_path: Some(eval1.verdict_path),
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: Some(seven_row_fixture_rows()),
+                import_batch_id: Some("batch-r2-init".to_owned()),
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap()
+        .installed_app
+        .unwrap();
+
+        // Uninstall keeping data
+        let uninst = studio_uninstall_app_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioUninstallAppRequest {
+                install_id: app1.install_id.clone(),
+                keep_data: true,
+                confirm_delete_data: false,
+            },
+            Some(&apps_dir),
+        )
+        .unwrap();
+        assert!(uninst.data_retained);
+
+        // Fresh generation WITHOUT passing UNINSTALLED install_id as edit base,
+        // passing app_id = app1.app_id so rebind matches publisher & app_id cleanly.
+        let preview = studio_privacy_preview_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioPrivacyPreviewRequest {
+                goal: "Reinstall RebindApp".to_owned(),
+                provider: Some("ollama".to_owned()),
+                model: None,
+                endpoint: None,
+                destination_label: None,
+                install_id: None,
+                purpose: None,
+                fields: vec![],
+                ttl_seconds: Some(300),
+                cancel: false,
+            },
+        )
+        .unwrap();
+        let gen2 = rt
+            .block_on(studio_generate_or_edit_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioGenerateOrEditRequest {
+                    receipt_id: preview.receipt_id,
+                    payload_digest: preview.payload_digest,
+                    goal: "Reinstall RebindApp".to_owned(),
+                    provider: Some("ollama".to_owned()),
+                    model: None,
+                    endpoint: None,
+                    destination_label: None,
+                    install_id: None,
+                    app_id: Some(app1.app_id.clone()),
+                    app_name: Some("RebindApp".to_owned()),
+                    next_version: None,
+                    work_class: None,
+                    operation_id: Some("op-r2-gen2".to_owned()),
+                    deadline_ms: None,
+                    fields: vec![],
+                    spec_override: Some(spec),
+                    expected_columns: None,
+                    expected_filter_field: None,
+                    expected_footer_scope: None,
+                },
+            ))
+            .unwrap();
+        let eval2 = studio_evaluate_candidate_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            None,
+            &StudioEvaluateCandidateRequest {
+                candidate_id: gen2.candidate_id.clone(),
+                candidate_package_path: gen2.candidate_package_path.clone(),
+                install_id: None,
+                expected_columns: None,
+                expected_filter_field: None,
+                expected_footer_scope: None,
+                expected_spec_hash: Some(gen2.spec_hash),
+            },
+        )
+        .unwrap();
+        assert!(eval2.accepted);
+
+        let rebound = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-r2-rebind".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("RebindApp".to_owned()),
+                install_id: Some(app1.install_id.clone()),
+                candidate_id: Some(gen2.candidate_id),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen2.release_digest),
+                verdict_path: Some(eval2.verdict_path),
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap();
+        assert!(rebound.ok);
+        let rebound_app = rebound.installed_app.unwrap();
+        assert_eq!(rebound_app.install_id, app1.install_id);
+        assert_eq!(rebound_app.record_count, 7);
+
+        // Mixed-case/whitespace local provider uses normalized check consistently
+        let (ollama_ep, ollama_hits, _ol_bodies, ol_h) = spawn_local_http_mock("ollama", "");
+        let local_res = rt
+            .block_on(studio_in_app_ai_suggest_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioInAppAiSuggestRequest {
+                    install_id: rebound_app.install_id,
+                    row_ids: vec!["R01".to_owned()],
+                    action: "use-local".to_owned(),
+                    provider: Some(" Ollama ".to_owned()),
+                    model: None,
+                    endpoint: Some(ollama_ep),
+                    destination_label: None,
+                    ai_offline_simulated: false,
+                },
+            ))
+            .unwrap();
+        assert!(local_res.ok);
+        assert_eq!(local_res.route.as_deref(), Some("local"));
+        assert_eq!(ollama_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let _ = ol_h.join();
     }
 }
