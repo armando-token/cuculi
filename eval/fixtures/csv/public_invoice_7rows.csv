@@ -1,0 +1,8 @@
+external_id,category,amount_usd
+R01,Parts,12.34
+R02,Labor,20.05
+R03,Parts,0.10
+R04,Freight,8.49
+R05,Labor,11.02
+R06,Parts,3.75
+R07,Freight,0.25

@@ -57,12 +57,82 @@ function readBody(req) {
   });
 }
 
-function sanitizeHeaders(headers) {
+const SENSITIVE_HEADER_KEYS = new Set([
+  'authorization',
+  'x-api-key',
+  'x-goog-api-key',
+  'proxy-authorization',
+  'cookie',
+]);
+
+export function sanitizeUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return rawUrl;
+  return rawUrl.replace(/([?&](?:key|api_key|token|access_token)=)[^&\s]+/gi, '$1[REDACTED]');
+}
+
+export function sanitizeHeaders(headers) {
   const out = {};
   for (const [k, v] of Object.entries(headers || {})) {
-    out[k.toLowerCase()] = v;
+    const lk = k.toLowerCase();
+    out[lk] = SENSITIVE_HEADER_KEYS.has(lk) ? '[REDACTED]' : v;
   }
   return out;
+}
+
+export function hasAuthHeader(headers, rawUrl = '') {
+  for (const [k, v] of Object.entries(headers || {})) {
+    const lk = k.toLowerCase();
+    if (SENSITIVE_HEADER_KEYS.has(lk) && v !== undefined && String(v).trim() !== '') {
+      return true;
+    }
+  }
+  if (typeof rawUrl === 'string' && /[?&](?:key|api_key|token|access_token)=[^&\s]+/i.test(rawUrl)) {
+    return true;
+  }
+  return false;
+}
+
+export function summarizeLogFile(logPath) {
+  const entries = [];
+  if (logPath && fs.existsSync(logPath)) {
+    const raw = fs.readFileSync(logPath, 'utf8').trim();
+    if (raw) {
+      for (const line of raw.split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          entries.push(JSON.parse(line));
+        } catch {
+          // ignore partial trailing line
+        }
+      }
+    }
+  }
+  const statusCounts = {};
+  const requestIds = [];
+  const urls = new Set();
+  const scenarios = {};
+  let authHeaderPresentCount = 0;
+  for (const e of entries) {
+    if (e.status_code !== undefined) {
+      const k = String(e.status_code);
+      statusCounts[k] = (statusCounts[k] || 0) + 1;
+    }
+    if (e.request_id) requestIds.push(e.request_id);
+    if (e.url) urls.add(e.url);
+    if (e.scenario) {
+      scenarios[e.scenario] = (scenarios[e.scenario] || 0) + 1;
+    }
+    if (e.auth_header_present) authHeaderPresentCount += 1;
+  }
+  return {
+    log_path: logPath || null,
+    total_events: entries.length,
+    status_counts: statusCounts,
+    auth_header_present_count: authHeaderPresentCount,
+    urls: Array.from(urls).sort(),
+    request_ids: requestIds,
+    scenarios,
+  };
 }
 
 function buildProviderPayload(provider, contentObj, usageMode = 'normal') {
@@ -173,12 +243,15 @@ export function createAiProviderServer(options = {}) {
     provider = 'openai',
     retryAfter = 1,
     failCount = 1,
+    hangMs: initialHangMs = 5000,
     responsePayload = DEFAULT_APPSPEC_V1,
   } = options;
 
   let currentScenario = initialScenario;
+  let currentHangMs = Number(initialHangMs) || 5000;
   let requestSeq = 0;
   let transientFailuresRemaining = failCount;
+  const activeTimers = new Set();
 
   const server = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') {
@@ -195,7 +268,10 @@ export function createAiProviderServer(options = {}) {
     const rawBody = await readBody(req);
     const bodyText = rawBody.toString('utf8');
     const bodySha256 = crypto.createHash('sha256').update(rawBody).digest('hex');
+    const authHeaderPresent = hasAuthHeader(req.headers, req.url);
+    const rawAuthorization = req.headers?.authorization;
     const headers = sanitizeHeaders(req.headers);
+    const safeUrl = sanitizeUrl(req.url);
 
     let parsedBody = null;
     try {
@@ -214,8 +290,9 @@ export function createAiProviderServer(options = {}) {
         mode: 'ai-provider',
         provider,
         method: req.method,
-        url: req.url,
+        url: safeUrl,
         headers,
+        auth_header_present: authHeaderPresent,
         body: bodyText,
         body_sha256: bodySha256,
         scenario: activeScenario,
@@ -232,8 +309,29 @@ export function createAiProviderServer(options = {}) {
       if (parsedBody && typeof parsedBody.failCount === 'number') {
         transientFailuresRemaining = parsedBody.failCount;
       }
+      if (parsedBody && typeof parsedBody.hangMs === 'number') {
+        currentHangMs = parsedBody.hangMs;
+      }
       res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' });
-      res.end(JSON.stringify({ ok: true, scenario: currentScenario, failCount: transientFailuresRemaining }));
+      res.end(JSON.stringify({ ok: true, scenario: currentScenario, failCount: transientFailuresRemaining, hangMs: currentHangMs }));
+      return;
+    }
+
+    if (activeScenario === 'timeout') {
+      const hangDuration = headers['x-e2e-hang-ms'] ? Number(headers['x-e2e-hang-ms']) : currentHangMs;
+      recordLog(504, { timeout_hang_ms: hangDuration });
+      const timer = setTimeout(() => {
+        activeTimers.delete(timer);
+        if (!res.writableEnded && !res.destroyed) {
+          res.writeHead(504, { 'content-type': 'application/json', 'x-request-id': reqId, 'access-control-allow-origin': '*' });
+          res.end(JSON.stringify({ error: { message: 'Gateway timeout', code: 504 } }));
+        }
+      }, Math.max(0, hangDuration));
+      activeTimers.add(timer);
+      req.on('close', () => {
+        clearTimeout(timer);
+        activeTimers.delete(timer);
+      });
       return;
     }
 
@@ -274,7 +372,7 @@ export function createAiProviderServer(options = {}) {
       res.writeHead(401, { 'content-type': 'application/json', 'x-request-id': reqId, 'access-control-allow-origin': '*' });
       const errDetail =
         activeScenario === 'echo-auth-error'
-          ? `Unauthorized header: ${headers.authorization || 'none'}`
+          ? `Unauthorized header: ${rawAuthorization || 'none'}`
           : 'Invalid API key';
       res.end(JSON.stringify({ error: { message: errDetail, type: 'authentication_error', code: 401 } }));
       return;
@@ -372,7 +470,12 @@ export function createAiProviderServer(options = {}) {
       new Promise((resolve) => {
         server.listen(port, host, () => resolve(server.address()));
       }),
-    stop: () => new Promise((resolve) => server.close(() => resolve())),
+    stop: () =>
+      new Promise((resolve) => {
+        for (const t of activeTimers) clearTimeout(t);
+        activeTimers.clear();
+        server.close(() => resolve());
+      }),
   };
 }
 
@@ -388,6 +491,7 @@ export function createUpdaterCdnServer(options = {}) {
 
   const server = http.createServer((req, res) => {
     const reqPath = decodeURIComponent((req.url || '/').split('?')[0]);
+    const authHeaderPresent = hasAuthHeader(req.headers, req.url);
     const headers = sanitizeHeaders(req.headers);
 
     const recordLog = (statusCode) => {
@@ -395,8 +499,9 @@ export function createUpdaterCdnServer(options = {}) {
         timestamp: new Date().toISOString(),
         mode: 'updater-cdn',
         method: req.method,
-        url: req.url,
+        url: sanitizeUrl(req.url),
         headers,
+        auth_header_present: authHeaderPresent,
         status_code: statusCode,
       });
     };
@@ -474,8 +579,9 @@ export function createEgressTrapServer(options = {}) {
       mode: 'egress-trap',
       event: 'http_request',
       method: req.method,
-      url: req.url,
+      url: sanitizeUrl(req.url),
       headers: sanitizeHeaders(req.headers),
+      auth_header_present: hasAuthHeader(req.headers, req.url),
     });
     res.writeHead(403, { 'content-type': 'text/plain' });
     res.end('Egress forbidden by E2E trap');
@@ -511,6 +617,8 @@ const VALUE_FLAGS = new Set([
   'provider',
   'retry-after',
   'fail-count',
+  'hang-ms',
+  'summary-out',
   'response-file',
   'root',
   'latest-json',
@@ -529,6 +637,7 @@ const AI_SCENARIOS = new Set([
   'invalid-json',
   'mid-stream-abort',
   'missing-usage',
+  'timeout',
 ]);
 const CDN_SCENARIOS = new Set(['ok', 'offline-503']);
 
@@ -591,16 +700,42 @@ async function runSelfTest() {
 
     const r4 = await fetch(`http://127.0.0.1:${aiAddr.port}/v1/chat/completions`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-e2e-scenario': 'ok-sse' },
+      headers: {
+        'content-type': 'application/json',
+        'authorization': 'Bearer sk-selftest-secret-9999',
+        'x-api-key': 'AIzaSelfTestKey9999',
+        'x-e2e-scenario': 'ok-sse',
+      },
       body: JSON.stringify({ stream: true }),
     });
     assert.equal(r4.status, 200);
     const sseText = await r4.text();
     assert.ok(sseText.includes('data: [DONE]'));
 
+    const r5 = await fetch(`http://127.0.0.1:${aiAddr.port}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-e2e-scenario': 'timeout',
+        'x-e2e-hang-ms': '60',
+      },
+      body: JSON.stringify({ model: 'gpt-4o-mini-mock' }),
+    });
+    assert.equal(r5.status, 504);
+
     await ai.stop();
-    const aiLines = fs.readFileSync(aiLog, 'utf8').trim().split('\n');
-    assert.equal(aiLines.length, 4);
+    const aiRawLog = fs.readFileSync(aiLog, 'utf8');
+    assert.equal(aiRawLog.includes('sk-selftest-secret-9999'), false, 'raw authorization header must never be logged');
+    assert.equal(aiRawLog.includes('AIzaSelfTestKey9999'), false, 'raw x-api-key header must never be logged');
+    const aiLines = aiRawLog.trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(aiLines.length, 5);
+    assert.equal(aiLines[3].headers.authorization, '[REDACTED]');
+    assert.equal(aiLines[3].headers['x-api-key'], '[REDACTED]');
+    assert.equal(aiLines[3].auth_header_present, true);
+    assert.equal(aiLines[0].auth_header_present, false);
+    const summary = summarizeLogFile(aiLog);
+    assert.equal(summary.total_events, 5);
+    assert.equal(summary.auth_header_present_count, 1);
 
     // Updater CDN check
     const cdnRoot = path.join(tmpDir, 'cdn');
@@ -679,6 +814,7 @@ async function main() {
       provider: args.provider || 'openai',
       retryAfter: args['retry-after'] ? Number(args['retry-after']) : 1,
       failCount: args['fail-count'] ? Number(args['fail-count']) : 1,
+      hangMs: args['hang-ms'] ? Number(args['hang-ms']) : 5000,
       responsePayload,
     });
   } else if (mode === 'updater-cdn') {
@@ -698,15 +834,23 @@ async function main() {
   } else if (mode === 'egress-trap') {
     srv = createEgressTrapServer({ host, port, logPath });
   } else {
-    console.error('Usage: http_doubles.mjs --mode <ai-provider|updater-cdn|egress-trap> --port <port> [--log <path>] [--scenario <name>] | --self-test');
+    console.error('Usage: http_doubles.mjs --mode <ai-provider|updater-cdn|egress-trap> --port <port> [--log <path>] [--summary-out <path>] [--scenario <name>] [--hang-ms <ms>] | --self-test');
     process.exit(2);
   }
 
   const addr = await srv.start();
   console.log(`READY mode=${mode} host=${addr.address} port=${addr.port}`);
 
+  const summaryOut = args['summary-out'] || null;
+  const writeSummary = () => {
+    if (!summaryOut) return;
+    fs.mkdirSync(path.dirname(summaryOut), { recursive: true });
+    fs.writeFileSync(summaryOut, JSON.stringify({ mode, ...summarizeLogFile(logPath) }, null, 2) + '\n', 'utf8');
+  };
+
   const shutdown = async () => {
     await srv.stop();
+    writeSummary();
     process.exit(0);
   };
   process.on('SIGINT', shutdown);
