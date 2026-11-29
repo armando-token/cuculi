@@ -84,9 +84,11 @@ export type PrivacyReceiptEntry = {
 
 export type InstalledAppRecord = {
   installId: string;
+  appId?: string;
   displayName: string;
   sanitizedName: string;
   launcherPath: string;
+  publisherKeyId?: string;
   version: string;
   activeDigest: string;
   capabilities: string[];
@@ -96,6 +98,8 @@ export type InstalledAppRecord = {
   backupTimestamp: string;
   specJson?: string | null;
   installState?: string;
+  launcherRepairPending?: boolean;
+  registrationStatus?: string;
 };
 
 export type VersionHistoryEntry = {
@@ -136,7 +140,50 @@ export type InstallResult = {
   ok: boolean;
   category?: StudioErrorCategory | "Disk Capacity";
   message: string;
+  launcherRepairPending?: boolean;
+  installOutcomeStatus?: string;
   installedApp?: InstalledAppRecord;
+};
+
+export type OpenInstalledAppResult = {
+  ok: boolean;
+  message: string;
+  category?: StudioErrorCategory;
+  code?: string;
+  offerRepair?: boolean;
+  action?: string;
+  pid?: number;
+  bundlePath?: string;
+  activeDigest?: string;
+  readinessVerified?: boolean;
+};
+
+export type StudioOpenInstalledAppResult = {
+  ok: boolean;
+  status: StudioCommandStatus;
+  installId: string;
+  action: string;
+  pid: number;
+  bundlePath: string;
+  activeDigest: string;
+  activeVersion: string;
+  origin: string;
+  windowLabel: string;
+  readinessVerified: boolean;
+  message: string;
+  offerRepair?: boolean;
+  error?: StudioCommandErrorDto;
+};
+
+export type StudioRecreateLauncherResult = {
+  ok: boolean;
+  status: StudioCommandStatus;
+  installId: string;
+  launcherBundlePath?: string;
+  launcherRepairPending: boolean;
+  registrationStatus: string;
+  message: string;
+  error?: StudioCommandErrorDto;
 };
 
 export type StudioCommandStatus =
@@ -283,6 +330,7 @@ export type StudioInstallPackageResult = {
   operationId: string;
   requestHash: string;
   launcherRepairPending?: boolean;
+  installOutcomeStatus?: string;
   installedApp?: InstalledAppRecord;
   error?: StudioCommandErrorDto;
 };
@@ -385,7 +433,7 @@ export type StudioGenerateOrEditRequest = {
   workClass?: string;
   operationId?: string;
   deadlineMs?: number;
-  fields?: StudioSchemaFieldInput[];
+  fields: StudioSchemaFieldInput[];
   expectedColumns?: string[];
   expectedFilterField?: string;
   expectedFooterScope?: string;

@@ -16,6 +16,8 @@
     "allow-studio-cancel-operation",
     "allow-studio-set-local-only-policy",
     "allow-studio-install-package",
+    "allow-studio-open-installed-app",
+    "allow-studio-recreate-launcher",
     "allow-studio-privacy-preview",
     "allow-studio-generate-or-edit",
     "allow-studio-job-status",

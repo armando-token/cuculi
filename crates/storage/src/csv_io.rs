@@ -97,7 +97,7 @@ pub fn preview_csv_file(
             let cell = raw_cell.trim();
             let h_lower = header.trim().to_ascii_lowercase();
             match h_lower.as_str() {
-                "amount" | "total" | "price" => {
+                "amount" | "amount_usd" | "amountusd" | "total" | "price" => {
                     if let Err(e) = parse_decimal_to_minor_units(cell) {
                         parsed
                             .errors
@@ -898,7 +898,10 @@ fn resolve_mapping(
         m.amount_minor_column.as_deref(),
         &["amount_minor", "amountminor"],
     )?;
-    let amount_idx = find_col(m.amount_column.as_deref(), &["amount", "total", "price"])?;
+    let amount_idx = find_col(
+        m.amount_column.as_deref(),
+        &["amount", "amount_usd", "amountusd", "total", "price"],
+    )?;
     let currency_idx = find_col(m.currency_column.as_deref(), &["currency", "curr"])?;
     let status_idx = find_col(
         m.status_column.as_deref(),

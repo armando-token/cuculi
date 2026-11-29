@@ -13,9 +13,9 @@ use antropic_installer::error::InstallerError;
 use antropic_installer::export::{export_package, export_source};
 use antropic_installer::reconcile::reconcile_installs;
 use antropic_installer::recovery::{
-    create_checkpoint_for_install, delete_app_data, recreate_launcher, reindex_runtime,
-    restore_backup, restore_external_backup, rollback_code_only, selective_repair_inspect,
-    uninstall_app, write_atomic_bytes,
+    create_checkpoint_for_install, delete_app_data, recreate_launcher_with_options,
+    reindex_runtime, restore_backup, restore_external_backup, rollback_code_only,
+    selective_repair_inspect, uninstall_app, write_atomic_bytes,
 };
 use antropic_installer::retention::{DEFAULT_MAX_CHECKPOINTS, prune_install_artifacts};
 use antropic_installer::tx::{
@@ -758,11 +758,13 @@ fn dispatch(cli: &Cli) -> Result<Value, InstallerError> {
         }
         Commands::RecreateLauncher(args) => {
             let reg = InstallerRegistry::open(&data_root)?;
-            let report = recreate_launcher(
+            let report = recreate_launcher_with_options(
                 &reg,
                 &args.install_id,
                 args.applications_dir.as_deref(),
                 args.launcher_bin.as_deref(),
+                Some(data_root.root()),
+                None,
             )?;
             serde_json::to_value(report).map_err(|e| InstallerError::InvalidInput(e.to_string()))
         }

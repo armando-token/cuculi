@@ -1,15 +1,19 @@
 use std::fs;
-use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use antropic_installer::recovery::{
+    AppBundleOptions, LauncherBundleOutcome, create_app_bundle_with_options,
+};
+pub use antropic_installer::recovery::{
+    BUNDLE_ICON_ICNS, extract_plist_string_value, find_existing_bundle_for_install,
+    read_plist_string_value, sanitize_app_display_name, verify_bundle_for_install,
+};
 use antropic_storage::{DataRoot, LockMode, RegistryDb, try_acquire_lock};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
-
-pub const BUNDLE_ICON_ICNS: &[u8] = include_bytes!("../icons/icon.icns");
 
 #[derive(Debug, Error)]
 pub enum LauncherError {
@@ -53,6 +57,13 @@ pub fn validate_uuid_install_id(raw: &str) -> Result<Uuid, LauncherError> {
 }
 
 pub fn resolve_host_binary(explicit: Option<&Path>) -> Result<PathBuf, LauncherError> {
+    resolve_host_binary_with_hint(explicit, None)
+}
+
+pub fn resolve_host_binary_with_hint(
+    explicit: Option<&Path>,
+    plist_host_hint: Option<&Path>,
+) -> Result<PathBuf, LauncherError> {
     if let Some(p) = explicit {
         if is_executable_file(p) {
             return Ok(p.to_path_buf());
@@ -79,6 +90,9 @@ pub fn resolve_host_binary(explicit: Option<&Path>) -> Result<PathBuf, LauncherE
     candidates.push(PathBuf::from(
         "/Applications/Studio.app/Contents/MacOS/antropic-desktop",
     ));
+    if let Some(hint) = plist_host_hint {
+        candidates.push(hint.to_path_buf());
+    }
 
     for cand in candidates {
         if is_executable_file(&cand) {
@@ -166,27 +180,6 @@ pub fn is_allowed_host_identifier(identifier: &str) -> bool {
         || identifier == "Studio"
 }
 
-pub fn sanitize_app_display_name(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| !c.is_control() && *c != '/' && *c != '\\' && *c != ':')
-        .collect();
-    let trimmed = cleaned.trim().trim_matches('.');
-    if trimmed.is_empty() {
-        "Antropic App".to_owned()
-    } else {
-        trimmed.chars().take(64).collect()
-    }
-}
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
 pub fn create_app_bundle(
     applications_dir: &Path,
     install_id: &str,
@@ -196,76 +189,95 @@ pub fn create_app_bundle(
 ) -> Result<PathBuf, LauncherError> {
     let uuid = validate_uuid_install_id(install_id)?;
     let uuid_str = uuid.to_string();
-    let short_id = &uuid_str[..8];
-    let safe_name = sanitize_app_display_name(display_name);
+    match create_app_bundle_with_options(
+        applications_dir,
+        &uuid_str,
+        display_name,
+        &AppBundleOptions {
+            explicit_launcher_bin: Some(launcher_bin),
+            data_root: None,
+            host_bin: None,
+            icon_icns_bytes,
+            existing_launcher_path: None,
+        },
+    ) {
+        Ok(LauncherBundleOutcome::Created(app_dir)) => Ok(app_dir),
+        Ok(LauncherBundleOutcome::FallbackOpenInRuntime) => Err(LauncherError::Io(
+            "applications directory is not writable".to_owned(),
+        )),
+        Err(e) => Err(LauncherError::Io(e.to_string())),
+    }
+}
 
-    fs::create_dir_all(applications_dir)
-        .map_err(|e| LauncherError::Io(format!("create applications dir failed: {e}")))?;
+fn contains_flag_pair(args: &str, flag: &str, value: &str) -> bool {
+    let space_needle = format!("{flag} {value}");
+    let eq_needle = format!("{flag}={value}");
+    [space_needle.as_str(), eq_needle.as_str()]
+        .iter()
+        .any(|needle| {
+            let mut offset = 0usize;
+            while let Some(pos) = args[offset..].find(needle) {
+                let start = offset + pos;
+                let before_ok = start == 0
+                    || args[..start]
+                        .chars()
+                        .next_back()
+                        .is_some_and(char::is_whitespace);
+                let after_pos = start + needle.len();
+                let after_ok = after_pos == args.len()
+                    || args[after_pos..]
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_whitespace);
+                if before_ok && after_ok {
+                    return true;
+                }
+                offset = start + needle.len();
+            }
+            false
+        })
+}
 
-    let app_dir = applications_dir.join(format!("{safe_name}.app"));
-    let contents_dir = app_dir.join("Contents");
-    let macos_dir = contents_dir.join("MacOS");
-    let resources_dir = contents_dir.join("Resources");
+fn args_match_guest_install(args: &str, install_id: &str) -> bool {
+    let exe_part = args.split(" --").next().unwrap_or(args).trim();
+    let is_desktop_bin = exe_part == "antropic-desktop" || exe_part.ends_with("/antropic-desktop");
+    is_desktop_bin
+        && contains_flag_pair(args, "--mode", "guest")
+        && contains_flag_pair(args, "--install-id", install_id)
+}
 
-    fs::create_dir_all(&macos_dir)
-        .map_err(|e| LauncherError::Io(format!("create MacOS dir failed: {e}")))?;
-    fs::create_dir_all(&resources_dir)
-        .map_err(|e| LauncherError::Io(format!("create Resources dir failed: {e}")))?;
-
-    let target_bin = macos_dir.join("antropic-launcher");
-    fs::copy(launcher_bin, &target_bin)
-        .map_err(|e| LauncherError::Io(format!("copy launcher binary failed: {e}")))?;
-    fs::set_permissions(&target_bin, fs::Permissions::from_mode(0o755))
-        .map_err(|e| LauncherError::Io(format!("chmod launcher binary failed: {e}")))?;
-
-    let icon_path = resources_dir.join("icon.icns");
-    let icon_bytes = icon_icns_bytes.unwrap_or(BUNDLE_ICON_ICNS);
-    let mut icon_file = fs::File::create(&icon_path)
-        .map_err(|e| LauncherError::Io(format!("create icon.icns failed: {e}")))?;
-    icon_file
-        .write_all(icon_bytes)
-        .map_err(|e| LauncherError::Io(format!("write icon.icns failed: {e}")))?;
-
-    let bundle_id = format!("com.antropic.app.{short_id}");
-    let escaped_name = xml_escape(&safe_name);
-    let plist = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key>
-  <string>en</string>
-  <key>CFBundleDisplayName</key>
-  <string>{escaped_name}</string>
-  <key>CFBundleExecutable</key>
-  <string>antropic-launcher</string>
-  <key>CFBundleIconFile</key>
-  <string>icon.icns</string>
-  <key>CFBundleIdentifier</key>
-  <string>{bundle_id}</string>
-  <key>CFBundleInfoDictionaryVersion</key>
-  <string>6.0</string>
-  <key>CFBundleName</key>
-  <string>{escaped_name}</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
-  <key>CFBundleVersion</key>
-  <string>1</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>14.0</string>
-  <key>AntropicInstallId</key>
-  <string>{uuid_str}</string>
-</dict>
-</plist>
-"#
-    );
-
-    fs::write(contents_dir.join("Info.plist"), plist)
-        .map_err(|e| LauncherError::Io(format!("write Info.plist failed: {e}")))?;
-
-    Ok(app_dir)
+pub fn verify_guest_process_identity(pid: u32, install_id: &str) -> Result<bool, LauncherError> {
+    if pid == 0 || pid == std::process::id() {
+        return Ok(false);
+    }
+    let out = Command::new("ps")
+        .args(["-o", "args=", "-p", &pid.to_string()])
+        .output()
+        .map_err(|e| LauncherError::Io(format!("failed inspecting pid {pid}: {e}")))?;
+    if !out.status.success() {
+        return Ok(false);
+    }
+    let args = String::from_utf8_lossy(&out.stdout);
+    let trimmed = args.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSRunningApplication;
+        if let Ok(raw_pid) = i32::try_from(pid)
+            && let Some(app) =
+                NSRunningApplication::runningApplicationWithProcessIdentifier(raw_pid)
+            && let Some(url) = app.executableURL()
+            && let Some(name) = url.lastPathComponent()
+        {
+            let exe_name = name.to_string();
+            if exe_name != "antropic-desktop" {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(args_match_guest_install(trimmed, install_id))
 }
 
 pub fn find_running_guest_pid(install_id: &str) -> Option<u32> {
@@ -277,8 +289,6 @@ pub fn find_running_guest_pid(install_id: &str) -> Option<u32> {
         return None;
     }
     let self_pid = std::process::id();
-    let needle_space = format!("--install-id {install_id}");
-    let needle_eq = format!("--install-id={install_id}");
     let txt = String::from_utf8_lossy(&out.stdout);
     for line in txt.lines() {
         let trimmed = line.trim_start();
@@ -292,13 +302,7 @@ pub fn find_running_guest_pid(install_id: &str) -> Option<u32> {
         let Ok(pid) = pid_str.parse::<u32>() else {
             continue;
         };
-        let matches_iid = [needle_space.as_str(), needle_eq.as_str()].iter().any(|n| {
-            args.find(n).is_some_and(|idx| {
-                let rest = &args[idx + n.len()..];
-                rest.is_empty() || rest.starts_with(char::is_whitespace)
-            })
-        });
-        if pid != self_pid && args.contains("antropic-desktop") && matches_iid {
+        if pid != self_pid && args_match_guest_install(args.trim(), install_id) {
             return Some(pid);
         }
     }

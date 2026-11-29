@@ -14,7 +14,7 @@ use crate::locks::utc_now_rfc3339;
 use crate::paths::{DataRoot, validate_digest_hex, validate_safe_id};
 use crate::sqlite_env::open_writer;
 
-pub const REGISTRY_SCHEMA_VERSION: u32 = 4;
+pub const REGISTRY_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -110,6 +110,7 @@ pub struct InstallRecord {
     pub created_at: String,
     pub updated_at: String,
     pub uninstalled_at: Option<String>,
+    pub launcher_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -540,6 +541,25 @@ impl RegistryDb {
         let changed = conn.execute(
             "UPDATE installs SET install_state = ?1, updated_at = ?2 WHERE install_id = ?3",
             params![state, now, install_id],
+        )?;
+        if changed != 1 {
+            return Err(StorageError::NotFound(format!(
+                "install '{install_id}' not found"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn set_launcher_path(
+        &self,
+        install_id: &str,
+        launcher_path: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let conn = self.writer_lock()?;
+        let now = utc_now_rfc3339();
+        let changed = conn.execute(
+            "UPDATE installs SET launcher_path = ?1, updated_at = ?2 WHERE install_id = ?3",
+            params![launcher_path, now, install_id],
         )?;
         if changed != 1 {
             return Err(StorageError::NotFound(format!(
@@ -1961,6 +1981,24 @@ impl RegistryDb {
         .optional()
         .map_err(StorageError::from)
     }
+
+    pub fn get_generation_job_by_candidate_id(
+        &self,
+        candidate_id: &str,
+    ) -> Result<Option<GenerationJobRecord>, StorageError> {
+        let conn = self.writer_lock()?;
+        conn.query_row(
+            "SELECT job_id, caller_label, operation_id, draft_id, request_hash, status,
+                    install_id, base_digest, receipt_id, candidate_id, candidate_path,
+                    release_digest, spec_hash, result_json, error_json, created_at, updated_at
+             FROM generation_jobs WHERE candidate_id = ?1
+             ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+            params![candidate_id],
+            map_generation_job_row,
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
 }
 
 fn map_generation_job_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GenerationJobRecord> {
@@ -2136,7 +2174,8 @@ fn get_install_conn(
             "SELECT install_id, app_id, display_name, publisher_key_id,
                     active_digest, previous_digest, active_version, data_family,
                     schema_min_read, schema_write_version, origin, webkit_store_id,
-                    install_state, capabilities_json, spec_json, created_at, updated_at, uninstalled_at
+                    install_state, capabilities_json, spec_json, created_at, updated_at, uninstalled_at,
+                    launcher_path
              FROM installs WHERE install_id = ?1",
             params![install_id],
             |r| {
@@ -2159,6 +2198,7 @@ fn get_install_conn(
                     r.get::<_, String>(15)?,
                     r.get::<_, String>(16)?,
                     r.get::<_, Option<String>>(17)?,
+                    r.get::<_, Option<String>>(18)?,
                 ))
             },
         )
@@ -2185,6 +2225,7 @@ fn get_install_conn(
             created_at,
             updated_at,
             uninstalled_at,
+            launcher_path,
         )) => {
             let capabilities: Vec<Capability> = serde_json::from_str(&capabilities_json)
                 .map_err(|e| StorageError::Corruption(format!("corrupt capabilities_json: {e}")))?;
@@ -2207,6 +2248,7 @@ fn get_install_conn(
                 created_at,
                 updated_at,
                 uninstalled_at,
+                launcher_path,
             }))
         }
     }
@@ -2336,15 +2378,21 @@ fn migrate_registry_schema(conn: &Connection) -> Result<(), StorageError> {
             ensure_v2_tables(conn)?;
             ensure_v3_tables(conn)?;
             ensure_v4_tables(conn)?;
+            ensure_v5_tables(conn)?;
         } else if current_ver == 1 {
             ensure_v2_tables(conn)?;
             ensure_v3_tables(conn)?;
             ensure_v4_tables(conn)?;
+            ensure_v5_tables(conn)?;
         } else if current_ver == 2 {
             ensure_v3_tables(conn)?;
             ensure_v4_tables(conn)?;
+            ensure_v5_tables(conn)?;
         } else if current_ver == 3 {
             ensure_v4_tables(conn)?;
+            ensure_v5_tables(conn)?;
+        } else if current_ver == 4 {
+            ensure_v5_tables(conn)?;
         }
         conn.execute_batch(&format!("PRAGMA user_version = {REGISTRY_SCHEMA_VERSION};"))?;
         Ok(())
@@ -2670,6 +2718,26 @@ fn ensure_v4_tables(conn: &Connection) -> Result<(), StorageError> {
     }
     if !has_payload_text {
         conn.execute_batch("ALTER TABLE privacy_receipts ADD COLUMN payload_text TEXT;")?;
+    }
+    Ok(())
+}
+
+fn ensure_v5_tables(conn: &Connection) -> Result<(), StorageError> {
+    ensure_v4_tables(conn)?;
+    let mut has_launcher_path = false;
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(installs)")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let name: String = r.get(1)?;
+            if name == "launcher_path" {
+                has_launcher_path = true;
+                break;
+            }
+        }
+    }
+    if !has_launcher_path {
+        conn.execute_batch("ALTER TABLE installs ADD COLUMN launcher_path TEXT;")?;
     }
     Ok(())
 }

@@ -11,6 +11,7 @@ import type {
   InstallResult,
   KeychainScope,
   LocalModelTag,
+  OpenInstalledAppResult,
   PrivacyReceiptEntry,
   SanitizedBuilderPayload,
   ScreenId,
@@ -29,6 +30,7 @@ import type {
   StudioPersistentState,
   StudioPrivacyPreviewRequest,
   StudioPrivacyPreviewResult,
+  StudioRecreateLauncherResult,
   TargetColumnRole,
 } from "./types.js";
 
@@ -511,9 +513,8 @@ export interface StudioBridge {
     importInitialRows?: Row[];
     importBatchId?: string;
   }): Promise<InstallResult>;
-  openInstalledApp(
-    installId: string,
-  ): Promise<{ ok: boolean; message: string; category?: StudioErrorCategory }>;
+  openInstalledApp(installId: string): Promise<OpenInstalledAppResult>;
+  recreateLauncher(installId: string): Promise<StudioRecreateLauncherResult>;
   runInAppAiSuggest(opts: {
     operationId?: string;
     rowIds: string[];

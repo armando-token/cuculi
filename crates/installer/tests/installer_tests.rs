@@ -1682,3 +1682,133 @@ fn test_reconcile_scoped_by_install_id_preserves_other_staging() {
     assert_eq!(rep_all.mode, "NORMAL");
     assert!(!staged_b.staged_dir.exists());
 }
+
+#[test]
+fn test_reconcile_preserves_preview_eval_edit_compile_and_live_tmp_txn() {
+    let h = TempHarness::new("reconcile-staging-prefixes");
+    let dr = h.data_root();
+    let reg = h.registry();
+    let staging = dr.staging_dir();
+    fs::create_dir_all(&staging).unwrap();
+
+    let preview_dir = staging.join("preview-1234");
+    let eval_dir = staging.join("eval-5678");
+    let edit_dir = staging.join("edit-compile-9999");
+    let custom_dir = staging.join("other-tool-dir");
+    let live_tmp = staging.join(format!(".tmp-txn-live-{}", std::process::id()));
+    let dead_tmp = staging.join(".tmp-txn-dead-99999999");
+    let orphan_txn = staging.join("txn-orphan-abc");
+
+    for d in [
+        &preview_dir,
+        &eval_dir,
+        &edit_dir,
+        &custom_dir,
+        &live_tmp,
+        &dead_tmp,
+        &orphan_txn,
+    ] {
+        fs::create_dir_all(d).unwrap();
+        fs::write(d.join("marker.txt"), b"keep").unwrap();
+    }
+
+    let rep = reconcile_installs(&dr, &reg, None, false).expect("reconcile all");
+    assert_eq!(rep.mode, "NORMAL");
+    assert!(preview_dir.is_dir(), "preview-* must be preserved");
+    assert!(eval_dir.is_dir(), "eval-* must be preserved");
+    assert!(edit_dir.is_dir(), "edit-compile-* must be preserved");
+    assert!(custom_dir.is_dir(), "non-txn dir must be preserved");
+    assert!(live_tmp.is_dir(), "live PID .tmp-txn-* must be preserved");
+    assert!(!dead_tmp.exists(), "dead PID .tmp-txn-* must be cleaned");
+    assert!(!orphan_txn.exists(), "orphaned txn-* must be cleaned");
+}
+
+#[test]
+fn test_collision_safe_bundle_projection_and_uninstall_isolation() {
+    let h = TempHarness::new("collision-safe-bundle");
+    let dr = h.data_root();
+    let reg = h.registry();
+    let key = deterministic_key(95);
+
+    let pkg_a = h.write_deskpkg(
+        "col-a.deskpkg",
+        &key,
+        &Uuid::new_v4().to_string(),
+        "Supplier Review",
+        "1.0.0",
+        vec![Capability::RecordsRead],
+        default_compat(),
+        ">=0.1.0 <0.2.0",
+        1,
+        None,
+    );
+    let pkg_b = h.write_deskpkg(
+        "col-b.deskpkg",
+        &key,
+        &Uuid::new_v4().to_string(),
+        "Supplier Review",
+        "1.0.0",
+        vec![Capability::RecordsRead],
+        default_compat(),
+        ">=0.1.0 <0.2.0",
+        1,
+        None,
+    );
+
+    let out_a =
+        install_package(&dr, &reg, &install_req(pkg_a, h.apps_dir.clone())).expect("install A");
+    let out_b =
+        install_package(&dr, &reg, &install_req(pkg_b, h.apps_dir.clone())).expect("install B");
+
+    let bundle_a = out_a.launcher_bundle_path.clone().expect("bundle A");
+    let bundle_b = out_b.launcher_bundle_path.clone().expect("bundle B");
+    assert_eq!(bundle_a.file_name().unwrap(), "Supplier Review.app");
+    let expected_b = format!("Supplier Review-{}.app", &out_b.install_id[..8]);
+    assert_eq!(bundle_b.file_name().unwrap().to_str().unwrap(), expected_b);
+
+    let rec_a = reg.get_install(&out_a.install_id).unwrap().unwrap();
+    let rec_b = reg.get_install(&out_b.install_id).unwrap().unwrap();
+    assert_eq!(
+        rec_a.launcher_path.as_deref(),
+        Some(bundle_a.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        rec_b.launcher_path.as_deref(),
+        Some(bundle_b.to_string_lossy().as_ref())
+    );
+
+    let plist_a = bundle_a.join("Contents/Info.plist");
+    assert_eq!(
+        antropic_installer::recovery::read_plist_string_value(&plist_a, "AntropicInstallId")
+            .as_deref(),
+        Some(out_a.install_id.as_str())
+    );
+    assert_eq!(
+        antropic_installer::recovery::read_plist_string_value(&plist_a, "AntropicDataRoot")
+            .as_deref(),
+        Some(dr.root().to_string_lossy().as_ref())
+    );
+
+    // Uninstalling B must remove ONLY B's disambiguated bundle and leave A intact
+    let uninst_b = antropic_installer::recovery::uninstall_app(
+        &dr,
+        &reg,
+        &out_b.install_id,
+        false,
+        Some(&h.apps_dir),
+    )
+    .expect("uninstall B");
+    assert!(uninst_b.launcher_removed);
+    assert!(!bundle_b.exists());
+    assert!(bundle_a.is_dir());
+
+    // Legacy NULL launcher_path fallback finds A by AntropicInstallId
+    reg.registry()
+        .set_launcher_path(&out_a.install_id, None)
+        .unwrap();
+    let found_a = antropic_installer::recovery::find_existing_bundle_for_install(
+        &h.apps_dir,
+        &out_a.install_id,
+    );
+    assert_eq!(found_a, Some(bundle_a));
+}

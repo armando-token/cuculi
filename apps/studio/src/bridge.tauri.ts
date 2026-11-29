@@ -16,6 +16,7 @@ import type {
   InAppProvider,
   InstallResult,
   KeychainScope,
+  OpenInstalledAppResult,
   PrivacyReceiptEntry,
   SanitizedBuilderPayload,
   StudioBootstrapDto,
@@ -32,10 +33,12 @@ import type {
   StudioKeychainMutationResult,
   StudioListInstalledRecordsRequest,
   StudioListInstalledRecordsResult,
+  StudioOpenInstalledAppResult,
   StudioPersistentState,
   StudioPrivacyPreviewRequest,
   StudioPrivacyPreviewResult,
   StudioProbeEndpointResult,
+  StudioRecreateLauncherResult,
   StudioSetLocalOnlyResult,
 } from "./types.js";
 
@@ -489,10 +492,21 @@ export class TauriStudioBridge implements StudioBridge {
           message: res.error?.message ?? "Install failed without an installedApp outcome.",
         };
       }
+      const repairPending = Boolean(
+        res.launcherRepairPending || res.installedApp.launcherRepairPending,
+      );
+      const outcomeStatus =
+        res.installOutcomeStatus ??
+        (repairPending ? "installed_with_launcher_repair_pending" : "installed");
+      const launcherSummary = repairPending
+        ? "installed_with_launcher_repair_pending (open-in-runtime fallback; launcher repair available)"
+        : res.installedApp.launcherPath;
       return {
         ok: true,
+        launcherRepairPending: repairPending,
+        installOutcomeStatus: outcomeStatus,
         installedApp: res.installedApp,
-        message: `Installed ${res.installedApp.displayName} (${res.installedApp.installId}) -> ${res.installedApp.launcherPath}.`,
+        message: `Installed ${res.installedApp.displayName} (${res.installedApp.installId}) -> ${launcherSummary}.`,
       };
     } catch (err) {
       const parsed = parseStudioErrorPayload(err);
@@ -504,28 +518,63 @@ export class TauriStudioBridge implements StudioBridge {
     }
   }
 
-  async openInstalledApp(
-    installId: string,
-  ): Promise<{ ok: boolean; message: string; category?: StudioErrorCategory }> {
+  async openInstalledApp(installId: string): Promise<OpenInstalledAppResult> {
     try {
-      const res = await this.listInstalledRecords({ installId, limit: 1 });
+      const res = await this.invokeStrict<StudioOpenInstalledAppResult>(
+        "studio_open_installed_app",
+        { request: { installId } },
+      );
       if (!res.ok) {
         return {
           ok: false,
           category: res.error?.category ?? "Storage",
-          message: res.error?.message ?? `Unable to verify installed app ${installId}.`,
+          code: res.error?.code,
+          offerRepair: res.offerRepair,
+          bundlePath: res.bundlePath,
+          activeDigest: res.activeDigest,
+          readinessVerified: res.readinessVerified,
+          message:
+            res.error?.message ??
+            res.message ??
+            `Unable to open installed app ${installId}.`,
         };
       }
       return {
         ok: true,
-        message: `Verified installed app ${installId} (${res.totalRowCount} committed records) in Trusted Studio Workspace.`,
+        action: res.action,
+        pid: res.pid,
+        bundlePath: res.bundlePath,
+        activeDigest: res.activeDigest,
+        readinessVerified: res.readinessVerified,
+        message: res.message,
       };
     } catch (err) {
       const parsed = parseStudioErrorPayload(err);
       return {
         ok: false,
         category: parsed.category,
+        code: parsed.code,
         message: parsed.message,
+      };
+    }
+  }
+
+  async recreateLauncher(installId: string): Promise<StudioRecreateLauncherResult> {
+    try {
+      return await this.invokeStrict<StudioRecreateLauncherResult>(
+        "studio_recreate_launcher",
+        { request: { installId } },
+      );
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      return {
+        ok: false,
+        status: "failed",
+        installId,
+        launcherRepairPending: true,
+        registrationStatus: "installed_with_launcher_repair_pending",
+        message: parsed.message,
+        error: parsed,
       };
     }
   }

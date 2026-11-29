@@ -17,6 +17,7 @@ import type {
   InstallResult,
   InstalledAppRecord,
   KeychainScope,
+  OpenInstalledAppResult,
   PrivacyReceiptEntry,
   SanitizedBuilderPayload,
   StudioBootstrapDto,
@@ -34,6 +35,7 @@ import type {
   StudioPersistentState,
   StudioPrivacyPreviewRequest,
   StudioPrivacyPreviewResult,
+  StudioRecreateLauncherResult,
   VersionHistoryEntry,
 } from "./types.js";
 
@@ -646,12 +648,26 @@ export class BrowserFixtureBridge implements StudioBridge {
     };
   }
 
-  async openInstalledApp(
-    installId: string,
-  ): Promise<{ ok: boolean; message: string; category?: StudioErrorCategory }> {
+  async openInstalledApp(installId: string): Promise<OpenInstalledAppResult> {
     return {
       ok: true,
+      action: "focused",
+      readinessVerified: true,
       message: `Opened installed app ${installId} offline in Trusted Studio Workspace.`,
+    };
+  }
+
+  async recreateLauncher(installId: string): Promise<StudioRecreateLauncherResult> {
+    const app = this.fixtureApps.find((a) => a.installId === installId);
+    const bundle = app?.launcherPath ?? `~/Applications/Supplier CSV Review.app`;
+    return {
+      ok: true,
+      status: "succeeded",
+      installId,
+      launcherBundlePath: bundle,
+      launcherRepairPending: false,
+      registrationStatus: "registered",
+      message: `Launcher repaired at ${bundle}.`,
     };
   }
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-studio-open-installed-app"
+description = "Enables the studio_open_installed_app command without any pre-configured scope."
+commands.allow = ["studio_open_installed_app"]
+
+[[permission]]
+identifier = "deny-studio-open-installed-app"
+description = "Denies the studio_open_installed_app command without any pre-configured scope."
+commands.deny = ["studio_open_installed_app"]

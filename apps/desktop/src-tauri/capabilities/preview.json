@@ -22,6 +22,8 @@
     "deny-studio-cancel-operation",
     "deny-studio-set-local-only-policy",
     "deny-studio-install-package",
+    "deny-studio-open-installed-app",
+    "deny-studio-recreate-launcher",
     "deny-studio-privacy-preview",
     "deny-studio-generate-or-edit",
     "deny-studio-job-status",

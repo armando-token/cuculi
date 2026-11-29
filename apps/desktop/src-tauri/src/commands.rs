@@ -11,7 +11,8 @@ use antropic_broker::{
 use antropic_contract::{
     AiRoute, AiSuggestRequest, DesktopHostErrorReason, FilesExportViewRequest,
     FilesExportViewResult, FilesImportTableResult, Page, RecordsListRequest, RecordsUpdateRequest,
-    Row, parse_and_validate_app_spec, parse_minor_units, read_and_verify_deskpkg_file, sha256_hex,
+    Row, canonicalize_jcs_bytes, parse_and_validate_app_spec, parse_minor_units, parse_strict_json,
+    read_and_verify_deskpkg_file, sha256_hex, validate_iso4217_currency,
 };
 use antropic_installer::{InstallRequest, InstallerError};
 use antropic_model_router::error::RouterErrorCode;
@@ -35,8 +36,14 @@ use serde_json::{Value, json};
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
+use crate::assets::load_installed_assets;
 use crate::isolation::canonical_origin_from_url;
-use crate::launcher::sanitize_app_display_name;
+use crate::launcher::{
+    LauncherError, find_existing_bundle_for_install, find_running_guest_pid, focus_pid_mac,
+    is_exclusive_lock_held, read_plist_string_value, reconcile_stale_guest_session,
+    resolve_host_binary_with_hint, sanitize_app_display_name, validate_uuid_install_id,
+    verify_bundle_for_install, verify_guest_process_identity, verify_host_binary,
+};
 use crate::state::{
     HostState, WindowBinding, build_isolated_webview_window, format_broker_error_json,
     prepare_preview_binding,
@@ -50,10 +57,11 @@ use crate::studio_dto::{
     StudioInstallPackageResult, StudioJobStatusRequest, StudioJobStatusResult,
     StudioKeychainDeleteRequest, StudioKeychainMutationResult, StudioKeychainSetRequest,
     StudioKeychainStatusRequest, StudioListInstalledRecordsRequest,
-    StudioListInstalledRecordsResult, StudioOpStatus, StudioPrivacyPreviewRequest,
-    StudioPrivacyPreviewResult, StudioProbeEndpointRequest, StudioProbeEndpointResult,
-    StudioSchemaFieldInput, StudioSetLocalOnlyRequest, StudioSetLocalOnlyResult,
-    VersionHistoryEntryDto,
+    StudioListInstalledRecordsResult, StudioOpStatus, StudioOpenInstalledAppRequest,
+    StudioOpenInstalledAppResult, StudioPrivacyPreviewRequest, StudioPrivacyPreviewResult,
+    StudioProbeEndpointRequest, StudioProbeEndpointResult, StudioRecreateLauncherRequest,
+    StudioRecreateLauncherResult, StudioSchemaFieldInput, StudioSetLocalOnlyRequest,
+    StudioSetLocalOnlyResult, VersionHistoryEntryDto,
 };
 
 fn resolve_and_verify_caller(
@@ -392,6 +400,17 @@ pub fn guest_lifecycle_ready(
             .broker
             .lifecycle_ready(&binding.install_id, &binding.label, Some(&actual_origin))
             .map_err(|e| format_broker_error_json(&e))?;
+        if let Some(ref digest) = binding.active_digest
+            && let Ok(lease_id) = state.installer.registry().acquire_session_lease(
+                &binding.install_id,
+                digest,
+                std::process::id(),
+                86_400_000,
+            )
+            && let Ok(mut leases) = state.session_leases.lock()
+        {
+            leases.insert(binding.label.clone(), lease_id);
+        }
     }
     state.mark_ready();
     Ok(())
@@ -644,29 +663,26 @@ fn scan_legacy_launchers(known_install_ids: &[String]) -> Vec<LegacyLauncherEntr
     out
 }
 
-fn find_launcher_path_for_install(install_id: &str, display_name: &str) -> String {
-    let safe_name = sanitize_app_display_name(display_name);
-    let default_path = format!("~/Applications/{safe_name}.app");
-    let Some(home) = std::env::var_os("HOME") else {
-        return default_path;
-    };
-    let apps_dir = PathBuf::from(&home).join("Applications");
-    let Ok(entries) = fs::read_dir(&apps_dir) else {
-        return default_path;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("app") || !path.is_dir() {
-            continue;
-        }
-        let plist_path = path.join("Contents/Info.plist");
-        if let Ok(xml) = fs::read_to_string(&plist_path)
-            && extract_plist_string_value(&xml, "AntropicInstallId").as_deref() == Some(install_id)
-        {
-            return path.display().to_string();
+fn resolve_registered_bundle_for_install(
+    rec: &antropic_storage::InstallRecord,
+    apps_dir_override: Option<&std::path::Path>,
+) -> (Option<PathBuf>, bool) {
+    if let Some(ref lp) = rec.launcher_path {
+        let p = PathBuf::from(lp);
+        if verify_bundle_for_install(&p, &rec.install_id) {
+            return (Some(p), true);
         }
     }
-    default_path
+    let apps_dir = apps_dir_override
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| antropic_installer::recovery::default_applications_dir().ok());
+    if let Some(dir) = apps_dir
+        && let Some(found) = find_existing_bundle_for_install(&dir, &rec.install_id)
+        && verify_bundle_for_install(&found, &rec.install_id)
+    {
+        return (Some(found), true);
+    }
+    (rec.launcher_path.as_ref().map(PathBuf::from), false)
 }
 
 fn build_keychain_status_dto(
@@ -746,6 +762,14 @@ fn build_installed_app_dto(
     state: &HostState,
     rec: &antropic_storage::InstallRecord,
 ) -> InstalledAppRecordDto {
+    build_installed_app_dto_with_apps_dir(state, rec, None)
+}
+
+fn build_installed_app_dto_with_apps_dir(
+    state: &HostState,
+    rec: &antropic_storage::InstallRecord,
+    apps_dir_override: Option<&std::path::Path>,
+) -> InstalledAppRecordDto {
     let record_count = AppDatabase::open(&state.data_root, &rec.install_id)
         .and_then(|db| db.compute_totals_snapshot())
         .map(|s| s.row_count)
@@ -766,11 +790,28 @@ fn build_installed_app_dto(
         .map(|b| b.created_at)
         .unwrap_or_default();
 
+    let (bundle_opt, bundle_valid) = resolve_registered_bundle_for_install(rec, apps_dir_override);
+    let launcher_repair_pending = !bundle_valid;
+    let launcher_path = if bundle_valid {
+        bundle_opt
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let registration_status = if launcher_repair_pending {
+        "installed_with_launcher_repair_pending".to_owned()
+    } else {
+        "registered".to_owned()
+    };
+
     InstalledAppRecordDto {
         install_id: rec.install_id.clone(),
+        app_id: rec.app_id.clone(),
         display_name: rec.display_name.clone(),
         sanitized_name: sanitize_app_display_name(&rec.display_name),
-        launcher_path: find_launcher_path_for_install(&rec.install_id, &rec.display_name),
+        launcher_path,
+        publisher_key_id: rec.publisher_key_id.clone(),
         version: rec
             .active_version
             .clone()
@@ -787,6 +828,8 @@ fn build_installed_app_dto(
         backup_timestamp,
         spec_json: rec.spec_json.clone(),
         install_state: rec.install_state.clone(),
+        launcher_repair_pending,
+        registration_status,
     }
 }
 
@@ -1249,205 +1292,305 @@ pub(crate) fn studio_install_package_core(
     studio_install_package_with_apps_dir(state, binding, actual_origin, req, None)
 }
 
-fn studio_install_package_with_apps_dir(
-    state: &HostState,
-    binding: &WindowBinding,
-    actual_origin: &str,
-    req: &StudioInstallPackageRequest,
-    applications_dir_override: Option<&std::path::Path>,
-) -> Result<StudioInstallPackageResult, String> {
-    authenticate_studio_admin(state, binding, actual_origin, "studio_install_package")?;
+fn compute_studio_install_request_hash(req: &StudioInstallPackageRequest) -> String {
+    let normalized = json!({
+        "candidateId": req.candidate_id.as_deref().map(str::trim),
+        "packagePath": req.package_path.as_deref().map(str::trim),
+        "candidatePath": req.candidate_path.as_deref().map(str::trim),
+        "expectedCandidateDigest": req.expected_candidate_digest.as_deref().map(str::trim),
+        "verdictPath": req.verdict_path.as_deref().map(str::trim),
+        "installId": req.install_id.as_deref().map(str::trim),
+        "displayName": req.display_name.as_deref().map(str::trim),
+        "updateMode": req.update_mode,
+        "expectedBaseDigest": req.expected_base_digest.as_deref().map(str::trim),
+        "importInitialRows": req.import_initial_rows,
+        "importBatchId": req.import_batch_id.as_deref().map(str::trim),
+        "approve": req.approve,
+    });
+    let raw = serde_json::to_string(&normalized).unwrap_or_default();
+    let canonical = parse_strict_json(&raw)
+        .and_then(|s| canonicalize_jcs_bytes(&s))
+        .unwrap_or_else(|_| raw.into_bytes());
+    sha256_hex(&canonical)
+}
 
-    let op_id = req.operation_id.trim();
-    if op_id.is_empty() {
-        return Err(format_studio_error_json(
-            "VALIDATION_ERROR",
+fn has_parent_dir_component(p: &std::path::Path) -> bool {
+    p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+#[allow(clippy::result_large_err)]
+fn execute_studio_install_inner(
+    state: &HostState,
+    req: &StudioInstallPackageRequest,
+    op_id: &str,
+    request_hash: &str,
+    applications_dir_override: Option<&std::path::Path>,
+) -> Result<(StudioInstallPackageResult, String), (String, &'static str)> {
+    let fail = |code: &str,
+                cat: StudioErrorCategory,
+                retryable: bool,
+                reason: Option<&str>,
+                msg: &str,
+                op_status: &'static str|
+     -> (String, &'static str) {
+        (
+            format_studio_error_json(code, cat, retryable, reason, msg),
+            op_status,
+        )
+    };
+
+    if req.approve == Some(false) {
+        return Err(fail(
+            "USER_REJECTED",
             StudioErrorCategory::Compatibility,
             false,
-            Some("INVALID_DATA"),
-            "operationId is required for studio_install_package",
+            Some("USER_DENIED"),
+            "Package installation requires explicit user scope approval (approve=false rejected).",
+            "blocked",
         ));
     }
 
-    let mut hash_req = req.clone();
-    hash_req.operation_id = String::new();
-    hash_req.request_hash = String::new();
-    let canonical_payload = serde_json::to_vec(&hash_req).unwrap_or_default();
-    let request_hash = if req.request_hash.trim().is_empty() {
-        sha256_hex(&canonical_payload)
-    } else {
-        req.request_hash.trim().to_owned()
-    };
-
-    match state
-        .broker
-        .registry()
-        .begin_or_replay_studio_op(&binding.label, op_id, "install_package", &request_hash)
-        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?
+    let cand_dir = state.data_root.candidates_dir();
+    let (pkg_path, expected_job_digest): (PathBuf, Option<String>) = if let Some(cid_raw) = req
+        .candidate_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
-        StudioOpBeginOutcome::Accepted => {}
-        StudioOpBeginOutcome::Conflict { .. } => {
-            return Err(format_studio_error_json(
-                "OPERATION_CONFLICT",
-                StudioErrorCategory::Conflict,
-                false,
-                None,
-                &format!("operationId '{op_id}' was reused with a different request payload"),
-            ));
-        }
-        StudioOpBeginOutcome::Replay(existing) => {
-            if existing.status == "succeeded"
-                && let Some(ref res_json) = existing.result_json
-                && let Ok(parsed) = serde_json::from_str::<StudioInstallPackageResult>(res_json)
-            {
-                return Ok(parsed);
-            }
-            if existing.status == "canceled" {
-                return Err(format_studio_error_json(
-                    "CANCELED",
-                    StudioErrorCategory::Canceled,
+        validate_safe_id(cid_raw, "candidate_id")
+            .map_err(|e| (format_broker_error_json(&BrokerError::from(e)), "failed"))?;
+        let job = state
+            .broker
+            .registry()
+            .get_generation_job_by_candidate_id(cid_raw)
+            .map_err(|e| (format_broker_error_json(&BrokerError::from(e)), "failed"))?
+            .ok_or_else(|| {
+                fail(
+                    "VALIDATION_ERROR",
+                    StudioErrorCategory::Compatibility,
                     false,
-                    Some("USER_DENIED"),
-                    "operation was canceled",
-                ));
-            }
-            if existing.status == "running" || existing.status == "accepted" {
-                return Err(format_studio_error_json(
-                    "OPERATION_CONFLICT",
-                    StudioErrorCategory::Conflict,
-                    true,
-                    None,
-                    &format!("operation '{op_id}' is already in progress"),
-                ));
-            }
-            if let Some(err_json) = existing.error_json {
-                return Err(err_json);
-            }
-            return Err(format_studio_error_json(
-                "COMPATIBILITY_REJECTED",
+                    Some("INVALID_DATA"),
+                    &format!("candidateId '{cid_raw}' was not produced by a host generation job."),
+                    "failed",
+                )
+            })?;
+        if job.status != "succeeded" {
+            return Err(fail(
+                "VALIDATION_ERROR",
                 StudioErrorCategory::Compatibility,
                 false,
                 Some("INVALID_DATA"),
-                "prior operation with same operationId failed",
+                &format!(
+                    "candidateId '{cid_raw}' generation job status is '{}' (expected 'succeeded').",
+                    job.status
+                ),
+                "failed",
             ));
         }
-    }
-
-    let pkg_path_str = req
-        .package_path
-        .as_deref()
-        .or(req.candidate_path.as_deref())
-        .map(str::trim)
-        .unwrap_or("");
-    if pkg_path_str.is_empty() {
-        let err_json = format_studio_error_json(
-            "VALIDATION_ERROR",
-            StudioErrorCategory::Compatibility,
-            false,
-            Some("INVALID_DATA"),
-            "Verified .deskpkg candidate packagePath is required before installing.",
-        );
-        let _ = state.broker.registry().complete_studio_op(
-            &binding.label,
-            op_id,
-            "failed",
-            None,
-            None,
-            Some(&err_json),
-        );
-        return Err(err_json);
-    }
-
-    let pkg_path = PathBuf::from(pkg_path_str);
-    if let Some(ref exp_digest) = req.expected_candidate_digest {
-        let trimmed_exp = exp_digest
-            .trim()
-            .strip_prefix("sha256:")
-            .unwrap_or(exp_digest.trim());
-        if !trimmed_exp.is_empty() {
-            match state.installer.inspect_import(&pkg_path) {
-                Ok(report) if report.release_digest == trimmed_exp => {}
-                Ok(report) => {
-                    let err_json = format_studio_error_json(
-                        "SIGNING_REJECTED",
-                        StudioErrorCategory::Signing,
-                        false,
-                        Some("INVALID_DATA"),
-                        &format!(
-                            "Digest mismatch: candidate digest {} != expected {}",
-                            report.release_digest, trimmed_exp
-                        ),
-                    );
-                    let _ = state.broker.registry().complete_studio_op(
-                        &binding.label,
-                        op_id,
-                        "blocked",
-                        None,
-                        None,
-                        Some(&err_json),
-                    );
-                    return Err(err_json);
-                }
-                Err(err) => {
-                    let dto = map_installer_err_to_studio_dto(&err);
-                    let err_json = serde_json::to_string(&dto).unwrap_or_default();
-                    let _ = state.broker.registry().complete_studio_op(
-                        &binding.label,
-                        op_id,
-                        "failed",
-                        None,
-                        None,
-                        Some(&err_json),
-                    );
-                    return Err(err_json);
-                }
+        let job_pkg_str = job.candidate_path.as_deref().ok_or_else(|| {
+            fail(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Storage,
+                false,
+                Some("INVALID_DATA"),
+                &format!("candidateId '{cid_raw}' is missing host candidate_path."),
+                "failed",
+            )
+        })?;
+        let canon_cand_dir = fs::canonicalize(&cand_dir).map_err(|e| {
+            fail(
+                "STORAGE_ERROR",
+                StudioErrorCategory::Storage,
+                false,
+                None,
+                &format!("candidates directory unavailable: {e}"),
+                "failed",
+            )
+        })?;
+        let canon_job_pkg = fs::canonicalize(job_pkg_str).map_err(|e| {
+            fail(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Storage,
+                false,
+                Some("INVALID_DATA"),
+                &format!("host candidate artifact '{job_pkg_str}' missing on disk: {e}"),
+                "failed",
+            )
+        })?;
+        if !canon_job_pkg.starts_with(&canon_cand_dir) || !canon_job_pkg.is_file() {
+            return Err(fail(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Policy,
+                false,
+                Some("INVALID_DATA"),
+                "host candidate artifact escaped DataRoot/candidates containment.",
+                "blocked",
+            ));
+        }
+        for supplied in [req.package_path.as_deref(), req.candidate_path.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let canon_supplied = fs::canonicalize(supplied).map_err(|e| {
+                fail(
+                    "VALIDATION_ERROR",
+                    StudioErrorCategory::Compatibility,
+                    false,
+                    Some("INVALID_DATA"),
+                    &format!("supplied package path '{supplied}' could not be resolved: {e}"),
+                    "failed",
+                )
+            })?;
+            if canon_supplied != canon_job_pkg {
+                return Err(fail(
+                    "SIGNING_REJECTED",
+                    StudioErrorCategory::Signing,
+                    false,
+                    Some("INVALID_DATA"),
+                    "supplied packagePath does not match the host-owned candidate artifact for candidateId.",
+                    "blocked",
+                ));
             }
         }
-    }
+        (canon_job_pkg, job.release_digest)
+    } else {
+        let raw_pkg = req
+            .package_path
+            .as_deref()
+            .or(req.candidate_path.as_deref())
+            .map(str::trim)
+            .unwrap_or("");
+        if raw_pkg.is_empty() {
+            return Err(fail(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Compatibility,
+                false,
+                Some("INVALID_DATA"),
+                "Verified .deskpkg candidate packagePath or candidateId is required before installing.",
+                "failed",
+            ));
+        }
+        let raw_path = PathBuf::from(raw_pkg);
+        if has_parent_dir_component(&raw_path) {
+            return Err(fail(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Policy,
+                false,
+                Some("INVALID_DATA"),
+                "path traversal ('..') is disallowed in packagePath.",
+                "blocked",
+            ));
+        }
+        let canon_pkg = fs::canonicalize(&raw_path).map_err(|e| {
+            fail(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Compatibility,
+                false,
+                Some("INVALID_DATA"),
+                &format!("invalid package '{}': {e}", raw_path.display()),
+                "failed",
+            )
+        })?;
+        if let (Some(p1), Some(p2)) = (
+            req.package_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            req.candidate_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ) {
+            let c2 = fs::canonicalize(p2).map_err(|e| {
+                fail(
+                    "VALIDATION_ERROR",
+                    StudioErrorCategory::Compatibility,
+                    false,
+                    Some("INVALID_DATA"),
+                    &format!("invalid candidatePath '{p2}': {e}"),
+                    "failed",
+                )
+            })?;
+            if canon_pkg != c2 {
+                return Err(fail(
+                    "VALIDATION_ERROR",
+                    StudioErrorCategory::Compatibility,
+                    false,
+                    Some("INVALID_DATA"),
+                    &format!("packagePath '{p1}' and candidatePath '{p2}' disagree"),
+                    "failed",
+                ));
+            }
+        }
+        (canon_pkg, None)
+    };
 
     let verified_pkg = read_and_verify_deskpkg_file(&pkg_path).map_err(|e| {
-        let err_json = format_studio_error_json(
+        fail(
             "VALIDATION_ERROR",
             StudioErrorCategory::Compatibility,
             false,
             Some("INVALID_DATA"),
             &format!("invalid package '{}': {e}", pkg_path.display()),
-        );
-        let _ = state.broker.registry().complete_studio_op(
-            &binding.label,
-            op_id,
             "failed",
-            None,
-            None,
-            Some(&err_json),
-        );
-        err_json
+        )
     })?;
 
-    let fail_verdict = |msg: &str| -> String {
-        let err_json = format_studio_error_json(
+    if let Some(ref job_digest) = expected_job_digest
+        && verified_pkg.release_digest != *job_digest
+    {
+        return Err(fail(
+            "SIGNING_REJECTED",
+            StudioErrorCategory::Signing,
+            false,
+            Some("INVALID_DATA"),
+            &format!(
+                "Digest mismatch: candidate digest {} != generation job digest {}",
+                verified_pkg.release_digest, job_digest
+            ),
+            "blocked",
+        ));
+    }
+
+    if let Some(ref exp_digest) = req.expected_candidate_digest {
+        let trimmed_exp = exp_digest
+            .trim()
+            .strip_prefix("sha256:")
+            .unwrap_or(exp_digest.trim());
+        if !trimmed_exp.is_empty() && verified_pkg.release_digest != trimmed_exp {
+            return Err(fail(
+                "SIGNING_REJECTED",
+                StudioErrorCategory::Signing,
+                false,
+                Some("INVALID_DATA"),
+                &format!(
+                    "Digest mismatch: candidate digest {} != expected {}",
+                    verified_pkg.release_digest, trimmed_exp
+                ),
+                "blocked",
+            ));
+        }
+    }
+
+    let fail_verdict = |msg: &str| -> (String, &'static str) {
+        fail(
             "CAPABILITY_UNAVAILABLE",
             StudioErrorCategory::Compatibility,
             false,
             Some("BEHAVIORAL_EVAL_REQUIRED"),
             msg,
-        );
-        let _ = state.broker.registry().complete_studio_op(
-            &binding.label,
-            op_id,
             "failed",
-            None,
-            None,
-            Some(&err_json),
-        );
-        err_json
+        )
     };
 
     let db_verdict = state
         .broker
         .registry()
         .get_latest_accepted_verdict_for_digest(&verified_pkg.release_digest, EVALUATOR_REVISION)
-        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?
+        .map_err(|e| (format_broker_error_json(&BrokerError::from(e)), "failed"))?
         .ok_or_else(|| {
             fail_verdict(
                 "Verified publisher signature alone cannot authorize install; a DB-backed ACCEPTED behavioral verdict is required.",
@@ -1461,6 +1604,18 @@ fn studio_install_package_with_apps_dir(
         return Err(fail_verdict(
             "Stored behavioral verdict is not ACCEPTED for current evaluatorRevision; install blocked.",
         ));
+    }
+    if let Some(cid) = req
+        .candidate_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && db_verdict.candidate_id != cid
+    {
+        return Err(fail_verdict(&format!(
+            "Stored behavioral verdict belongs to candidate '{}', not requested candidate '{cid}'; install blocked.",
+            db_verdict.candidate_id
+        )));
     }
 
     let checks_run: Vec<String> =
@@ -1533,6 +1688,138 @@ fn studio_install_package_with_apps_dir(
         }
     }
 
+    let trimmed_base_digest = req
+        .expected_base_digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.strip_prefix("sha256:").unwrap_or(s));
+    if req.update_mode || trimmed_base_digest.is_some() {
+        let target_iid = req
+            .install_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                fail(
+                    "VALIDATION_ERROR",
+                    StudioErrorCategory::Compatibility,
+                    false,
+                    Some("INVALID_DATA"),
+                    "installId is required when updateMode or expectedBaseDigest is specified.",
+                    "failed",
+                )
+            })?;
+        let existing = state
+            .installer
+            .get_install(target_iid)
+            .map_err(|e| {
+                (
+                    serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default(),
+                    "failed",
+                )
+            })?
+            .ok_or_else(|| {
+                fail(
+                    "VALIDATION_ERROR",
+                    StudioErrorCategory::Compatibility,
+                    false,
+                    Some("INVALID_DATA"),
+                    &format!("install '{target_iid}' not found for update/base digest check."),
+                    "failed",
+                )
+            })?;
+        if existing.install_state == "UNINSTALLED" {
+            return Err(fail(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Compatibility,
+                false,
+                Some("INVALID_DATA"),
+                &format!("install '{target_iid}' is uninstalled."),
+                "failed",
+            ));
+        }
+        if let Some(exp_base) = trimmed_base_digest
+            && existing.active_digest.as_deref() != Some(exp_base)
+        {
+            return Err(fail(
+                "OPERATION_CONFLICT",
+                StudioErrorCategory::Conflict,
+                false,
+                None,
+                &format!(
+                    "expectedBaseDigest mismatch for '{target_iid}': active '{}' != expected '{exp_base}'",
+                    existing.active_digest.as_deref().unwrap_or("")
+                ),
+                "failed",
+            ));
+        }
+    }
+
+    // Pre-validate import_initial_rows and import_batch_id BEFORE mutating registry/disk
+    let mut prevalidated_seed_rows: Vec<SeedRecord> = Vec::new();
+    let mut effective_batch_id: Option<String> = None;
+    if let Some(ref initial_rows) = req.import_initial_rows
+        && !initial_rows.is_empty()
+    {
+        let batch_id = match req
+            .import_batch_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(bid) => {
+                validate_safe_id(bid, "import_batch_id")
+                    .map_err(|e| (format_broker_error_json(&BrokerError::from(e)), "failed"))?;
+                bid.to_owned()
+            }
+            None => format!("install-{}", &sha256_hex(op_id.as_bytes())[..16]),
+        };
+        for r in initial_rows {
+            r.validate().map_err(|e| {
+                fail(
+                    "VALIDATION_ERROR",
+                    StudioErrorCategory::Compatibility,
+                    false,
+                    Some("INVALID_DATA"),
+                    &format!("invalid initial row '{}': {e}", r.id),
+                    "failed",
+                )
+            })?;
+            validate_iso4217_currency(&r.currency).map_err(|e| {
+                fail(
+                    "VALIDATION_ERROR",
+                    StudioErrorCategory::Compatibility,
+                    false,
+                    Some("INVALID_DATA"),
+                    &format!("invalid initial row currency '{}': {e}", r.currency),
+                    "failed",
+                )
+            })?;
+            let amount_minor = parse_minor_units(&r.amount_minor).map_err(|e| {
+                fail(
+                    "VALIDATION_ERROR",
+                    StudioErrorCategory::Compatibility,
+                    false,
+                    Some("INVALID_DATA"),
+                    &format!("invalid initial row amountMinor '{}': {e}", r.amount_minor),
+                    "failed",
+                )
+            })?;
+            prevalidated_seed_rows.push(SeedRecord {
+                id: r.id.clone(),
+                external_id: None,
+                category: r.category.clone(),
+                amount_minor,
+                currency: r.currency.clone(),
+                status: r.status,
+                note: r.note.clone(),
+                source_fields_json: "{}".to_owned(),
+            });
+        }
+        effective_batch_id = Some(batch_id);
+    }
+
     let install_req = InstallRequest {
         package_path: pkg_path,
         install_id: req.install_id.clone(),
@@ -1555,73 +1842,43 @@ fn studio_install_package_with_apps_dir(
         pause_at_state: None,
     };
 
-    let outcome = match state.installer.install(&install_req) {
-        Ok(o) => o,
-        Err(err) => {
-            let dto = map_installer_err_to_studio_dto(&err);
-            let status_str = if matches!(
-                dto.category,
-                StudioErrorCategory::Signing | StudioErrorCategory::Compatibility
-            ) {
-                "blocked"
-            } else {
-                "failed"
-            };
-            let err_json = serde_json::to_string(&dto).unwrap_or_default();
-            let _ = state.broker.registry().complete_studio_op(
-                &binding.label,
-                op_id,
-                status_str,
-                None,
-                None,
-                Some(&err_json),
-            );
-            return Err(err_json);
-        }
-    };
+    let outcome = state.installer.install(&install_req).map_err(|err| {
+        let dto = map_installer_err_to_studio_dto(&err);
+        let status_str = if matches!(
+            dto.category,
+            StudioErrorCategory::Signing | StudioErrorCategory::Compatibility
+        ) {
+            "blocked"
+        } else {
+            "failed"
+        };
+        let err_json = serde_json::to_string(&dto).unwrap_or_default();
+        (err_json, status_str)
+    })?;
 
-    if let Some(ref initial_rows) = req.import_initial_rows
-        && !initial_rows.is_empty()
+    if !prevalidated_seed_rows.is_empty()
+        && let Some(ref batch_id) = effective_batch_id
     {
-        let mut seed_rows = Vec::with_capacity(initial_rows.len());
-        for r in initial_rows {
-            let amount_minor = parse_minor_units(&r.amount_minor).map_err(|e| {
-                format_studio_error_json(
-                    "VALIDATION_ERROR",
-                    StudioErrorCategory::Compatibility,
-                    false,
-                    Some("INVALID_DATA"),
-                    &format!("invalid initial row amountMinor '{}': {e}", r.amount_minor),
-                )
-            })?;
-            seed_rows.push(SeedRecord {
-                id: r.id.clone(),
-                external_id: None,
-                category: r.category.clone(),
-                amount_minor,
-                currency: r.currency.clone(),
-                status: r.status,
-                note: r.note.clone(),
-                source_fields_json: "{}".to_owned(),
-            });
-        }
         let app_db = state
             .broker
             .open_app_db(&outcome.install_id)
-            .map_err(|e| format_broker_error_json(&e))?;
+            .map_err(|e| (format_broker_error_json(&e), "failed"))?;
         app_db
-            .seed_records(&seed_rows)
-            .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+            .seed_records_with_batch(&prevalidated_seed_rows, batch_id)
+            .map_err(|e| (format_broker_error_json(&BrokerError::from(e)), "failed"))?;
     }
 
     let persisted = state
         .installer
         .get_install(&outcome.install_id)
         .map_err(|e| {
-            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+            (
+                serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default(),
+                "failed",
+            )
         })?
         .ok_or_else(|| {
-            format_studio_error_json(
+            fail(
                 "STORAGE_ERROR",
                 StudioErrorCategory::Storage,
                 false,
@@ -1630,30 +1887,627 @@ fn studio_install_package_with_apps_dir(
                     "install '{}' failed post-commit registry verification",
                     outcome.install_id
                 ),
+                "failed",
             )
         })?;
 
-    let installed_app = build_installed_app_dto(state, &persisted);
+    if persisted.active_digest.as_deref() != Some(outcome.active_digest.as_str())
+        || persisted.app_id != verified_pkg.manifest.app_id
+        || persisted.publisher_key_id != verified_pkg.manifest.publisher_key_id
+    {
+        return Err(fail(
+            "STORAGE_ERROR",
+            StudioErrorCategory::Storage,
+            false,
+            None,
+            &format!(
+                "post-commit registry readback mismatch for install '{}'",
+                outcome.install_id
+            ),
+            "failed",
+        ));
+    }
+
+    let installed_app =
+        build_installed_app_dto_with_apps_dir(state, &persisted, applications_dir_override);
+    let launcher_repair_pending =
+        outcome.launcher_bundle_path.is_none() || installed_app.launcher_repair_pending;
+    let install_outcome_status = if launcher_repair_pending {
+        "installed_with_launcher_repair_pending".to_owned()
+    } else {
+        "installed".to_owned()
+    };
+
     let result = StudioInstallPackageResult {
         ok: true,
         status: StudioOpStatus::Succeeded,
         operation_id: op_id.to_owned(),
-        request_hash,
-        launcher_repair_pending: outcome.launcher_bundle_path.is_none(),
+        request_hash: request_hash.to_owned(),
+        launcher_repair_pending,
+        install_outcome_status,
         installed_app: Some(installed_app),
         error: None,
     };
-    let result_json = serde_json::to_string(&result).unwrap_or_default();
-    let _ = state.broker.registry().complete_studio_op(
-        &binding.label,
-        op_id,
-        "succeeded",
-        Some(&outcome.install_id),
-        Some(&result_json),
-        None,
-    );
+    Ok((result, outcome.install_id))
+}
 
-    Ok(result)
+fn studio_install_package_with_apps_dir(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioInstallPackageRequest,
+    applications_dir_override: Option<&std::path::Path>,
+) -> Result<StudioInstallPackageResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_install_package")?;
+
+    let op_id = req.operation_id.trim();
+    if op_id.is_empty() {
+        return Err(format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            "operationId is required for studio_install_package",
+        ));
+    }
+
+    let request_hash = compute_studio_install_request_hash(req);
+
+    match state
+        .broker
+        .registry()
+        .begin_or_replay_studio_op(&binding.label, op_id, "install_package", &request_hash)
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?
+    {
+        StudioOpBeginOutcome::Accepted => {}
+        StudioOpBeginOutcome::Conflict { .. } => {
+            return Err(format_studio_error_json(
+                "OPERATION_CONFLICT",
+                StudioErrorCategory::Conflict,
+                false,
+                None,
+                &format!("operationId '{op_id}' was reused with a different request payload"),
+            ));
+        }
+        StudioOpBeginOutcome::Replay(existing) => {
+            if existing.status == "succeeded"
+                && let Some(ref res_json) = existing.result_json
+                && let Ok(parsed) = serde_json::from_str::<StudioInstallPackageResult>(res_json)
+            {
+                return Ok(parsed);
+            }
+            if existing.status == "canceled" {
+                return Err(format_studio_error_json(
+                    "CANCELED",
+                    StudioErrorCategory::Canceled,
+                    false,
+                    Some("USER_DENIED"),
+                    "operation was canceled",
+                ));
+            }
+            if existing.status == "running" || existing.status == "accepted" {
+                return Err(format_studio_error_json(
+                    "OPERATION_CONFLICT",
+                    StudioErrorCategory::Conflict,
+                    true,
+                    None,
+                    &format!("operation '{op_id}' is already in progress"),
+                ));
+            }
+            if let Some(err_json) = existing.error_json {
+                return Err(err_json);
+            }
+            return Err(format_studio_error_json(
+                "COMPATIBILITY_REJECTED",
+                StudioErrorCategory::Compatibility,
+                false,
+                Some("INVALID_DATA"),
+                "prior operation with same operationId failed",
+            ));
+        }
+    }
+
+    match execute_studio_install_inner(state, req, op_id, &request_hash, applications_dir_override)
+    {
+        Ok((result, install_id)) => {
+            let result_json = serde_json::to_string(&result).unwrap_or_default();
+            let _ = state.broker.registry().complete_studio_op(
+                &binding.label,
+                op_id,
+                "succeeded",
+                Some(&install_id),
+                Some(&result_json),
+                None,
+            );
+            Ok(result)
+        }
+        Err((err_json, op_status)) => {
+            let _ = state.broker.registry().complete_studio_op(
+                &binding.label,
+                op_id,
+                op_status,
+                None,
+                None,
+                Some(&err_json),
+            );
+            Err(err_json)
+        }
+    }
+}
+
+pub(crate) fn studio_recreate_launcher_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioRecreateLauncherRequest,
+) -> Result<StudioRecreateLauncherResult, String> {
+    studio_recreate_launcher_with_apps_dir(state, binding, actual_origin, req, None)
+}
+
+fn studio_recreate_launcher_with_apps_dir(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioRecreateLauncherRequest,
+    applications_dir_override: Option<&std::path::Path>,
+) -> Result<StudioRecreateLauncherResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_recreate_launcher")?;
+    let uuid = validate_uuid_install_id(req.install_id.trim()).map_err(|e| {
+        format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &e.to_string(),
+        )
+    })?;
+    let iid = uuid.to_string();
+    let report = antropic_installer::recovery::recreate_launcher_with_options(
+        state.installer.registry(),
+        &iid,
+        applications_dir_override,
+        None,
+        Some(state.data_root.root()),
+        None,
+    )
+    .map_err(|e| serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default())?;
+
+    let launcher_repair_pending = report.launcher_bundle_path.is_none();
+    let bundle_str = report
+        .launcher_bundle_path
+        .as_ref()
+        .map(|p| p.display().to_string());
+    let registration_status = if launcher_repair_pending {
+        "installed_with_launcher_repair_pending".to_owned()
+    } else {
+        "registered".to_owned()
+    };
+    let message = match bundle_str {
+        Some(ref p) => format!("Launcher repaired and registered at {p}."),
+        None => {
+            "Applications directory unwritable; app remains registered in open-in-runtime fallback mode."
+                .to_owned()
+        }
+    };
+    Ok(StudioRecreateLauncherResult {
+        ok: true,
+        status: StudioOpStatus::Succeeded,
+        install_id: iid,
+        launcher_bundle_path: bundle_str,
+        launcher_repair_pending,
+        registration_status,
+        message,
+        error: None,
+    })
+}
+
+pub(crate) fn studio_open_installed_app_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioOpenInstalledAppRequest,
+) -> Result<StudioOpenInstalledAppResult, String> {
+    studio_open_installed_app_with_options(state, binding, actual_origin, req, None, None, 10_000)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn studio_open_installed_app_with_options(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioOpenInstalledAppRequest,
+    applications_dir_override: Option<&std::path::Path>,
+    host_bin_override: Option<&std::path::Path>,
+    wait_timeout_ms: u64,
+) -> Result<StudioOpenInstalledAppResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_open_installed_app")?;
+    let uuid = validate_uuid_install_id(req.install_id.trim()).map_err(|e| {
+        format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &e.to_string(),
+        )
+    })?;
+    let iid = uuid.to_string();
+
+    let install = state
+        .installer
+        .get_install(&iid)
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?
+        .ok_or_else(|| {
+            format_studio_error_json(
+                "NOT_FOUND",
+                StudioErrorCategory::Storage,
+                false,
+                Some("INVALID_DATA"),
+                &format!("install '{iid}' is not registered in registry.sqlite"),
+            )
+        })?;
+
+    if install.install_state == "UNINSTALLED" {
+        return Err(format_studio_error_json(
+            "NOT_FOUND",
+            StudioErrorCategory::Storage,
+            false,
+            Some("INVALID_DATA"),
+            &format!("install '{iid}' has been uninstalled"),
+        ));
+    }
+
+    let expected_digest = install.active_digest.clone().ok_or_else(|| {
+        format_studio_error_json(
+            "STORAGE_ERROR",
+            StudioErrorCategory::Storage,
+            false,
+            Some("INVALID_DATA"),
+            &format!("install '{iid}' has no active digest"),
+        )
+    })?;
+    let active_version = install
+        .active_version
+        .clone()
+        .unwrap_or_else(|| "1.0.0".to_owned());
+    let expected_origin = antropic_broker::canonical_app_origin(&iid);
+    let guest_label = format!("guest-{iid}");
+
+    let fail_open = |code: &str,
+                     category: StudioErrorCategory,
+                     retryable: bool,
+                     reason: Option<&str>,
+                     bundle_path: String,
+                     offer_repair: Option<bool>,
+                     message: String|
+     -> StudioOpenInstalledAppResult {
+        StudioOpenInstalledAppResult {
+            ok: false,
+            status: StudioOpStatus::Failed,
+            install_id: iid.clone(),
+            action: code.to_ascii_lowercase(),
+            pid: 0,
+            bundle_path,
+            active_digest: expected_digest.clone(),
+            active_version: active_version.clone(),
+            origin: expected_origin.clone(),
+            window_label: guest_label.clone(),
+            readiness_verified: false,
+            message: message.clone(),
+            offer_repair,
+            error: Some(StudioCommandErrorDto {
+                code: code.to_owned(),
+                category,
+                retryable,
+                request_id: format!("req-{}", Uuid::new_v4()),
+                reason: reason.map(str::to_owned),
+                current_revision: None,
+                message,
+            }),
+        }
+    };
+
+    // 1. Verify registered .app bundle
+    let (bundle_opt, bundle_valid) =
+        resolve_registered_bundle_for_install(&install, applications_dir_override);
+    let bundle_path = match bundle_opt {
+        Some(p) if bundle_valid => p,
+        other => {
+            let p_str = other.map(|p| p.display().to_string()).unwrap_or_default();
+            return Ok(fail_open(
+                "MISSING_LAUNCHER",
+                StudioErrorCategory::Storage,
+                false,
+                Some("LAUNCHER_REPAIR_REQUIRED"),
+                p_str,
+                Some(true),
+                format!(
+                    "Registered macOS launcher bundle for '{}' ({iid}) is missing or broken; repair launcher before opening.",
+                    install.display_name
+                ),
+            ));
+        }
+    };
+    let bundle_str = bundle_path.display().to_string();
+
+    // 2. Verify signed host binary (check explicit/standard paths, then bundle Info.plist AntropicHostPath)
+    let plist_host_hint =
+        read_plist_string_value(&bundle_path.join("Contents/Info.plist"), "AntropicHostPath")
+            .map(PathBuf::from);
+    let host_bin =
+        match resolve_host_binary_with_hint(host_bin_override, plist_host_hint.as_deref()) {
+            Ok(p) => p,
+            Err(LauncherError::RuntimeMissing(msg)) => {
+                return Ok(fail_open(
+                    "UNAVAILABLE_HOST",
+                    StudioErrorCategory::NativeBridge,
+                    false,
+                    Some("HOST_UNAVAILABLE"),
+                    bundle_str,
+                    None,
+                    msg,
+                ));
+            }
+            Err(err) => {
+                return Ok(fail_open(
+                    "UNAVAILABLE_HOST",
+                    StudioErrorCategory::NativeBridge,
+                    false,
+                    Some("HOST_UNAVAILABLE"),
+                    bundle_str,
+                    None,
+                    err.to_string(),
+                ));
+            }
+        };
+    if let Err(err) = verify_host_binary(&host_bin) {
+        return Ok(fail_open(
+            "UNAVAILABLE_HOST",
+            StudioErrorCategory::Signing,
+            false,
+            Some("HOST_SIGNATURE_INVALID"),
+            bundle_str,
+            None,
+            err.to_string(),
+        ));
+    }
+
+    // 3. Strictly pre-verify installed package assets before launching
+    let version_dir = state
+        .data_root
+        .app_version_dir(&iid, &expected_digest)
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+    if let Err(asset_err) = load_installed_assets(
+        Some(&version_dir),
+        &install.display_name,
+        install.spec_json.as_deref(),
+    ) {
+        return Ok(fail_open(
+            "ASSETS_MISSING",
+            StudioErrorCategory::Storage,
+            false,
+            Some("INVALID_DATA"),
+            bundle_str,
+            None,
+            format!("Installed revision assets failed strict verification: {asset_err}"),
+        ));
+    }
+
+    // 4. Inspect existing guest process / session lease
+    let leased_pid = state
+        .installer
+        .registry()
+        .find_ready_guest_session(&iid, &expected_digest)
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?;
+    let running_pid = find_running_guest_pid(&iid);
+
+    if let Some(candidate_pid) = leased_pid.or(running_pid) {
+        let valid_proc = verify_guest_process_identity(candidate_pid, &iid).unwrap_or(false);
+        if !valid_proc {
+            return Ok(fail_open(
+                "WRONG_PROCESS",
+                StudioErrorCategory::Policy,
+                false,
+                Some("WRONG_PROCESS"),
+                bundle_str,
+                None,
+                format!(
+                    "PID {candidate_pid} claimed guest session for '{iid}' but did not match verified antropic-desktop --mode guest --install-id {iid}."
+                ),
+            ));
+        }
+        let win_open = state
+            .broker
+            .registry()
+            .get_window(&guest_label)
+            .ok()
+            .flatten()
+            .is_some_and(|w| w.is_open && w.registered_origin == expected_origin);
+        if leased_pid == Some(candidate_pid) && win_open {
+            focus_pid_mac(candidate_pid);
+            return Ok(StudioOpenInstalledAppResult {
+                ok: true,
+                status: StudioOpStatus::Succeeded,
+                install_id: iid,
+                action: "focused".to_owned(),
+                pid: candidate_pid,
+                bundle_path: bundle_str.clone(),
+                active_digest: expected_digest,
+                active_version,
+                origin: expected_origin,
+                window_label: guest_label,
+                readiness_verified: true,
+                message: format!(
+                    "Focused running guest process (pid {candidate_pid}) for {} via {bundle_str}.",
+                    install.display_name
+                ),
+                offer_repair: None,
+                error: None,
+            });
+        }
+        // Running guest PID exists without matching ready lease for active_digest -> wrong revision/process
+        if leased_pid.is_none() {
+            return Ok(fail_open(
+                "WRONG_PROCESS",
+                StudioErrorCategory::Policy,
+                false,
+                Some("WRONG_PROCESS"),
+                bundle_str,
+                None,
+                format!(
+                    "Running process pid {candidate_pid} for '{iid}' does not hold a readiness lease for active digest {expected_digest}."
+                ),
+            ));
+        }
+    }
+
+    // 5. Reconcile stale guest session and check exclusive maintenance locks
+    reconcile_stale_guest_session(&state.data_root, &iid, state.broker.registry());
+    if let Err(lock_err) = is_exclusive_lock_held(&state.data_root, &iid) {
+        return Ok(fail_open(
+            "OS_LAUNCH_DENIED",
+            StudioErrorCategory::Conflict,
+            true,
+            Some("LOCK_HELD"),
+            bundle_str,
+            None,
+            lock_err.to_string(),
+        ));
+    }
+
+    // 6. Spawn guest process and poll for verified session_lease + window_session readiness
+    let mut cmd = std::process::Command::new(&host_bin);
+    cmd.args(["--mode", "guest", "--install-id", &iid, "--data-root"])
+        .arg(state.data_root.root())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if state.offline {
+        cmd.arg("--offline");
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            return Ok(fail_open(
+                "OS_LAUNCH_DENIED",
+                StudioErrorCategory::Policy,
+                false,
+                Some("OS_LAUNCH_DENIED"),
+                bundle_str,
+                None,
+                format!(
+                    "OS denied launching guest host '{}': {err}",
+                    host_bin.display()
+                ),
+            ));
+        }
+    };
+    let child_pid = child.id();
+    let deadline = std::time::Instant::now() + Duration::from_millis(wait_timeout_ms.max(100));
+    loop {
+        if let Ok(Some(exit_status)) = child.try_wait() {
+            return Ok(fail_open(
+                "OS_LAUNCH_DENIED",
+                StudioErrorCategory::NativeBridge,
+                false,
+                Some("OS_LAUNCH_DENIED"),
+                bundle_str,
+                None,
+                format!(
+                    "Guest process (pid {child_pid}) exited prematurely before lifecycle readiness ({exit_status})."
+                ),
+            ));
+        }
+
+        let ready_pid = state
+            .installer
+            .registry()
+            .find_ready_guest_session(&iid, &expected_digest)
+            .ok()
+            .flatten();
+        let win_ready = state
+            .broker
+            .registry()
+            .get_window(&guest_label)
+            .ok()
+            .flatten()
+            .is_some_and(|w| w.is_open && w.registered_origin == expected_origin);
+        let proc_ok = verify_guest_process_identity(child_pid, &iid).unwrap_or(false);
+
+        if ready_pid == Some(child_pid) && win_ready && proc_ok {
+            focus_pid_mac(child_pid);
+            return Ok(StudioOpenInstalledAppResult {
+                ok: true,
+                status: StudioOpStatus::Succeeded,
+                install_id: iid,
+                action: "launched".to_owned(),
+                pid: child_pid,
+                bundle_path: bundle_str.clone(),
+                active_digest: expected_digest,
+                active_version,
+                origin: expected_origin,
+                window_label: guest_label,
+                readiness_verified: true,
+                message: format!(
+                    "Launched and verified guest process (pid {child_pid}) for {} via {bundle_str}.",
+                    install.display_name
+                ),
+                offer_repair: None,
+                error: None,
+            });
+        }
+
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(fail_open(
+                "LAUNCH_TIMEOUT",
+                StudioErrorCategory::NativeBridge,
+                true,
+                Some("TIMEOUT"),
+                bundle_str,
+                None,
+                format!(
+                    "Timed out after {wait_timeout_ms}ms waiting for guest readiness lease for '{iid}' (pid {child_pid})."
+                ),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[tauri::command]
+pub async fn studio_open_installed_app(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioOpenInstalledAppRequest,
+) -> Result<StudioOpenInstalledAppResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_open_installed_app_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_open_installed_app task panicked: {e}"))?
+}
+
+#[tauri::command]
+pub async fn studio_recreate_launcher(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioRecreateLauncherRequest,
+) -> Result<StudioRecreateLauncherResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_recreate_launcher_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_recreate_launcher task panicked: {e}"))?
 }
 
 #[tauri::command]
@@ -2219,7 +3073,7 @@ pub(crate) async fn studio_generate_or_edit_core(
         next_version: Option<&'a str>,
         work_class: Option<&'a str>,
         deadline_ms: Option<u64>,
-        fields: Option<&'a [StudioSchemaFieldInput]>,
+        fields: &'a [StudioSchemaFieldInput],
         expected_columns: Option<&'a [String]>,
         expected_filter_field: Option<&'a str>,
         expected_footer_scope: Option<&'a str>,
@@ -2240,7 +3094,7 @@ pub(crate) async fn studio_generate_or_edit_core(
         next_version: req.next_version.as_deref(),
         work_class: req.work_class.as_deref(),
         deadline_ms: req.deadline_ms,
-        fields: req.fields.as_deref(),
+        fields: &req.fields,
         expected_columns: req.expected_columns.as_deref(),
         expected_filter_field: req.expected_filter_field.as_deref(),
         expected_footer_scope: req.expected_footer_scope.as_deref(),
@@ -2338,21 +3192,21 @@ pub(crate) async fn studio_generate_or_edit_core(
         err_json
     };
 
-    let mapped_fields: Option<Vec<PrivacyPreviewSchemaField>> = req.fields.as_ref().map(|fs| {
-        fs.iter()
-            .map(|f| PrivacyPreviewSchemaField {
-                name: f.name.clone(),
-                role: f.role.clone(),
-                inferred_type: f.inferred_type.clone(),
-            })
-            .collect()
-    });
+    let mapped_fields: Vec<PrivacyPreviewSchemaField> = req
+        .fields
+        .iter()
+        .map(|f| PrivacyPreviewSchemaField {
+            name: f.name.clone(),
+            role: f.role.clone(),
+            inferred_type: f.inferred_type.clone(),
+        })
+        .collect();
     let approved_goal = match verify_and_consume_builder_receipt_bound(
         &state.data_root,
         &req.receipt_id,
         &req.payload_digest,
         &req.goal,
-        mapped_fields.as_deref(),
+        Some(&mapped_fields),
         &provider,
         &model,
         &endpoint,
@@ -3097,9 +3951,87 @@ pub(crate) fn studio_evaluate_candidate_core(
         ));
     }
 
-    let pkg_path = PathBuf::from(&req.candidate_package_path);
+    let raw_pkg_path = PathBuf::from(&req.candidate_package_path);
+    if has_parent_dir_component(&raw_pkg_path) {
+        return Err(format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Policy,
+            false,
+            Some("INVALID_DATA"),
+            "path traversal ('..') is disallowed in candidatePackagePath.",
+        ));
+    }
+    let pkg_path = fs::canonicalize(&raw_pkg_path).map_err(|e| {
+        format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &format!(
+                "candidate package '{}' not found: {e}",
+                raw_pkg_path.display()
+            ),
+        )
+    })?;
     let cand_dir = state.data_root.candidates_dir();
     let _ = fs::create_dir_all(&cand_dir);
+    if let Ok(Some(job)) = state
+        .broker
+        .registry()
+        .get_generation_job_by_candidate_id(&req.candidate_id)
+    {
+        if job.status != "succeeded" {
+            return Err(format_studio_error_json(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Compatibility,
+                false,
+                Some("INVALID_DATA"),
+                &format!(
+                    "candidate '{}' generation job status is '{}' (expected 'succeeded')",
+                    req.candidate_id, job.status
+                ),
+            ));
+        }
+        let job_cand_str = job.candidate_path.as_deref().ok_or_else(|| {
+            format_studio_error_json(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Storage,
+                false,
+                Some("INVALID_DATA"),
+                &format!(
+                    "candidate '{}' missing host candidate_path",
+                    req.candidate_id
+                ),
+            )
+        })?;
+        let canon_cand_dir = fs::canonicalize(&cand_dir).map_err(|e| {
+            format_studio_error_json(
+                "STORAGE_ERROR",
+                StudioErrorCategory::Storage,
+                false,
+                None,
+                &format!("candidates dir unavailable: {e}"),
+            )
+        })?;
+        let canon_job_pkg = fs::canonicalize(job_cand_str).map_err(|e| {
+            format_studio_error_json(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Storage,
+                false,
+                Some("INVALID_DATA"),
+                &format!("host candidate '{job_cand_str}' missing on disk: {e}"),
+            )
+        })?;
+        if !canon_job_pkg.starts_with(&canon_cand_dir) || pkg_path != canon_job_pkg {
+            return Err(format_studio_error_json(
+                "SIGNING_REJECTED",
+                StudioErrorCategory::Signing,
+                false,
+                Some("INVALID_DATA"),
+                "candidatePackagePath must canonicalize to the host-owned candidate artifact inside candidates_dir().",
+            ));
+        }
+    }
     let verdict_out_path = cand_dir.join(format!("{}.verdict.json", req.candidate_id));
 
     let expectations = BehavioralEvalExpectations {
@@ -3294,6 +4226,7 @@ mod tests {
                 spec_json: crate::assets::DEFAULT_SPEC_JSON.to_owned(),
             }),
             preview_db: None,
+            active_digest: None,
         }
     }
 
@@ -3576,6 +4509,7 @@ mod tests {
                 spec_json: crate::assets::DEFAULT_SPEC_JSON.to_owned(),
             }),
             preview_db: None,
+            active_digest: None,
         };
         assert!(
             studio_bootstrap_core(
@@ -3630,7 +4564,7 @@ mod tests {
                 &StudioGenerateOrEditRequest {
                     receipt_id: prev_cancel.receipt_id.clone(),
                     payload_digest: prev_cancel.payload_digest.clone(),
-                    goal: "Move Status before Category".to_owned(),
+                    goal: "Move Status before Category and filter Hold".to_owned(),
                     provider: Some("openai".to_owned()),
                     model: Some("gpt-4o-mini".to_owned()),
                     endpoint: None,
@@ -3641,7 +4575,7 @@ mod tests {
                     work_class: None,
                     operation_id: Some("op-gen-canceled".to_owned()),
                     deadline_ms: None,
-                    fields: None,
+                    fields: vec![],
                     spec_override: None,
                     expected_columns: None,
                     expected_filter_field: None,
@@ -3714,7 +4648,7 @@ mod tests {
                     work_class: None,
                     operation_id: Some("op-gen-pass".to_owned()),
                     deadline_ms: None,
-                    fields: None,
+                    fields: vec![],
                     spec_override: Some(reordered_spec),
                     expected_columns: Some(vec![
                         "status".to_owned(),
@@ -3871,6 +4805,7 @@ mod tests {
                 spec_json: crate::assets::DEFAULT_SPEC_JSON.to_owned(),
             }),
             preview_db: None,
+            active_digest: None,
         };
         assert!(
             studio_privacy_preview_core(
@@ -3911,7 +4846,7 @@ mod tests {
                     work_class: None,
                     operation_id: None,
                     deadline_ms: None,
-                    fields: None,
+                    fields: vec![],
                     spec_override: None,
                     expected_columns: None,
                     expected_filter_field: None,
@@ -4115,7 +5050,7 @@ mod tests {
                 package_path: Some(pkg_path.display().to_string()),
                 display_name: Some("Edit Base App".to_owned()),
                 install_id: None,
-                candidate_id: Some("cand-single-row".to_owned()),
+                candidate_id: None,
                 candidate_path: None,
                 expected_candidate_digest: Some(verified_pkg.release_digest),
                 verdict_path: Some(eval_res.verdict_path),
@@ -4243,7 +5178,7 @@ mod tests {
                     work_class: None,
                     operation_id: Some("op-f10-mut-goal".to_owned()),
                     deadline_ms: Some(5000),
-                    fields: Some(fields.clone()),
+                    fields: fields.clone(),
                     spec_override: None,
                     expected_columns: None,
                     expected_filter_field: None,
@@ -4274,7 +5209,7 @@ mod tests {
                     work_class: None,
                     operation_id: Some("op-f10-mut-fields".to_owned()),
                     deadline_ms: Some(5000),
-                    fields: Some(vec![]),
+                    fields: vec![],
                     spec_override: None,
                     expected_columns: None,
                     expected_filter_field: None,
@@ -4305,7 +5240,7 @@ mod tests {
                     work_class: None,
                     operation_id: Some("op-f14-edit-ok".to_owned()),
                     deadline_ms: Some(5000),
-                    fields: Some(fields.clone()),
+                    fields: fields.clone(),
                     spec_override: None,
                     expected_columns: None,
                     expected_filter_field: None,
@@ -4342,7 +5277,7 @@ mod tests {
                     work_class: None,
                     operation_id: Some("op-f14-edit-ok".to_owned()),
                     deadline_ms: Some(5000),
-                    fields: Some(fields),
+                    fields,
                     spec_override: None,
                     expected_columns: None,
                     expected_filter_field: None,
@@ -4353,5 +5288,505 @@ mod tests {
             .unwrap_err();
             assert!(conflict_err.contains("OPERATION_CONFLICT"));
         });
+    }
+
+    #[test]
+    fn m4_f15_candidate_resolution_server_hash_prevalidation_batch_id_and_unwritable_launcher() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TmpRoot::new("m4_f15");
+        let dr_path = tmp.0.join("data_root");
+        let apps_dir = tmp.0.join("Applications");
+        fs::create_dir_all(&apps_dir).unwrap();
+
+        let state = Arc::new(HostState::open(Some(&dr_path), HostMode::Studio, false).unwrap());
+        let binding = studio_binding_for(&state, "studio", "tauri://localhost");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let prev = studio_privacy_preview_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioPrivacyPreviewRequest {
+                goal: "Build supplier review app".to_owned(),
+                provider: Some("openai".to_owned()),
+                model: Some("gpt-4o-mini".to_owned()),
+                endpoint: None,
+                destination_label: Some("OpenAI".to_owned()),
+                install_id: None,
+                purpose: None,
+                fields: vec![],
+                ttl_seconds: Some(300),
+                cancel: false,
+            },
+        )
+        .unwrap();
+
+        let spec_val = serde_json::from_str::<Value>(crate::assets::DEFAULT_SPEC_JSON).unwrap();
+        let gen_res = rt
+            .block_on(studio_generate_or_edit_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioGenerateOrEditRequest {
+                    receipt_id: prev.receipt_id.clone(),
+                    payload_digest: prev.payload_digest.clone(),
+                    goal: "Build supplier review app".to_owned(),
+                    provider: Some("openai".to_owned()),
+                    model: Some("gpt-4o-mini".to_owned()),
+                    endpoint: None,
+                    destination_label: Some("OpenAI".to_owned()),
+                    install_id: None,
+                    app_name: Some("Supplier M4 App".to_owned()),
+                    next_version: Some("1.0.0".to_owned()),
+                    work_class: None,
+                    operation_id: Some("op-m4-gen-1".to_owned()),
+                    deadline_ms: None,
+                    fields: vec![],
+                    spec_override: Some(spec_val),
+                    expected_columns: None,
+                    expected_filter_field: None,
+                    expected_footer_scope: None,
+                },
+            ))
+            .unwrap();
+
+        // 1. Evaluate candidate (and reject mismatched candidatePackagePath for candidate_id)
+        let other_pkg = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../templates/csv-review/dist/csv-review-1.0.0.deskpkg")
+            .canonicalize()
+            .unwrap();
+        let eval_mismatch = studio_evaluate_candidate_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            None,
+            &StudioEvaluateCandidateRequest {
+                candidate_id: gen_res.candidate_id.clone(),
+                candidate_package_path: other_pkg.display().to_string(),
+                install_id: None,
+                expected_columns: None,
+                expected_filter_field: None,
+                expected_footer_scope: None,
+                expected_spec_hash: None,
+            },
+        )
+        .unwrap_err();
+        assert!(eval_mismatch.contains("SIGNING_REJECTED"));
+
+        let eval_ok = studio_evaluate_candidate_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            None,
+            &StudioEvaluateCandidateRequest {
+                candidate_id: gen_res.candidate_id.clone(),
+                candidate_package_path: gen_res.candidate_package_path.clone(),
+                install_id: Some(gen_res.install_id.clone()),
+                expected_columns: None,
+                expected_filter_field: None,
+                expected_footer_scope: None,
+                expected_spec_hash: Some(gen_res.spec_hash.clone()),
+            },
+        )
+        .unwrap();
+        assert!(eval_ok.accepted);
+
+        // 2. Forged candidate_id and approve=Some(false) and mismatched package_path must fail closed
+        let unknown_cid_err = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-m4-unknown-cid".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("Supplier M4 App".to_owned()),
+                install_id: None,
+                candidate_id: Some("cand-does-not-exist".to_owned()),
+                candidate_path: None,
+                expected_candidate_digest: None,
+                verdict_path: None,
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap_err();
+        assert!(unknown_cid_err.contains("VALIDATION_ERROR"));
+
+        let reject_scope_err = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-m4-reject-approve".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("Supplier M4 App".to_owned()),
+                install_id: None,
+                candidate_id: Some(gen_res.candidate_id.clone()),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen_res.release_digest.clone()),
+                verdict_path: None,
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: Some(false),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap_err();
+        assert!(reject_scope_err.contains("USER_REJECTED"));
+
+        // 3. Invalid import_initial_rows fails BEFORE installer.install & marks studio_operations 'failed'
+        let bad_rows_err = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-m4-bad-rows".to_owned(),
+                request_hash: "client-bogus-hash".to_owned(),
+                package_path: None,
+                display_name: Some("Supplier M4 App".to_owned()),
+                install_id: None,
+                candidate_id: Some(gen_res.candidate_id.clone()),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen_res.release_digest.clone()),
+                verdict_path: None,
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: Some(vec![Row {
+                    id: "BAD1".to_owned(),
+                    category: "Parts".to_owned(),
+                    amount_minor: "not-a-number".to_owned(),
+                    currency: "USD".to_owned(),
+                    status: Status::New,
+                    note: String::new(),
+                    revision: 0,
+                }]),
+                import_batch_id: Some("bad-batch-1".to_owned()),
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap_err();
+        assert!(bad_rows_err.contains("VALIDATION_ERROR"));
+        assert!(
+            state
+                .broker
+                .registry()
+                .list_all_installs()
+                .unwrap()
+                .is_empty(),
+            "installer.install must not run when import_initial_rows pre-validation fails"
+        );
+        let op_rec = state
+            .broker
+            .registry()
+            .get_studio_op(&binding.label, "op-m4-bad-rows")
+            .unwrap()
+            .unwrap();
+        assert_eq!(op_rec.status, "failed");
+
+        // 4. Server-side request_hash rejects mutated import_initial_rows on same operationId even if client passes same bogus request_hash
+        let mutated_rows_req = StudioInstallPackageRequest {
+            operation_id: "op-m4-bad-rows".to_owned(),
+            request_hash: "client-bogus-hash".to_owned(),
+            package_path: None,
+            display_name: Some("Supplier M4 App".to_owned()),
+            install_id: None,
+            candidate_id: Some(gen_res.candidate_id.clone()),
+            candidate_path: None,
+            expected_candidate_digest: Some(gen_res.release_digest.clone()),
+            verdict_path: None,
+            update_mode: false,
+            expected_base_digest: None,
+            import_initial_rows: Some(vec![Row {
+                id: "GOOD1".to_owned(),
+                category: "Parts".to_owned(),
+                amount_minor: "1500".to_owned(),
+                currency: "USD".to_owned(),
+                status: Status::New,
+                note: String::new(),
+                revision: 0,
+            }]),
+            import_batch_id: Some("bad-batch-1".to_owned()),
+            approve: Some(true),
+        };
+        let conflict_err = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &mutated_rows_req,
+            Some(&apps_dir),
+        )
+        .unwrap_err();
+        assert!(conflict_err.contains("OPERATION_CONFLICT"));
+
+        // 5. Unwritable applications_dir commits install with launcher_repair_pending = true and installed_with_launcher_repair_pending
+        let ro_apps = tmp.0.join("ro_apps");
+        fs::create_dir_all(&ro_apps).unwrap();
+        fs::set_permissions(&ro_apps, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let install_res = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-m4-install-ro".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("Supplier M4 App".to_owned()),
+                install_id: None,
+                candidate_id: Some(gen_res.candidate_id),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen_res.release_digest),
+                verdict_path: None,
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: Some(vec![Row {
+                    id: "R01".to_owned(),
+                    category: "Parts".to_owned(),
+                    amount_minor: "1234".to_owned(),
+                    currency: "USD".to_owned(),
+                    status: Status::New,
+                    note: "Seeded".to_owned(),
+                    revision: 0,
+                }]),
+                import_batch_id: Some("batch-m4-ro".to_owned()),
+                approve: Some(true),
+            },
+            Some(&ro_apps),
+        )
+        .unwrap();
+        let _ = fs::set_permissions(&ro_apps, fs::Permissions::from_mode(0o755));
+
+        assert!(install_res.ok);
+        assert!(install_res.launcher_repair_pending);
+        assert_eq!(
+            install_res.install_outcome_status,
+            "installed_with_launcher_repair_pending"
+        );
+        let app = install_res.installed_app.unwrap();
+        assert!(app.launcher_repair_pending);
+        assert_eq!(
+            app.registration_status,
+            "installed_with_launcher_repair_pending"
+        );
+        assert_eq!(app.record_count, 1);
+
+        // Repair launcher into writable apps_dir succeeds
+        let repaired = studio_recreate_launcher_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioRecreateLauncherRequest {
+                install_id: app.install_id.clone(),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap();
+        assert!(repaired.ok);
+        assert!(!repaired.launcher_repair_pending);
+        assert_eq!(repaired.registration_status, "registered");
+        assert!(
+            Path::new(repaired.launcher_bundle_path.as_deref().unwrap())
+                .join("Contents/Info.plist")
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn m4_f17_open_installed_app_error_taxonomy_and_guest_denials() {
+        let tmp = TmpRoot::new("m4_f17");
+        let dr_path = tmp.0.join("data_root");
+        let apps_dir = tmp.0.join("Applications");
+        fs::create_dir_all(&apps_dir).unwrap();
+
+        let state = HostState::open(Some(&dr_path), HostMode::Studio, false).unwrap();
+        let binding = studio_binding_for(&state, "studio", "tauri://localhost");
+
+        let pkg_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../templates/csv-review/dist/csv-review-1.0.0.deskpkg")
+            .canonicalize()
+            .unwrap();
+        let eval_res = studio_evaluate_candidate_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            None,
+            &StudioEvaluateCandidateRequest {
+                candidate_id: "cand-f17-open".to_owned(),
+                candidate_package_path: pkg_path.display().to_string(),
+                install_id: None,
+                expected_columns: None,
+                expected_filter_field: None,
+                expected_footer_scope: None,
+                expected_spec_hash: None,
+            },
+        )
+        .unwrap();
+        assert!(eval_res.accepted);
+
+        let installed = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-f17-open".to_owned(),
+                request_hash: String::new(),
+                package_path: Some(pkg_path.display().to_string()),
+                display_name: Some("Open Test App".to_owned()),
+                install_id: None,
+                candidate_id: None,
+                candidate_path: None,
+                expected_candidate_digest: None,
+                verdict_path: Some(eval_res.verdict_path),
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap();
+        let app = installed.installed_app.unwrap();
+        let bundle = PathBuf::from(&app.launcher_path);
+        assert!(bundle.is_dir());
+
+        // 1. Delete launcher -> MISSING_LAUNCHER with offerRepair=true
+        fs::remove_dir_all(&bundle).unwrap();
+        let missing_res = studio_open_installed_app_with_options(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioOpenInstalledAppRequest {
+                install_id: app.install_id.clone(),
+            },
+            Some(&apps_dir),
+            None,
+            500,
+        )
+        .unwrap();
+        assert!(!missing_res.ok);
+        assert_eq!(missing_res.offer_repair, Some(true));
+        assert_eq!(missing_res.error.unwrap().code, "MISSING_LAUNCHER");
+
+        // Repair launcher
+        let repaired = studio_recreate_launcher_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioRecreateLauncherRequest {
+                install_id: app.install_id.clone(),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap();
+        assert!(!repaired.launcher_repair_pending);
+
+        // 2. Missing host binary -> UNAVAILABLE_HOST
+        let missing_host = tmp.0.join("missing-antropic-desktop");
+        let host_err = studio_open_installed_app_with_options(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioOpenInstalledAppRequest {
+                install_id: app.install_id.clone(),
+            },
+            Some(&apps_dir),
+            Some(&missing_host),
+            500,
+        )
+        .unwrap();
+        assert!(!host_err.ok);
+        assert_eq!(host_err.error.unwrap().code, "UNAVAILABLE_HOST");
+
+        // 3. Wrong process claiming session_leases (current test PID != antropic-desktop --mode guest) -> WRONG_PROCESS
+        let dummy_host = tmp.0.join("dummy-host");
+        fs::write(&dummy_host, b"#!/bin/sh\nsleep 2\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dummy_host, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let _ = std::process::Command::new("codesign")
+            .args(["-f", "-s", "-", "--identifier", "com.antropic.test.host"])
+            .arg(&dummy_host)
+            .output();
+        let lease_id = state
+            .installer
+            .registry()
+            .acquire_session_lease(
+                &app.install_id,
+                &app.active_digest,
+                std::process::id(),
+                60_000,
+            )
+            .unwrap();
+        let wrong_proc = studio_open_installed_app_with_options(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioOpenInstalledAppRequest {
+                install_id: app.install_id.clone(),
+            },
+            Some(&apps_dir),
+            Some(&dummy_host),
+            500,
+        )
+        .unwrap();
+        state
+            .installer
+            .registry()
+            .release_session_lease(&lease_id)
+            .unwrap();
+        assert!(!wrong_proc.ok);
+        assert_eq!(wrong_proc.error.unwrap().code, "WRONG_PROCESS");
+
+        // 4. Guest caller is denied on studio_open_installed_app_core & studio_recreate_launcher_core
+        let guest_origin = format!("antropic-app://{}.localhost", app.install_id);
+        let guest_binding = WindowBinding {
+            label: "guest-denied-m4".to_owned(),
+            role: WindowRole::Guest,
+            install_id: app.install_id.clone(),
+            origin: guest_origin.clone(),
+            webkit_store_id: [0x09; 16],
+            webkit_store_u64: 9,
+            asset_source: Arc::new(GuestAssetSource::EmbeddedFallback {
+                title: "Guest".to_owned(),
+                spec_json: crate::assets::DEFAULT_SPEC_JSON.to_owned(),
+            }),
+            preview_db: None,
+            active_digest: Some(app.active_digest.clone()),
+        };
+        assert!(
+            studio_open_installed_app_core(
+                &state,
+                &guest_binding,
+                &guest_origin,
+                &StudioOpenInstalledAppRequest {
+                    install_id: app.install_id.clone(),
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            studio_recreate_launcher_core(
+                &state,
+                &guest_binding,
+                &guest_origin,
+                &StudioRecreateLauncherRequest {
+                    install_id: app.install_id,
+                }
+            )
+            .is_err()
+        );
     }
 }

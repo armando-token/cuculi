@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::isolation::{HostMode, derive_webkit_store_id, store_id_to_u64};
 use crate::state::{
-    HostState, build_isolated_webview_window, format_broker_error_json,
+    HostState, WindowBinding, build_isolated_webview_window, format_broker_error_json,
     handle_antropic_app_protocol, prepare_guest_binding, prepare_preview_binding,
 };
 use crate::webkit_mac::{eval_wkwebview_json_sync, read_wkwebview_store_uuid};
@@ -534,6 +534,16 @@ fn default_ipc_args_for_command(cmd_name: &str) -> Value {
                 "packagePath": "/nonexistent/e2e.deskpkg"
             }
         }),
+        "studio_open_installed_app" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111"
+            }
+        }),
+        "studio_recreate_launcher" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111"
+            }
+        }),
         "studio_get_bootstrap" => json!({ "request": {} }),
         "studio_keychain_set" => json!({
             "request": {
@@ -583,7 +593,8 @@ fn default_ipc_args_for_command(cmd_name: &str) -> Value {
             "request": {
                 "receiptId": "rcpt-probe",
                 "payloadDigest": "0000",
-                "goal": "e2e capability probe"
+                "goal": "e2e capability probe",
+                "fields": []
             }
         }),
         "studio_job_status" => json!({
@@ -724,6 +735,62 @@ fn load_active_capability_identifiers(
     Ok(fallback.into_iter().collect())
 }
 
+fn prepare_e2e_guest_binding(
+    state: &HostState,
+    install_id: &str,
+    window_label: &str,
+) -> Result<(WindowBinding, String), String> {
+    match prepare_guest_binding(state, install_id, window_label) {
+        Ok(res) => Ok(res),
+        Err(orig_err) => {
+            let install = state
+                .broker
+                .registry()
+                .get_install(install_id)
+                .map_err(|e| format!("registry error for '{install_id}': {e}"))?
+                .ok_or_else(|| orig_err.clone())?;
+            let is_synthetic_init_app = install.active_digest.as_deref()
+                == Some(antropic_storage::default_digest_hex().as_str())
+                && install.publisher_key_id == antropic_storage::default_publisher_key_id();
+            if !is_synthetic_init_app {
+                return Err(orig_err);
+            }
+            let spec_json = install
+                .spec_json
+                .clone()
+                .unwrap_or_else(|| crate::assets::DEFAULT_SPEC_JSON.to_owned());
+            let store_bytes = derive_webkit_store_id(install_id, install.webkit_store_id);
+            let store_u64 = store_id_to_u64(&store_bytes);
+            let origin = canonical_app_origin(install_id);
+            state
+                .broker
+                .open_window_session(
+                    window_label,
+                    Some(WindowRole::Guest),
+                    Some(install_id),
+                    Some(&origin),
+                )
+                .map_err(|e| format!("failed to open e2e guest session: {e}"))?;
+            let binding = WindowBinding {
+                label: window_label.to_owned(),
+                role: WindowRole::Guest,
+                install_id: install_id.to_owned(),
+                origin,
+                webkit_store_id: store_bytes,
+                webkit_store_u64: store_u64,
+                asset_source: Arc::new(crate::assets::GuestAssetSource::EmbeddedFallback {
+                    title: install.display_name,
+                    spec_json,
+                }),
+                preview_db: None,
+                active_digest: install.active_digest,
+            };
+            state.register_window_binding(binding.clone());
+            Ok((binding, "{}".to_owned()))
+        }
+    }
+}
+
 pub fn spawn_webview_e2e_worker(
     app: &mut tauri::App,
     state: &Arc<HostState>,
@@ -745,7 +812,7 @@ pub fn spawn_webview_e2e_worker(
             *guard = Some(tx);
         }
         let label = format!("guest-{install_id}-main");
-        let (binding, view_prefs) = prepare_guest_binding(state, &install_id, &label)?;
+        let (binding, view_prefs) = prepare_e2e_guest_binding(state, &install_id, &label)?;
         let t_start = Instant::now();
         let _win = build_isolated_webview_window(&app_handle, state, &binding, &view_prefs, false)?;
 
@@ -847,8 +914,8 @@ pub fn spawn_webview_e2e_worker(
         };
         let l1 = format!("guest-{iid}-w1");
         let l2 = format!("guest-{iid}-w2");
-        let (b1, vp1) = prepare_guest_binding(state, &iid, &l1)?;
-        let (b2, vp2) = prepare_guest_binding(state, &iid, &l2)?;
+        let (b1, vp1) = prepare_e2e_guest_binding(state, &iid, &l1)?;
+        let (b2, vp2) = prepare_e2e_guest_binding(state, &iid, &l2)?;
         let _w1 = build_isolated_webview_window(&app_handle, state, &b1, &vp1, false)?;
         let _w2 = build_isolated_webview_window(&app_handle, state, &b2, &vp2, false)?;
         prepared_labels.push(l1);
@@ -903,6 +970,7 @@ pub fn spawn_webview_e2e_worker(
                     spec_json: crate::assets::DEFAULT_SPEC_JSON.to_owned(),
                 }),
                 preview_db: Some(db),
+                active_digest: None,
             };
             state.register_window_binding(b.clone());
             (b, "{}".to_owned())
@@ -1208,6 +1276,12 @@ fn execute_webview_probes_bg(
             "studio_cancel_operation",
             "studio_set_local_only_policy",
             "studio_install_package",
+            "studio_open_installed_app",
+            "studio_recreate_launcher",
+            "studio_privacy_preview",
+            "studio_generate_or_edit",
+            "studio_job_status",
+            "studio_evaluate_candidate",
         ];
         let mut studio_denied = true;
         for cmd in studio_commands {
@@ -1626,6 +1700,12 @@ fn execute_webview_probes_bg(
             "studio_cancel_operation",
             "studio_set_local_only_policy",
             "studio_install_package",
+            "studio_open_installed_app",
+            "studio_recreate_launcher",
+            "studio_privacy_preview",
+            "studio_generate_or_edit",
+            "studio_job_status",
+            "studio_evaluate_candidate",
         ];
         let mut studio_denied = true;
         for cmd in studio_commands {

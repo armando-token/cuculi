@@ -156,6 +156,16 @@ export function App() {
   const activeInstalledIdRef = useRef<string>("");
   activeInstalledIdRef.current = activeInstalledId;
   const [hasFreshInstall, setHasFreshInstall] = useState<boolean>(false);
+  const [importPreviewRowsOnInstall, setImportPreviewRowsOnInstall] = useState<boolean>(false);
+  const installBatchRef = useRef<{ signature: string; batchId: string } | null>(null);
+  const [offerLauncherRepair, setOfferLauncherRepair] = useState<boolean>(false);
+  const [openVerificationSummary, setOpenVerificationSummary] = useState<{
+    action: string;
+    pid?: number;
+    bundlePath?: string;
+    activeDigest?: string;
+    readinessVerified?: boolean;
+  } | null>(null);
   const [installedRows, setInstalledRows] = useState<Row[]>([]);
   const [installedTotalCount, setInstalledTotalCount] = useState<number>(0);
   const [legacyLaunchEntries, setLegacyLaunchEntries] = useState<LegacyLauncherEntryDto[]>([]);
@@ -982,6 +992,21 @@ export function App() {
     const slot = beginSlot("install", true);
     if (!slot) return;
     const startDraftEpoch = guardsRef.current.draftEpoch;
+    const shouldImportPreviewRows =
+      importPreviewRowsOnInstall &&
+      !urlFlags.updateMode &&
+      draftPreviewRows.length > 0;
+    let importBatchId: string | undefined;
+    if (shouldImportPreviewRows) {
+      const sig = `${activeCandidate?.candidateId ?? ""}:${installNameInput}:${draftPreviewRows.length}`;
+      if (!installBatchRef.current || installBatchRef.current.signature !== sig) {
+        installBatchRef.current = {
+          signature: sig,
+          batchId: `batch-${createUuidLike().slice(0, 12)}`,
+        };
+      }
+      importBatchId = installBatchRef.current.batchId;
+    }
     try {
       const res = await bridge.installPackage({
         operationId: slot.operationId,
@@ -989,18 +1014,22 @@ export function App() {
         spec: draftSpec,
         candidateMode: urlFlags.candidateMode,
         updateMode: urlFlags.updateMode,
-        recordCount: draftPreviewRows.length,
+        recordCount: shouldImportPreviewRows ? draftPreviewRows.length : 0,
         installId: urlFlags.updateMode
           ? activeInstalledApp?.installId
           : activeCandidate?.installId,
         candidateId: activeCandidate?.candidateId,
-        packagePath: activeCandidate?.candidatePackagePath,
-        candidatePath: activeCandidate?.candidatePackagePath,
+        ...(activeCandidate?.candidateId
+          ? {}
+          : {
+              packagePath: activeCandidate?.candidatePackagePath,
+              candidatePath: activeCandidate?.candidatePackagePath,
+            }),
         expectedCandidateDigest: activeCandidate?.releaseDigest,
         verdictPath: activeCandidate?.evaluationReport?.verdictPath,
         expectedBaseDigest: urlFlags.updateMode ? activeInstalledApp?.activeDigest : undefined,
-        importInitialRows:
-          draftPreviewRows.length > 0 ? draftPreviewRows : undefined,
+        importInitialRows: shouldImportPreviewRows ? draftPreviewRows : undefined,
+        importBatchId,
       });
       if (
         guardsRef.current.isStale({
@@ -1022,11 +1051,20 @@ export function App() {
         return;
       }
 
+      installBatchRef.current = null;
+      setImportPreviewRowsOnInstall(false);
       const newApp = res.installedApp;
-      setInstalledApps((prev) => [...prev, newApp]);
+      setInstalledApps((prev) => [
+        ...prev.filter((a) => a.installId !== newApp.installId),
+        newApp,
+      ]);
       activeInstalledIdRef.current = newApp.installId;
       setActiveInstalledId(newApp.installId);
       setHasFreshInstall(true);
+      setOfferLauncherRepair(
+        Boolean(res.launcherRepairPending || newApp.launcherRepairPending),
+      );
+      setOpenVerificationSummary(null);
       setInstallStatus({
         kind: "info",
         message: res.message,
@@ -1051,6 +1089,10 @@ export function App() {
     try {
       const res = await bridge.openInstalledApp(activeInstalledId);
       if (!res.ok) {
+        setOfferLauncherRepair(
+          Boolean(res.offerRepair || res.code === "MISSING_LAUNCHER"),
+        );
+        setOpenVerificationSummary(null);
         setInstallStatus({
           kind: "error",
           category: res.category ?? "Storage",
@@ -1058,9 +1100,52 @@ export function App() {
         });
         return;
       }
+      setOfferLauncherRepair(false);
+      setOpenVerificationSummary({
+        action: res.action ?? "launched",
+        pid: res.pid,
+        bundlePath: res.bundlePath,
+        activeDigest: res.activeDigest,
+        readinessVerified: res.readinessVerified,
+      });
       setInstallStatus({ kind: "info", message: res.message });
-      await refreshInstalledRecords(activeInstalledId);
-      navigateTo("installed-app");
+      if (bridge.mode === "browser-fixture") {
+        await refreshInstalledRecords(activeInstalledId);
+        navigateTo("installed-app");
+      }
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setInstallStatus({
+        kind: "error",
+        category: parsed.category,
+        message: parsed.message,
+      });
+    } finally {
+      endSlot("open");
+    }
+  };
+
+  const handleRepairLauncher = async () => {
+    const targetId = activeInstalledApp?.installId ?? activeInstalledId;
+    if (!targetId) return;
+    const slot = beginSlot("open", false);
+    if (!slot) return;
+    try {
+      const res = await bridge.recreateLauncher(targetId);
+      if (!res.ok) {
+        setInstallStatus({
+          kind: "error",
+          category: res.error?.category ?? "Storage",
+          message: res.message,
+        });
+        return;
+      }
+      setOfferLauncherRepair(res.launcherRepairPending);
+      setInstallStatus({
+        kind: "info",
+        message: res.message,
+      });
+      await hydrateFromHost(targetId);
     } catch (err) {
       const parsed = parseStudioErrorPayload(err);
       setInstallStatus({
@@ -2122,7 +2207,12 @@ export function App() {
                 <div className="studio-banner">
                   <div>
                     <strong>Offline Launch Path:</strong>{" "}
-                    <span className="studio-mono">~/Applications/{sanitizedPreviewName}.app</span>
+                    <span className="studio-mono">
+                      {activeInstalledApp?.launcherRepairPending
+                        ? "Not registered (installed_with_launcher_repair_pending)"
+                        : activeInstalledApp?.launcherPath ||
+                          `~/Applications/${sanitizedPreviewName}.app`}
+                    </span>
                   </div>
                   <div>
                     <strong>Active Digest:</strong>{" "}
@@ -2132,7 +2222,30 @@ export function App() {
                         : activeInstalledApp?.activeDigest ?? "No active install yet"}
                     </span>
                   </div>
+                  {activeInstalledApp?.registrationStatus && (
+                    <div>
+                      <strong>Registration Status:</strong>{" "}
+                      <span className="studio-mono" data-testid="install-registration-status">
+                        {activeInstalledApp.registrationStatus}
+                      </span>
+                    </div>
+                  )}
                 </div>
+
+                {draftPreviewRows.length > 0 && !urlFlags.updateMode && (
+                  <div className="studio-field">
+                    <label className="studio-label" htmlFor="import-preview-rows-checkbox">
+                      <input
+                        id="import-preview-rows-checkbox"
+                        data-testid="import-preview-rows-checkbox"
+                        type="checkbox"
+                        checked={importPreviewRowsOnInstall}
+                        onChange={(e) => setImportPreviewRowsOnInstall(e.target.checked)}
+                      />{" "}
+                      Also import these {draftPreviewRows.length} preview rows into the installed app
+                    </label>
+                  </div>
+                )}
 
                 {legacyLaunchEntries.length > 0 && (
                   <div
@@ -2175,6 +2288,17 @@ export function App() {
                   >
                     Open Installed App
                   </button>
+                  {(offerLauncherRepair || activeInstalledApp?.launcherRepairPending) && (
+                    <button
+                      type="button"
+                      data-testid="repair-launcher-btn"
+                      className="studio-btn"
+                      disabled={Boolean(pendingOps.open || pendingOps.install)}
+                      onClick={() => void handleRepairLauncher()}
+                    >
+                      Repair Launcher
+                    </button>
+                  )}
                   {pendingOps.install && (
                     <button
                       type="button"
@@ -2186,6 +2310,21 @@ export function App() {
                     </button>
                   )}
                 </div>
+
+                {openVerificationSummary && (
+                  <div className="studio-banner" role="status" data-testid="open-verified-banner">
+                    <strong>Verified Guest Session:</strong>{" "}
+                    action={openVerificationSummary.action}
+                    {openVerificationSummary.pid ? ` · pid=${openVerificationSummary.pid}` : ""}
+                    {openVerificationSummary.bundlePath
+                      ? ` · bundle=${openVerificationSummary.bundlePath}`
+                      : ""}
+                    {openVerificationSummary.activeDigest
+                      ? ` · digest=${openVerificationSummary.activeDigest.slice(0, 16)}`
+                      : ""}
+                    {openVerificationSummary.readinessVerified ? " · readiness=verified" : ""}
+                  </div>
+                )}
 
                 {installStatus && (
                   <div

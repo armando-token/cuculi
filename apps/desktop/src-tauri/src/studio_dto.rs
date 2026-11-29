@@ -81,9 +81,13 @@ pub struct KeychainVaultStatusDto {
 #[serde(rename_all = "camelCase")]
 pub struct InstalledAppRecordDto {
     pub install_id: String,
+    #[serde(default)]
+    pub app_id: String,
     pub display_name: String,
     pub sanitized_name: String,
     pub launcher_path: String,
+    #[serde(default)]
+    pub publisher_key_id: String,
     pub version: String,
     pub active_digest: String,
     pub capabilities: Vec<String>,
@@ -94,6 +98,10 @@ pub struct InstalledAppRecordDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_json: Option<String>,
     pub install_state: String,
+    #[serde(default)]
+    pub launcher_repair_pending: bool,
+    #[serde(default)]
+    pub registration_status: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,8 +353,58 @@ pub struct StudioInstallPackageResult {
     pub request_hash: String,
     #[serde(default)]
     pub launcher_repair_pending: bool,
+    #[serde(default)]
+    pub install_outcome_status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_app: Option<InstalledAppRecordDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<StudioCommandErrorDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioOpenInstalledAppRequest {
+    pub install_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioOpenInstalledAppResult {
+    pub ok: bool,
+    pub status: StudioOpStatus,
+    pub install_id: String,
+    pub action: String,
+    pub pid: u32,
+    pub bundle_path: String,
+    pub active_digest: String,
+    pub active_version: String,
+    pub origin: String,
+    pub window_label: String,
+    pub readiness_verified: bool,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer_repair: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<StudioCommandErrorDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioRecreateLauncherRequest {
+    pub install_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioRecreateLauncherResult {
+    pub ok: bool,
+    pub status: StudioOpStatus,
+    pub install_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher_bundle_path: Option<String>,
+    pub launcher_repair_pending: bool,
+    pub registration_status: String,
+    pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<StudioCommandErrorDto>,
 }
@@ -433,7 +491,7 @@ pub struct StudioGenerateOrEditRequest {
     #[serde(default)]
     pub deadline_ms: Option<u64>,
     #[serde(default)]
-    pub fields: Option<Vec<StudioSchemaFieldInput>>,
+    pub fields: Vec<StudioSchemaFieldInput>,
     #[cfg(test)]
     #[serde(default)]
     pub spec_override: Option<serde_json::Value>,

@@ -429,6 +429,33 @@ describe("@antropic/studio unit tests", () => {
             filteredTotalMinor: "0",
           };
         }
+        if (cmd === "studio_open_installed_app") {
+          return {
+            ok: true,
+            status: "succeeded",
+            installId: "inst-1",
+            action: "launched",
+            pid: 4242,
+            bundlePath: "~/Applications/Invoice Hold.app",
+            activeDigest: "sha256:rel-1",
+            activeVersion: "1.0.0",
+            origin: "antropic-app://inst-1.localhost",
+            windowLabel: "guest-inst-1",
+            readinessVerified: true,
+            message: "Launched and verified guest process (pid 4242).",
+          };
+        }
+        if (cmd === "studio_recreate_launcher") {
+          return {
+            ok: true,
+            status: "succeeded",
+            installId: "inst-1",
+            launcherBundlePath: "~/Applications/Invoice Hold.app",
+            launcherRepairPending: false,
+            registrationStatus: "registered",
+            message: "Launcher repaired.",
+          };
+        }
         throw new Error(`Unexpected command ${cmd}`);
       },
     };
@@ -469,6 +496,13 @@ describe("@antropic/studio unit tests", () => {
         filterValue: "hold",
         limit: 50,
       });
+      const openRes = await tb.openInstalledApp("inst-1");
+      expect(openRes.ok).toBe(true);
+      expect(openRes.pid).toBe(4242);
+      expect(openRes.readinessVerified).toBe(true);
+      const repairRes = await tb.recreateLauncher("inst-1");
+      expect(repairRes.ok).toBe(true);
+      expect(repairRes.registrationStatus).toBe("registered");
       expect(calls.map((c) => c.cmd)).toEqual([
         "studio_keychain_status",
         "studio_privacy_preview",
@@ -476,6 +510,8 @@ describe("@antropic/studio unit tests", () => {
         "studio_evaluate_candidate",
         "studio_install_package",
         "studio_list_installed_records",
+        "studio_open_installed_app",
+        "studio_recreate_launcher",
       ]);
       const genCall = calls[2]!.args as { request: Record<string, unknown> };
       expect(genCall.request.fields).toEqual([]);
@@ -495,5 +531,77 @@ describe("@antropic/studio unit tests", () => {
       limit: 50,
     });
     expect(holdRes.rows.every((r) => r.status === "approved")).toBe(true);
+  });
+
+  it("infers amount_usd as amountMinor for the public 7-row CSV", () => {
+    const csvText = [
+      "external_id,category,amount_usd",
+      "R01,Parts,12.34",
+      "R02,Labor,20.05",
+      "R03,Parts,0.10",
+      "R04,Freight,8.49",
+      "R05,Labor,11.02",
+      "R06,Parts,3.75",
+      "R07,Freight,0.25",
+    ].join("\n");
+    const parsed = parseSpreadsheetContent(csvText, "auto");
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.columnMappings["amount_usd"]).toBe("amountMinor");
+    expect(parsed.mappedRows).toHaveLength(7);
+    const total = parsed.mappedRows.reduce(
+      (acc, r) => acc + BigInt(r.amountMinor),
+      0n,
+    );
+    expect(total).toBe(5600n);
+  });
+
+  it("surfaces launcherRepairPending and installed_with_launcher_repair_pending in TauriStudioBridge", async () => {
+    const g = globalThis as Record<string, unknown>;
+    const prev = g.__TAURI_INTERNALS__;
+    g.__TAURI_INTERNALS__ = {
+      invoke: async () => ({
+        ok: true,
+        status: "succeeded",
+        operationId: "op-repair-pending",
+        requestHash: "rh",
+        launcherRepairPending: true,
+        installOutcomeStatus: "installed_with_launcher_repair_pending",
+        installedApp: {
+          installId: "inst-rp",
+          displayName: "Repair Pending App",
+          sanitizedName: "Repair Pending App",
+          launcherPath: "",
+          version: "1.0.0",
+          activeDigest: "sha256:rel-rp",
+          capabilities: ["records.read"],
+          installedAt: "2026-11-28T00:00:00Z",
+          pinned: false,
+          recordCount: 0,
+          backupTimestamp: "",
+          installState: "ACTIVE",
+          launcherRepairPending: true,
+          registrationStatus: "installed_with_launcher_repair_pending",
+        },
+      }),
+    };
+    try {
+      const tb = new TauriStudioBridge();
+      const res = await tb.installPackage({
+        operationId: "op-repair-pending",
+        displayName: "Repair Pending App",
+        spec: SPEC_V1_1,
+        candidateMode: "normal",
+        updateMode: false,
+        recordCount: 0,
+        candidateId: "cand-rp",
+      });
+      expect(res.ok).toBe(true);
+      expect(res.launcherRepairPending).toBe(true);
+      expect(res.installOutcomeStatus).toBe("installed_with_launcher_repair_pending");
+      expect(res.message).toContain("installed_with_launcher_repair_pending");
+    } finally {
+      if (prev === undefined) delete g.__TAURI_INTERNALS__;
+      else g.__TAURI_INTERNALS__ = prev;
+    }
   });
 });

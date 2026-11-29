@@ -860,6 +860,64 @@ impl InstallerRegistry {
         Ok(())
     }
 
+    pub fn release_session_leases_for_pid(&self, pid: u32) -> Result<(), InstallerError> {
+        let conn = self.open_conn()?;
+        conn.execute(
+            "DELETE FROM session_leases WHERE pid = ?1",
+            params![i64::from(pid)],
+        )?;
+        Ok(())
+    }
+
+    pub fn find_ready_guest_session(
+        &self,
+        install_id: &str,
+        expected_digest: &str,
+    ) -> Result<Option<u32>, InstallerError> {
+        validate_safe_id(install_id, "install_id")?;
+        validate_digest_hex(expected_digest)?;
+        let conn = self.open_conn()?;
+        let now_ms = unix_now_ms();
+        let mut stmt = conn.prepare(
+            "SELECT lease_id, digest, pid, expires_at_ms
+             FROM session_leases
+             WHERE install_id = ?1
+             ORDER BY rowid DESC",
+        )?;
+        let mut rows = stmt.query(params![install_id])?;
+        let mut matched_pid: Option<u32> = None;
+        let mut stale = Vec::new();
+        while let Some(r) = rows.next()? {
+            let lease_id: String = r.get(0)?;
+            let digest: String = r.get(1)?;
+            let pid_i64: i64 = r.get(2)?;
+            let expires_at_ms: i64 = r.get(3)?;
+            let alive_pid = i32::try_from(pid_i64)
+                .ok()
+                .filter(|&p| p > 0)
+                .filter(|&p| kill(Pid::from_raw(p), None).is_ok())
+                .and_then(|p| u32::try_from(p).ok());
+            if let Some(pid_u32) = alive_pid
+                && expires_at_ms >= now_ms
+            {
+                if matched_pid.is_none() && digest == expected_digest {
+                    matched_pid = Some(pid_u32);
+                }
+            } else {
+                stale.push(lease_id);
+            }
+        }
+        drop(rows);
+        drop(stmt);
+        for lid in stale {
+            let _ = conn.execute(
+                "DELETE FROM session_leases WHERE lease_id = ?1",
+                params![lid],
+            );
+        }
+        Ok(matched_pid)
+    }
+
     pub fn active_session_leased_digests(
         &self,
         install_id: &str,

@@ -100,6 +100,22 @@ fn main() {
     }
 
     #[cfg(feature = "e2e")]
+    let skip_startup_reconcile = cli.e2e.needs_webview_runner();
+    #[cfg(not(feature = "e2e"))]
+    let skip_startup_reconcile = false;
+
+    if !skip_startup_reconcile && matches!(state.mode, HostMode::Studio) {
+        if let Err(err) = state.installer.reconcile(None, false) {
+            eprintln!("warning: startup installer reconcile failed: {err}");
+        }
+    } else if !skip_startup_reconcile
+        && let HostMode::Guest { ref install_id } = state.mode
+        && let Err(err) = state.installer.reconcile(Some(install_id), false)
+    {
+        eprintln!("warning: startup guest reconcile for '{install_id}' skipped: {err}");
+    }
+
+    #[cfg(feature = "e2e")]
     let e2e_flags = cli.e2e.clone();
 
     let state_setup = Arc::clone(&state);
@@ -131,6 +147,8 @@ fn main() {
             antropic_desktop::commands::studio_cancel_operation,
             antropic_desktop::commands::studio_set_local_only_policy,
             antropic_desktop::commands::studio_install_package,
+            antropic_desktop::commands::studio_open_installed_app,
+            antropic_desktop::commands::studio_recreate_launcher,
             antropic_desktop::commands::studio_privacy_preview,
             antropic_desktop::commands::studio_generate_or_edit,
             antropic_desktop::commands::studio_job_status,
@@ -155,7 +173,7 @@ fn main() {
                     let (binding, view_prefs) =
                         prepare_guest_binding(&state_setup, install_id, &label)
                             .map_err(std::io::Error::other)?;
-                    let _ = build_isolated_webview_window(
+                    let win = build_isolated_webview_window(
                         handle,
                         &state_setup,
                         &binding,
@@ -163,6 +181,8 @@ fn main() {
                         true,
                     )
                     .map_err(std::io::Error::other)?;
+                    antropic_desktop::webkit_mac::activate_app_mac();
+                    let _ = win.set_focus();
                 }
                 HostMode::Preview { candidate } => {
                     let label = "preview-main";

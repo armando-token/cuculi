@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use antropic_contract::{
     AppSpecV1, PackageManifest, VerifiedPackage, parse_and_validate_app_spec,
-    parse_and_validate_manifest, read_and_verify_deskpkg_file,
+    parse_and_validate_manifest, read_and_verify_deskpkg_file, sha256_hex,
 };
 use thiserror::Error;
 
@@ -76,43 +76,65 @@ impl GuestAssetSource {
 pub fn load_installed_assets(
     version_dir: Option<&Path>,
     display_name: &str,
-    registry_spec_json: Option<&str>,
+    _registry_spec_json: Option<&str>,
 ) -> Result<GuestAssetSource, AssetError> {
-    let fallback_spec = validate_or_default_spec(registry_spec_json)?;
-    let Some(dir) = version_dir else {
-        return Ok(GuestAssetSource::EmbeddedFallback {
-            title: display_name.to_owned(),
-            spec_json: fallback_spec,
-        });
-    };
+    let dir = version_dir.ok_or_else(|| {
+        AssetError::NotFound("installed revision version directory is missing".to_owned())
+    })?;
 
-    if !dir.is_dir() || !dir.join("app").join("index.html").is_file() {
-        return Ok(GuestAssetSource::EmbeddedFallback {
-            title: display_name.to_owned(),
-            spec_json: fallback_spec,
-        });
+    if !dir.is_dir() {
+        return Err(AssetError::NotFound(format!(
+            "installed version directory '{}' does not exist",
+            dir.display()
+        )));
     }
+    if !dir.join("app").join("index.html").is_file() {
+        return Err(AssetError::NotFound(format!(
+            "installed revision '{}' missing app/index.html",
+            dir.display()
+        )));
+    }
+    let manifest_path = dir.join("manifest.json");
+    if !manifest_path.is_file() {
+        return Err(AssetError::NotFound(format!(
+            "installed revision '{}' missing manifest.json",
+            dir.display()
+        )));
+    }
+    let manifest_raw = fs::read_to_string(&manifest_path)
+        .map_err(|e| AssetError::Invalid(format!("failed reading manifest.json: {e}")))?;
+    let (manifest, _): (PackageManifest, _) = parse_and_validate_manifest(&manifest_raw)
+        .map_err(|e| AssetError::Invalid(format!("invalid manifest.json: {e}")))?;
 
-    let allowed_files = match fs::read_to_string(dir.join("manifest.json")) {
-        Ok(raw) => {
-            let (manifest, _): (PackageManifest, _) = parse_and_validate_manifest(&raw)
-                .map_err(|e| AssetError::Invalid(format!("invalid manifest.json: {e}")))?;
-            Some(manifest.files.into_iter().map(|f| f.path).collect())
+    let spec_path = dir.join("app").join("spec.json");
+    if !spec_path.is_file() {
+        return Err(AssetError::NotFound(format!(
+            "installed revision '{}' missing app/spec.json",
+            dir.display()
+        )));
+    }
+    let spec_raw = fs::read_to_string(&spec_path)
+        .map_err(|e| AssetError::Invalid(format!("failed reading app/spec.json: {e}")))?;
+    let spec_json = validate_or_default_spec(Some(&spec_raw))?;
+
+    let mut allowed_files = HashSet::new();
+    for entry in manifest.files {
+        let bytes = read_regular_file_under_root(dir, &entry.path)?;
+        let actual_digest = sha256_hex(&bytes);
+        if actual_digest != entry.sha256 {
+            return Err(AssetError::Invalid(format!(
+                "installed asset '{}' digest mismatch: expected {}, got {}",
+                entry.path, entry.sha256, actual_digest
+            )));
         }
-        Err(_) => None,
-    };
-
-    let spec_json = if let Ok(raw) = fs::read_to_string(dir.join("app").join("spec.json")) {
-        validate_or_default_spec(Some(&raw))?
-    } else {
-        fallback_spec
-    };
+        allowed_files.insert(entry.path);
+    }
 
     Ok(GuestAssetSource::VersionDir {
         root: dir.to_path_buf(),
         title: display_name.to_owned(),
         spec_json,
-        allowed_files,
+        allowed_files: Some(allowed_files),
     })
 }
 

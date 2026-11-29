@@ -13,7 +13,7 @@ use crate::cursor::{SortKey, decode_cursor_filtered, encode_cursor_filtered};
 use crate::error::StorageError;
 use crate::locks::utc_now_rfc3339;
 use crate::money::CurrencyAccumulator;
-use crate::paths::DataRoot;
+use crate::paths::{DataRoot, validate_safe_id};
 use crate::sqlite_env::{EffectivePragmas, open_readonly, open_writer, verify_effective_pragmas};
 
 pub const APP_DB_SCHEMA_VERSION: u32 = 1;
@@ -50,7 +50,7 @@ pub struct AppTotalsSnapshot {
     pub totals_by_currency: BTreeMap<String, i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SeedRecord {
     pub id: String,
     pub external_id: Option<String>,
@@ -366,6 +366,114 @@ impl AppDatabase {
         match res {
             Ok(v) => {
                 conn.execute_batch("COMMIT")?;
+                Ok(v)
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    pub fn seed_records_with_batch(
+        &self,
+        rows: &[SeedRecord],
+        batch_id: &str,
+    ) -> Result<Vec<Row>, StorageError> {
+        validate_safe_id(batch_id, "batch_id")?;
+        for item in rows {
+            validate_iso4217_currency(&item.currency)?;
+            let row = Row {
+                id: item.id.clone(),
+                category: item.category.clone(),
+                amount_minor: item.amount_minor.to_string(),
+                currency: item.currency.clone(),
+                status: item.status,
+                note: item.note.clone(),
+                revision: 0,
+            };
+            row.validate()?;
+        }
+
+        let input_bytes = serde_json::to_vec(rows)
+            .map_err(|e| StorageError::InvalidData(format!("seed_records serialize: {e}")))?;
+        let input_hash = sha256_hex(&input_bytes);
+        let mapping_hash = sha256_hex(b"studio-seed-batch-v1");
+
+        let conn = self.writer_lock()?;
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let res = (|| -> Result<(Vec<Row>, bool), StorageError> {
+            let existing: Option<String> = conn
+                .query_row(
+                    "SELECT input_hash FROM import_batches WHERE batch_id = ?1",
+                    params![batch_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(prev_hash) = existing {
+                if prev_hash == input_hash {
+                    return Ok((Vec::new(), true));
+                }
+                return Err(StorageError::OperationConflict(format!(
+                    "import batch_id '{batch_id}' already exists with a different payload"
+                )));
+            }
+
+            let now = utc_now_rfc3339();
+            let row_count_i64 = i64::try_from(rows.len())
+                .map_err(|_| StorageError::NumericOverflow("row_count overflow".to_owned()))?;
+            conn.execute(
+                "INSERT INTO import_batches (batch_id, input_hash, mapping_hash, row_count, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![batch_id, input_hash, mapping_hash, row_count_i64, now],
+            )?;
+
+            let mut out = Vec::with_capacity(rows.len());
+            let max_sort: i64 = conn.query_row(
+                "SELECT COALESCE(MAX(sort_order), 0) FROM records",
+                [],
+                |r| r.get(0),
+            )?;
+
+            for (idx, item) in rows.iter().enumerate() {
+                let sort_order = max_sort + i64::try_from(idx + 1).unwrap_or(i64::MAX);
+                conn.execute(
+                    "INSERT INTO records (id, external_id, batch_id, sort_order, source_fields_json, category, amount_minor, currency, review_status, reviewer_note, revision, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11)",
+                    params![
+                        item.id,
+                        item.external_id,
+                        batch_id,
+                        sort_order,
+                        item.source_fields_json,
+                        item.category,
+                        item.amount_minor,
+                        item.currency,
+                        status_to_str(item.status),
+                        item.note,
+                        now,
+                    ],
+                )?;
+
+                out.push(Row {
+                    id: item.id.clone(),
+                    category: item.category.clone(),
+                    amount_minor: item.amount_minor.to_string(),
+                    currency: item.currency.clone(),
+                    status: item.status,
+                    note: item.note.clone(),
+                    revision: 0,
+                });
+            }
+            Ok((out, false))
+        })();
+
+        match res {
+            Ok((v, deduplicated)) => {
+                if deduplicated {
+                    let _ = conn.execute_batch("ROLLBACK");
+                } else {
+                    conn.execute_batch("COMMIT")?;
+                }
                 Ok(v)
             }
             Err(e) => {

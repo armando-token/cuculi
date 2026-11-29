@@ -569,7 +569,7 @@ fn registry_v1_migrates_to_v2_preserving_existing_rows() {
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(ver, antropic_storage::REGISTRY_SCHEMA_VERSION);
-    assert_eq!(ver, 4);
+    assert_eq!(ver, 5);
 
     let lease_count: i64 = con
         .query_row(
@@ -717,11 +717,133 @@ fn registry_v3_migrates_to_v4_with_payload_text_idempotently() {
     let ver: u32 = con
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(ver, 4);
+    assert_eq!(ver, antropic_storage::REGISTRY_SCHEMA_VERSION);
 
-    // Reopening at v4 is idempotent
+    // Reopening at current schema version is idempotent
     drop(registry);
-    let _reopened = RegistryDb::open(&data_root).expect("v4 reopen must succeed");
+    let _reopened = RegistryDb::open(&data_root).expect("current schema reopen must succeed");
+}
+
+#[test]
+fn registry_v4_migrates_to_v5_with_launcher_path_idempotently() {
+    let td = TestDir::new("v4_to_v5_migration");
+    let data_root = DataRoot::resolve(Some(td.path())).unwrap();
+    data_root.ensure_layout().unwrap();
+    let db_path = data_root.registry_db_path();
+    let iid = "44444444-4444-4444-8444-444444444444";
+
+    {
+        let con = Connection::open(&db_path).unwrap();
+        con.execute_batch(
+            "
+            CREATE TABLE installs (
+                install_id TEXT PRIMARY KEY,
+                app_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                publisher_key_id TEXT NOT NULL,
+                active_digest TEXT,
+                previous_digest TEXT,
+                active_version TEXT,
+                data_family TEXT NOT NULL,
+                schema_min_read INTEGER NOT NULL DEFAULT 1,
+                schema_write_version INTEGER NOT NULL DEFAULT 1,
+                origin TEXT NOT NULL UNIQUE,
+                webkit_store_id INTEGER NOT NULL UNIQUE CHECK (webkit_store_id > 0),
+                install_state TEXT NOT NULL DEFAULT 'ACTIVE',
+                capabilities_json TEXT NOT NULL DEFAULT '[]',
+                spec_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                uninstalled_at TEXT
+            ) STRICT;
+            PRAGMA user_version = 4;
+            ",
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO installs (
+                install_id, app_id, display_name, publisher_key_id, active_digest,
+                previous_digest, active_version, data_family, origin, webkit_store_id,
+                install_state, capabilities_json, spec_json, created_at, updated_at, uninstalled_at
+            ) VALUES (?1, 'app-v4', 'Legacy V4 App', ?2, ?2, NULL, '1.0.0', 'review', 'antropic-app://legacy.localhost', 1, 'ACTIVE', '[]', NULL, '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z', NULL)",
+            rusqlite::params![iid, antropic_storage::default_digest_hex()],
+        )
+        .unwrap();
+    }
+
+    let registry = RegistryDb::open(&data_root).expect("v4 must migrate cleanly to v5");
+    let rec = registry
+        .get_install(iid)
+        .unwrap()
+        .expect("v4 install row must survive migration");
+    assert_eq!(rec.launcher_path, None);
+
+    registry
+        .set_launcher_path(iid, Some("/tmp/Applications/Legacy V4 App.app"))
+        .unwrap();
+    let updated = registry.get_install(iid).unwrap().unwrap();
+    assert_eq!(
+        updated.launcher_path.as_deref(),
+        Some("/tmp/Applications/Legacy V4 App.app")
+    );
+
+    let con = Connection::open(&db_path).unwrap();
+    let ver: u32 = con
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ver, 5);
+    drop(registry);
+    let _reopened = RegistryDb::open(&data_root).expect("v5 reopen must succeed");
+}
+
+#[test]
+fn seed_records_with_batch_idempotent_and_conflict() {
+    let td = TestDir::new("seed_records_batch");
+    let data_root = DataRoot::resolve(Some(td.path())).unwrap();
+    let app_db = AppDatabase::open(&data_root, "seed-batch-app").unwrap();
+
+    let rows = vec![
+        SeedRecord {
+            id: "S1".to_owned(),
+            external_id: None,
+            category: "Parts".to_owned(),
+            amount_minor: 1234,
+            currency: "USD".to_owned(),
+            status: Status::New,
+            note: "Initial".to_owned(),
+            source_fields_json: "{}".to_owned(),
+        },
+        SeedRecord {
+            id: "S2".to_owned(),
+            external_id: None,
+            category: "Labor".to_owned(),
+            amount_minor: 2005,
+            currency: "USD".to_owned(),
+            status: Status::Hold,
+            note: "Hold".to_owned(),
+            source_fields_json: "{}".to_owned(),
+        },
+    ];
+
+    let inserted = app_db
+        .seed_records_with_batch(&rows, "batch-seed-1")
+        .unwrap();
+    assert_eq!(inserted.len(), 2);
+
+    // Same batch_id + identical rows -> 0 new rows inserted
+    let replay = app_db
+        .seed_records_with_batch(&rows, "batch-seed-1")
+        .unwrap();
+    assert_eq!(replay.len(), 0);
+    let snap = app_db.compute_totals_snapshot().unwrap();
+    assert_eq!(snap.row_count, 2);
+    assert_eq!(snap.totals_by_currency.get("USD"), Some(&3239));
+
+    // Same batch_id + different rows -> OperationConflict
+    let mut modified = rows.clone();
+    modified[0].amount_minor = 9999;
+    let conflict = app_db.seed_records_with_batch(&modified, "batch-seed-1");
+    assert!(matches!(conflict, Err(StorageError::OperationConflict(_))));
 }
 
 #[test]

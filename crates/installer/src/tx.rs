@@ -29,8 +29,8 @@ use crate::preflight::{
 };
 use crate::reconcile::format_tx_journal_entry;
 use crate::recovery::{
-    LauncherBundleOutcome, create_app_bundle_for_install, default_applications_dir,
-    write_atomic_bytes,
+    AppBundleOptions, LauncherBundleOutcome, create_app_bundle_with_options,
+    default_applications_dir, write_atomic_bytes,
 };
 use crate::retention::check_storage_ceiling;
 use crate::trust::{TrustDecision, TrustOptions, resolve_install_trust, resolve_update_trust};
@@ -225,6 +225,10 @@ pub fn install_package(
 
     match trust {
         TrustDecision::SamePublisherUpdate { install_id, .. } => {
+            let prev_launcher_path = reg
+                .get_install(&install_id)?
+                .and_then(|i| i.launcher_path)
+                .map(PathBuf::from);
             let upd = update_package(
                 data_root,
                 reg,
@@ -245,30 +249,22 @@ pub fn install_package(
                     host_version: req.host_version.clone(),
                 },
             )?;
-            let apps_dir = match req.applications_dir {
-                Some(ref p) => p.clone(),
-                None => default_applications_dir()?,
-            };
             let inst = reg.get_install(&install_id)?;
             let name = inst
                 .as_ref()
                 .map(|i| i.display_name.clone())
                 .unwrap_or_else(|| verified.manifest.name.clone());
-            let launcher_outcome = create_app_bundle_for_install(
-                &apps_dir,
-                &install_id,
-                &name,
-                req.launcher_bin.as_deref(),
-            )?;
-            let (launcher_bundle_path, build_classification, fallback_mode) = match launcher_outcome
-            {
-                LauncherBundleOutcome::Created(p) => (Some(p), None, None),
-                LauncherBundleOutcome::FallbackOpenInRuntime => (
-                    None,
-                    Some("internal preview".to_owned()),
-                    Some("open-in-runtime".to_owned()),
-                ),
-            };
+            let (launcher_bundle_path, build_classification, fallback_mode) =
+                project_launcher_after_commit(
+                    data_root,
+                    reg,
+                    &install_id,
+                    &name,
+                    prev_launcher_path.as_deref(),
+                    req.applications_dir.as_deref(),
+                    req.launcher_bin.as_deref(),
+                    req.host_bin.as_deref(),
+                );
             Ok(InstallOutcome {
                 is_same_publisher_update: true,
                 launcher_bundle_path,
@@ -278,6 +274,10 @@ pub fn install_package(
             })
         }
         TrustDecision::KeyRotatedUpdate { install_id, .. } => {
+            let prev_launcher_path = reg
+                .get_install(&install_id)?
+                .and_then(|i| i.launcher_path)
+                .map(PathBuf::from);
             let upd = update_package(
                 data_root,
                 reg,
@@ -298,8 +298,27 @@ pub fn install_package(
                     host_version: req.host_version.clone(),
                 },
             )?;
+            let inst = reg.get_install(&install_id)?;
+            let name = inst
+                .as_ref()
+                .map(|i| i.display_name.clone())
+                .unwrap_or_else(|| verified.manifest.name.clone());
+            let (launcher_bundle_path, build_classification, fallback_mode) =
+                project_launcher_after_commit(
+                    data_root,
+                    reg,
+                    &install_id,
+                    &name,
+                    prev_launcher_path.as_deref(),
+                    req.applications_dir.as_deref(),
+                    req.launcher_bin.as_deref(),
+                    req.host_bin.as_deref(),
+                );
             Ok(InstallOutcome {
                 is_same_publisher_update: true,
+                launcher_bundle_path,
+                build_classification,
+                fallback_mode,
                 ..upd
             })
         }
@@ -515,24 +534,21 @@ fn execute_fresh_install(
             ));
         }
 
-        let apps_dir = match req.applications_dir {
-            Some(ref p) => p.clone(),
-            None => default_applications_dir()?,
-        };
-        let launcher_outcome = create_app_bundle_for_install(
-            &apps_dir,
-            install_id,
-            &display_name,
-            req.launcher_bin.as_deref(),
-        )?;
-        let (launcher_bundle_path, build_classification, fallback_mode) = match launcher_outcome {
-            LauncherBundleOutcome::Created(p) => (Some(p), None, None),
-            LauncherBundleOutcome::FallbackOpenInRuntime => (
-                None,
-                Some("internal preview".to_owned()),
-                Some("open-in-runtime".to_owned()),
-            ),
-        };
+        let existing_launcher_path = reg
+            .get_install(install_id)?
+            .and_then(|i| i.launcher_path)
+            .map(PathBuf::from);
+        let (launcher_bundle_path, build_classification, fallback_mode) =
+            project_launcher_after_commit(
+                data_root,
+                reg,
+                install_id,
+                &display_name,
+                existing_launcher_path.as_deref(),
+                req.applications_dir.as_deref(),
+                req.launcher_bin.as_deref(),
+                req.host_bin.as_deref(),
+            );
 
         Ok(InstallOutcome {
             ok: true,
@@ -570,6 +586,61 @@ fn execute_fresh_install(
 
     let _ = lock.release();
     res
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_launcher_after_commit(
+    data_root: &DataRoot,
+    reg: &InstallerRegistry,
+    install_id: &str,
+    display_name: &str,
+    existing_launcher_path: Option<&Path>,
+    req_apps_dir: Option<&Path>,
+    req_launcher_bin: Option<&Path>,
+    req_host_bin: Option<&Path>,
+) -> (Option<PathBuf>, Option<String>, Option<String>) {
+    let apps_dir = match req_apps_dir {
+        Some(p) => p.to_path_buf(),
+        None => match default_applications_dir() {
+            Ok(p) => p,
+            Err(_) => {
+                let _ = reg.registry().set_launcher_path(install_id, None);
+                return (
+                    None,
+                    Some("internal preview".to_owned()),
+                    Some("open-in-runtime".to_owned()),
+                );
+            }
+        },
+    };
+    let outcome = create_app_bundle_with_options(
+        &apps_dir,
+        install_id,
+        display_name,
+        &AppBundleOptions {
+            explicit_launcher_bin: req_launcher_bin,
+            data_root: Some(data_root.root()),
+            host_bin: req_host_bin,
+            icon_icns_bytes: None,
+            existing_launcher_path,
+        },
+    );
+    match outcome {
+        Ok(LauncherBundleOutcome::Created(p)) => {
+            let _ = reg
+                .registry()
+                .set_launcher_path(install_id, Some(&p.to_string_lossy()));
+            (Some(p), None, None)
+        }
+        Ok(LauncherBundleOutcome::FallbackOpenInRuntime) | Err(_) => {
+            let _ = reg.registry().set_launcher_path(install_id, None);
+            (
+                None,
+                Some("internal preview".to_owned()),
+                Some("open-in-runtime".to_owned()),
+            )
+        }
+    }
 }
 
 pub fn update_package(

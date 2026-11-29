@@ -374,3 +374,59 @@ fn csv_cross_file_record_id_collision_returns_invalid_data_and_rolls_back() {
     );
     assert_eq!(app_db.compute_totals_snapshot().unwrap().row_count, 1);
 }
+
+#[test]
+fn csv_imports_public_seven_row_amount_usd_fixture() {
+    let td = TestDir::new("public_seven_row_amount_usd");
+    let data_root = DataRoot::resolve(Some(&td.path().join("data"))).unwrap();
+    let app_db = AppDatabase::open(&data_root, "seven-row-app").unwrap();
+
+    let csv_path = td.path().join("public_7rows.csv");
+    fs::write(
+        &csv_path,
+        "external_id,category,amount_usd\n\
+         R01,Parts,12.34\n\
+         R02,Labor,20.05\n\
+         R03,Parts,0.10\n\
+         R04,Freight,8.49\n\
+         R05,Labor,11.02\n\
+         R06,Parts,3.75\n\
+         R07,Freight,0.25\n",
+    )
+    .unwrap();
+
+    let preview = antropic_storage::preview_csv_file(File::open(&csv_path).unwrap(), None).unwrap();
+    assert!(preview.ok, "preview errors: {:?}", preview.errors);
+    assert_eq!(preview.row_count, 7);
+    assert_eq!(
+        preview.inferred_types.get("amount_usd").map(String::as_str),
+        Some("money")
+    );
+
+    let rep = import_csv_to_app(&app_db, File::open(&csv_path).unwrap(), None, None, None).unwrap();
+    assert_eq!(rep.rows, 7);
+
+    let page = app_db
+        .records_list(&antropic_contract::RecordsListRequest {
+            category: None,
+            filter_field: None,
+            filter_value: None,
+            cursor: None,
+            limit: 50,
+        })
+        .unwrap();
+    assert_eq!(page.rows.len(), 7);
+    assert_eq!(page.filtered_total_minor, "5600");
+
+    let parts = app_db
+        .records_list(&antropic_contract::RecordsListRequest {
+            category: None,
+            filter_field: Some("category".to_owned()),
+            filter_value: Some("Parts".to_owned()),
+            cursor: None,
+            limit: 50,
+        })
+        .unwrap();
+    assert_eq!(parts.rows.len(), 3);
+    assert_eq!(parts.filtered_total_minor, "1619");
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-studio-recreate-launcher"
+description = "Enables the studio_recreate_launcher command without any pre-configured scope."
+commands.allow = ["studio_recreate_launcher"]
+
+[[permission]]
+identifier = "deny-studio-recreate-launcher"
+description = "Denies the studio_recreate_launcher command without any pre-configured scope."
+commands.deny = ["studio_recreate_launcher"]

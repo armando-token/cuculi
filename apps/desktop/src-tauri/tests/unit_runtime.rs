@@ -99,7 +99,54 @@ fn webkit_store_ids_are_deterministic_nonzero_and_distinct() {
 
 #[test]
 fn asset_resolver_blocks_traversal_symlinks_and_loads_deskpkg_and_candidate_dir() {
-    let fallback = load_installed_assets(None, "CSV Review", None).unwrap();
+    assert!(
+        matches!(
+            load_installed_assets(None, "CSV Review", None),
+            Err(AssetError::NotFound(_))
+        ),
+        "installed asset loader must fail closed instead of falling back to EmbeddedFallback"
+    );
+
+    let missing_dir =
+        std::env::temp_dir().join(format!("antropic_missing_vdir_{}", uuid::Uuid::new_v4()));
+    assert!(matches!(
+        load_installed_assets(Some(&missing_dir), "CSV Review", None),
+        Err(AssetError::NotFound(_))
+    ));
+
+    let csv_dir = repo_root().join("templates/csv-review");
+    let pkg_v1 = csv_dir.join("dist/csv-review-1.0.0.deskpkg");
+    let verified = antropic_contract::read_and_verify_deskpkg_file(&pkg_v1).unwrap();
+    let v_tmp = std::env::temp_dir().join(format!("antropic_vdir_strict_{}", uuid::Uuid::new_v4()));
+    for (rel, bytes) in &verified.files {
+        let dest = v_tmp.join(rel);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&dest, bytes).unwrap();
+    }
+    // Missing manifest.json must fail closed
+    assert!(matches!(
+        load_installed_assets(Some(&v_tmp), "CSV Review", None),
+        Err(AssetError::NotFound(_))
+    ));
+    fs::write(
+        v_tmp.join("manifest.json"),
+        &verified.canonical_manifest_bytes,
+    )
+    .unwrap();
+    assert!(load_installed_assets(Some(&v_tmp), "CSV Review", None).is_ok());
+
+    // Tampered file digest must fail closed
+    fs::write(v_tmp.join("app/index.html"), b"<html>tampered</html>").unwrap();
+    assert!(matches!(
+        load_installed_assets(Some(&v_tmp), "CSV Review", None),
+        Err(AssetError::Invalid(_))
+    ));
+    let _ = fs::remove_dir_all(&v_tmp);
+
+    let fallback = GuestAssetSource::EmbeddedFallback {
+        title: "CSV Review".to_owned(),
+        spec_json: antropic_desktop::assets::DEFAULT_SPEC_JSON.to_owned(),
+    };
     let (html, mime) = resolve_guest_asset(&fallback, "/index.html").unwrap();
     assert_eq!(mime, "text/html; charset=utf-8");
     assert!(String::from_utf8_lossy(&html).contains("assets/index.js"));

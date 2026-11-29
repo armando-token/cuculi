@@ -93,6 +93,33 @@ pub enum LauncherBundleOutcome {
     FallbackOpenInRuntime,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct AppBundleOptions<'a> {
+    pub explicit_launcher_bin: Option<&'a Path>,
+    pub data_root: Option<&'a Path>,
+    pub host_bin: Option<&'a Path>,
+    pub icon_icns_bytes: Option<&'a [u8]>,
+    pub existing_launcher_path: Option<&'a Path>,
+}
+
+pub fn validate_uuid_install_id_strict(raw: &str) -> Result<Uuid, InstallerError> {
+    let trimmed = raw.trim();
+    if trimmed != raw
+        || trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains(';')
+        || trimmed.contains("..")
+        || trimmed.starts_with('-')
+    {
+        return Err(InstallerError::InvalidInput(format!(
+            "invalid install_id UUID '{raw}'"
+        )));
+    }
+    Uuid::parse_str(trimmed)
+        .map_err(|e| InstallerError::InvalidInput(format!("invalid install_id UUID '{raw}': {e}")))
+}
+
 pub fn default_applications_dir() -> Result<PathBuf, InstallerError> {
     let home = std::env::var_os("HOME").ok_or_else(|| {
         InstallerError::InvalidInput("HOME environment variable is not set".to_owned())
@@ -118,20 +145,173 @@ pub fn launcher_bundle_path(applications_dir: &Path, display_name: &str) -> Path
     applications_dir.join(format!("{safe}.app"))
 }
 
+pub fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+pub fn xml_unescape(s: &str) -> String {
+    s.replace("&apos;", "'")
+        .replace("&quot;", "\"")
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&amp;", "&")
+}
+
+pub fn extract_plist_string_value(xml: &str, key: &str) -> Option<String> {
+    let needle = format!("<key>{key}</key>");
+    let idx = xml.find(&needle)?;
+    let rest = &xml[idx + needle.len()..];
+    let start_tag = "<string>";
+    let s_idx = rest.find(start_tag)?;
+    let after = &rest[s_idx + start_tag.len()..];
+    let end_idx = after.find("</string>")?;
+    Some(xml_unescape(after[..end_idx].trim()))
+}
+
+pub fn read_plist_string_value(plist_path: &Path, key: &str) -> Option<String> {
+    if let Ok(xml) = fs::read_to_string(plist_path) {
+        return extract_plist_string_value(&xml, key);
+    }
+    #[cfg(target_os = "macos")]
+    if plist_path.is_file()
+        && let Ok(out) = std::process::Command::new("/usr/bin/plutil")
+            .args(["-convert", "xml1", "-o", "-"])
+            .arg(plist_path)
+            .output()
+        && out.status.success()
+    {
+        let xml = String::from_utf8_lossy(&out.stdout);
+        return extract_plist_string_value(&xml, key);
+    }
+    None
+}
+
+fn bundle_belongs_to_install(bundle_path: &Path, install_id: &str) -> bool {
+    if !bundle_path.is_dir() {
+        return false;
+    }
+    read_plist_string_value(
+        &bundle_path.join("Contents/Info.plist"),
+        "AntropicInstallId",
+    )
+    .as_deref()
+        == Some(install_id)
+}
+
+pub fn verify_bundle_for_install(bundle_path: &Path, expected_install_id: &str) -> bool {
+    if !bundle_belongs_to_install(bundle_path, expected_install_id) {
+        return false;
+    }
+    let exe = bundle_path.join("Contents/MacOS/antropic-launcher");
+    fs::metadata(&exe).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+}
+
+pub fn find_existing_bundle_for_install(
+    applications_dir: &Path,
+    install_id: &str,
+) -> Option<PathBuf> {
+    let entries = fs::read_dir(applications_dir).ok()?;
+    let mut matches: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().and_then(|s| s.to_str()) == Some("app")
+                && bundle_belongs_to_install(p, install_id)
+        })
+        .collect();
+    matches.sort();
+    matches.into_iter().next()
+}
+
+pub fn resolve_collision_safe_bundle_path(
+    applications_dir: &Path,
+    install_id: &str,
+    display_name: &str,
+    existing_launcher_path: Option<&Path>,
+) -> Result<PathBuf, InstallerError> {
+    let uuid = validate_uuid_install_id_strict(install_id)?;
+    let uuid_str = uuid.hyphenated().to_string();
+    let short8 = &uuid_str[..8];
+    let safe_name = sanitize_app_display_name(display_name);
+
+    if let Some(prev) = existing_launcher_path
+        && prev.parent() == Some(applications_dir)
+    {
+        let unused = !prev.exists() && fs::symlink_metadata(prev).is_err();
+        if unused || bundle_belongs_to_install(prev, &uuid_str) {
+            return Ok(prev.to_path_buf());
+        }
+    }
+
+    let candidate_paths = [
+        applications_dir.join(format!("{safe_name}.app")),
+        applications_dir.join(format!("{safe_name}-{short8}.app")),
+        applications_dir.join(format!("{safe_name}-{uuid_str}.app")),
+    ];
+    for cand in candidate_paths {
+        let unused = !cand.exists() && fs::symlink_metadata(&cand).is_err();
+        if unused || bundle_belongs_to_install(&cand, &uuid_str) {
+            return Ok(cand);
+        }
+    }
+
+    Err(InstallerError::CasConflict(format!(
+        "all bundle names for '{safe_name}' ({uuid_str}) are occupied in '{}'",
+        applications_dir.display()
+    )))
+}
+
+fn is_default_data_root_path(path: &Path) -> bool {
+    let Some(home) = std::env::var_os("HOME") else {
+        return false;
+    };
+    let default_path = PathBuf::from(home)
+        .join("Library")
+        .join("Application Support")
+        .join("AntropicApps");
+    let canon_p = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canon_d = fs::canonicalize(&default_path).unwrap_or(default_path);
+    canon_p == canon_d
+}
+
 pub fn create_app_bundle_for_install(
     applications_dir: &Path,
     install_id: &str,
     display_name: &str,
     explicit_launcher_bin: Option<&Path>,
 ) -> Result<LauncherBundleOutcome, InstallerError> {
-    let uuid = Uuid::parse_str(install_id.trim()).map_err(|e| {
-        InstallerError::InvalidInput(format!("invalid install_id UUID '{install_id}': {e}"))
-    })?;
+    create_app_bundle_with_options(
+        applications_dir,
+        install_id,
+        display_name,
+        &AppBundleOptions {
+            explicit_launcher_bin,
+            ..AppBundleOptions::default()
+        },
+    )
+}
+
+pub fn create_app_bundle_with_options(
+    applications_dir: &Path,
+    install_id: &str,
+    display_name: &str,
+    opts: &AppBundleOptions<'_>,
+) -> Result<LauncherBundleOutcome, InstallerError> {
+    let uuid = validate_uuid_install_id_strict(install_id)?;
     let uuid_str = uuid.hyphenated().to_string();
     let short_id = &uuid_str[..8];
     let safe_name = sanitize_app_display_name(display_name);
 
-    let app_dir = applications_dir.join(format!("{safe_name}.app"));
+    let app_dir = resolve_collision_safe_bundle_path(
+        applications_dir,
+        &uuid_str,
+        display_name,
+        opts.existing_launcher_path,
+    )?;
     let contents_dir = app_dir.join("Contents");
     let macos_dir = contents_dir.join("MacOS");
     let resources_dir = contents_dir.join("Resources");
@@ -150,7 +330,7 @@ pub fn create_app_bundle_for_install(
     }
 
     let target_bin = macos_dir.join("antropic-launcher");
-    let resolved_launcher = find_launcher_binary(explicit_launcher_bin);
+    let resolved_launcher = find_launcher_binary(opts.explicit_launcher_bin);
     if let Some(src_bin) = resolved_launcher {
         if let Err(err) = fs::copy(&src_bin, &target_bin) {
             if is_unwritable_dir_error(&err) {
@@ -159,7 +339,10 @@ pub fn create_app_bundle_for_install(
             return Err(InstallerError::Io(err));
         }
     } else {
-        let host_bin = find_host_binary_str();
+        let host_bin = opts
+            .host_bin
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(find_host_binary_str);
         let script = format!(
             "#!/bin/sh\nexec \"{}\" --mode guest --install-id \"{}\" \"$@\"\n",
             host_bin.replace('"', "\\\""),
@@ -181,7 +364,8 @@ pub fn create_app_bundle_for_install(
     }
 
     let icon_path = resources_dir.join("icon.icns");
-    if let Err(err) = fs::write(&icon_path, BUNDLE_ICON_ICNS) {
+    let icon_bytes = opts.icon_icns_bytes.unwrap_or(BUNDLE_ICON_ICNS);
+    if let Err(err) = fs::write(&icon_path, icon_bytes) {
         if is_unwritable_dir_error(&err) {
             return Ok(LauncherBundleOutcome::FallbackOpenInRuntime);
         }
@@ -190,6 +374,25 @@ pub fn create_app_bundle_for_install(
 
     let bundle_id = format!("com.antropic.app.{short_id}");
     let escaped_name = xml_escape(&safe_name);
+    let mut extra_plist_keys = String::new();
+    if let Some(dr) = opts.data_root
+        && !is_default_data_root_path(dr)
+    {
+        let escaped_dr = xml_escape(&dr.to_string_lossy());
+        extra_plist_keys.push_str(&format!(
+            "\n  <key>AntropicDataRoot</key>\n  <string>{escaped_dr}</string>"
+        ));
+    }
+    if let Some(hb) = opts
+        .host_bin
+        .map(Path::to_path_buf)
+        .or_else(find_host_binary_opt)
+    {
+        let escaped_host = xml_escape(&hb.to_string_lossy());
+        extra_plist_keys.push_str(&format!(
+            "\n  <key>AntropicHostPath</key>\n  <string>{escaped_host}</string>"
+        ));
+    }
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -218,7 +421,7 @@ pub fn create_app_bundle_for_install(
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>AntropicInstallId</key>
-  <string>{uuid_str}</string>
+  <string>{uuid_str}</string>{extra_plist_keys}
 </dict>
 </plist>
 "#
@@ -261,11 +464,11 @@ fn find_launcher_binary(explicit: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
-fn find_host_binary_str() -> String {
+fn find_host_binary_opt() -> Option<PathBuf> {
     if let Some(env_p) = std::env::var_os("ANTROPIC_DESKTOP_E2E_BIN") {
         let p = PathBuf::from(env_p);
         if p.is_file() {
-            return p.to_string_lossy().into_owned();
+            return Some(p);
         }
     }
     if let Ok(exe) = std::env::current_exe()
@@ -273,18 +476,16 @@ fn find_host_binary_str() -> String {
     {
         let sibling = dir.join("antropic-desktop");
         if sibling.is_file() {
-            return sibling.to_string_lossy().into_owned();
+            return Some(sibling);
         }
     }
-    "/Applications/Studio.app/Contents/MacOS/antropic-desktop".to_owned()
+    None
 }
 
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+fn find_host_binary_str() -> String {
+    find_host_binary_opt()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "/Applications/Studio.app/Contents/MacOS/antropic-desktop".to_owned())
 }
 
 pub fn recreate_launcher(
@@ -293,6 +494,17 @@ pub fn recreate_launcher(
     applications_dir: Option<&Path>,
     launcher_bin: Option<&Path>,
 ) -> Result<LauncherRepairReport, InstallerError> {
+    recreate_launcher_with_options(reg, install_id, applications_dir, launcher_bin, None, None)
+}
+
+pub fn recreate_launcher_with_options(
+    reg: &InstallerRegistry,
+    install_id: &str,
+    applications_dir: Option<&Path>,
+    launcher_bin: Option<&Path>,
+    data_root: Option<&Path>,
+    host_bin: Option<&Path>,
+) -> Result<LauncherRepairReport, InstallerError> {
     let install = reg
         .get_install(install_id)?
         .ok_or_else(|| InstallerError::NotFound(format!("install '{install_id}' not found")))?;
@@ -300,23 +512,42 @@ pub fn recreate_launcher(
         Some(p) => p.to_path_buf(),
         None => default_applications_dir()?,
     };
+    let existing_path = install.launcher_path.as_deref().map(PathBuf::from);
 
-    match create_app_bundle_for_install(&apps_dir, install_id, &install.display_name, launcher_bin)?
-    {
-        LauncherBundleOutcome::Created(bundle) => Ok(LauncherRepairReport {
-            ok: true,
-            install_id: install_id.to_owned(),
-            launcher_bundle_path: Some(bundle),
-            build_classification: None,
-            fallback_mode: None,
-        }),
-        LauncherBundleOutcome::FallbackOpenInRuntime => Ok(LauncherRepairReport {
-            ok: true,
-            install_id: install_id.to_owned(),
-            launcher_bundle_path: None,
-            build_classification: Some("internal preview".to_owned()),
-            fallback_mode: Some("open-in-runtime".to_owned()),
-        }),
+    match create_app_bundle_with_options(
+        &apps_dir,
+        install_id,
+        &install.display_name,
+        &AppBundleOptions {
+            explicit_launcher_bin: launcher_bin,
+            data_root,
+            host_bin,
+            icon_icns_bytes: None,
+            existing_launcher_path: existing_path.as_deref(),
+        },
+    )? {
+        LauncherBundleOutcome::Created(bundle) => {
+            let bundle_str = bundle.to_string_lossy().into_owned();
+            reg.registry()
+                .set_launcher_path(install_id, Some(&bundle_str))?;
+            Ok(LauncherRepairReport {
+                ok: true,
+                install_id: install_id.to_owned(),
+                launcher_bundle_path: Some(bundle),
+                build_classification: None,
+                fallback_mode: None,
+            })
+        }
+        LauncherBundleOutcome::FallbackOpenInRuntime => {
+            reg.registry().set_launcher_path(install_id, None)?;
+            Ok(LauncherRepairReport {
+                ok: true,
+                install_id: install_id.to_owned(),
+                launcher_bundle_path: None,
+                build_classification: Some("internal preview".to_owned()),
+                fallback_mode: Some("open-in-runtime".to_owned()),
+            })
+        }
     }
 }
 
@@ -679,13 +910,21 @@ pub fn uninstall_app(
             Some(p) => p.to_path_buf(),
             None => default_applications_dir()?,
         };
-        let bundle_path = launcher_bundle_path(&apps_dir, &install.display_name);
-        let launcher_removed = if bundle_path.exists() {
+        let candidate_bundle = install
+            .launcher_path
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|p| bundle_belongs_to_install(p, install_id))
+            .or_else(|| find_existing_bundle_for_install(&apps_dir, install_id));
+        let launcher_removed = if let Some(bundle_path) = candidate_bundle
+            && bundle_belongs_to_install(&bundle_path, install_id)
+        {
             fs::remove_dir_all(&bundle_path)?;
             true
         } else {
             false
         };
+        let _ = reg.registry().set_launcher_path(install_id, None);
 
         let mut data_deleted = false;
         if delete_data {

@@ -163,7 +163,16 @@ export function inferColumnRole(header: string): TargetColumnRole {
   const norm = header.trim().toLowerCase();
   if (norm === "id" || norm === "row_id" || norm === "external_id" || norm === "ref") return "id";
   if (norm === "category" || norm === "dept" || norm === "department" || norm === "group") return "category";
-  if (norm === "amount" || norm === "amountminor" || norm === "amount_minor" || norm === "cost" || norm === "total" || norm === "price") {
+  if (
+    norm === "amount" ||
+    norm === "amount_usd" ||
+    norm === "amountusd" ||
+    norm === "amountminor" ||
+    norm === "amount_minor" ||
+    norm === "cost" ||
+    norm === "total" ||
+    norm === "price"
+  ) {
     return "amountMinor";
   }
   if (norm === "currency" || norm === "curr" || norm === "ccy") return "currency";

@@ -369,9 +369,10 @@ describeBrowser("@antropic/renderer Chromium DOM, geometry, keyboard & a11y", ()
   afterAll(async () => {
     await browser?.close();
     if (server) {
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-  });
+  }, 30000);
 
   it("renders v1.0.0 without filter, shows $35.75, passes geometry & axe-core at 1024x768/1280x800/900x700", async () => {
     const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });

@@ -34,6 +34,7 @@ pub struct WindowBinding {
     pub webkit_store_u64: u64,
     pub asset_source: Arc<GuestAssetSource>,
     pub preview_db: Option<Arc<AppDatabase>>,
+    pub active_digest: Option<String>,
 }
 
 pub struct HostState {
@@ -43,6 +44,7 @@ pub struct HostState {
     pub mode: HostMode,
     pub offline: bool,
     pub windows: Mutex<HashMap<String, WindowBinding>>,
+    pub session_leases: Mutex<HashMap<String, String>>,
     pub locks: Mutex<Vec<InstallLockGuard>>,
     pub ready_notify: Mutex<Option<mpsc::Sender<()>>>,
     pub lifecycle_ready_seen: AtomicBool,
@@ -73,6 +75,7 @@ impl HostState {
             mode,
             offline,
             windows: Mutex::new(HashMap::new()),
+            session_leases: Mutex::new(HashMap::new()),
             locks: Mutex::new(Vec::new()),
             ready_notify: Mutex::new(None),
             lifecycle_ready_seen: AtomicBool::new(false),
@@ -146,6 +149,11 @@ impl HostState {
         if let Ok(mut map) = self.windows.lock() {
             map.remove(label);
         }
+        if let Ok(mut leases) = self.session_leases.lock()
+            && let Some(lease_id) = leases.remove(label)
+        {
+            let _ = self.installer.registry().release_session_lease(&lease_id);
+        }
         let _ = self.broker.close_window_session(label);
     }
 
@@ -170,6 +178,15 @@ impl HostState {
     }
 
     pub fn cleanup(&self) {
+        if let Ok(mut leases) = self.session_leases.lock() {
+            for (_, lease_id) in leases.drain() {
+                let _ = self.installer.registry().release_session_lease(&lease_id);
+            }
+        }
+        let _ = self
+            .installer
+            .registry()
+            .release_session_leases_for_pid(std::process::id());
         if let Ok(mut map) = self.windows.lock() {
             let labels: Vec<String> = map.keys().cloned().collect();
             map.clear();
@@ -269,6 +286,7 @@ pub fn create_studio_window<R: tauri::Runtime, M: Manager<R>>(
             spec_json: crate::assets::DEFAULT_SPEC_JSON.to_owned(),
         }),
         preview_db: None,
+        active_digest: None,
     };
     state.register_window_binding(binding.clone());
 
@@ -351,6 +369,7 @@ pub fn prepare_guest_binding(
         webkit_store_u64: store_u64,
         asset_source,
         preview_db: None,
+        active_digest: install.active_digest.clone(),
     };
 
     state.register_window_binding(binding.clone());
@@ -396,6 +415,7 @@ pub fn prepare_preview_binding(
         webkit_store_u64: store_u64,
         asset_source,
         preview_db: Some(preview_db),
+        active_digest: None,
     };
 
     state.register_window_binding(binding.clone());

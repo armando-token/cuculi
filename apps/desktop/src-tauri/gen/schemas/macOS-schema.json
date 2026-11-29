@@ -285,6 +285,12 @@
           "markdownDescription": "Enables the studio_list_installed_records command without any pre-configured scope."
         },
         {
+          "description": "Enables the studio_open_installed_app command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-open-installed-app",
+          "markdownDescription": "Enables the studio_open_installed_app command without any pre-configured scope."
+        },
+        {
           "description": "Enables the studio_privacy_preview command without any pre-configured scope.",
           "type": "string",
           "const": "allow-studio-privacy-preview",
@@ -295,6 +301,12 @@
           "type": "string",
           "const": "allow-studio-probe-endpoint",
           "markdownDescription": "Enables the studio_probe_endpoint command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_recreate_launcher command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-recreate-launcher",
+          "markdownDescription": "Enables the studio_recreate_launcher command without any pre-configured scope."
         },
         {
           "description": "Enables the studio_set_local_only_policy command without any pre-configured scope.",
@@ -411,6 +423,12 @@
           "markdownDescription": "Denies the studio_list_installed_records command without any pre-configured scope."
         },
         {
+          "description": "Denies the studio_open_installed_app command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-open-installed-app",
+          "markdownDescription": "Denies the studio_open_installed_app command without any pre-configured scope."
+        },
+        {
           "description": "Denies the studio_privacy_preview command without any pre-configured scope.",
           "type": "string",
           "const": "deny-studio-privacy-preview",
@@ -421,6 +439,12 @@
           "type": "string",
           "const": "deny-studio-probe-endpoint",
           "markdownDescription": "Denies the studio_probe_endpoint command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_recreate_launcher command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-recreate-launcher",
+          "markdownDescription": "Denies the studio_recreate_launcher command without any pre-configured scope."
         },
         {
           "description": "Denies the studio_set_local_only_policy command without any pre-configured scope.",

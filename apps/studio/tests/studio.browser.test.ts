@@ -751,6 +751,9 @@ describeBrowser("@antropic/studio 8-screen Chromium E2E & axe-core", () => {
 
     await page.goto(`${url}/?candidate=tampered_digest_after_verdict`, { waitUntil: "networkidle" });
     await page.click('[data-testid="nav-install"]');
+    expect(
+      await page.locator('[data-testid="import-preview-rows-checkbox"]').isChecked(),
+    ).toBe(false);
     await page.click('[data-testid="sign-install-btn"]');
     await page.waitForFunction(() => /digest mismatch/i.test(document.body?.innerText ?? ""));
     expect(await page.locator("body").innerText()).toMatch(/digest mismatch/i);

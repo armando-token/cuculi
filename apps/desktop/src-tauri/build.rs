@@ -18,6 +18,8 @@ fn main() {
             "studio_cancel_operation",
             "studio_set_local_only_policy",
             "studio_install_package",
+            "studio_open_installed_app",
+            "studio_recreate_launcher",
             "studio_privacy_preview",
             "studio_generate_or_edit",
             "studio_job_status",
