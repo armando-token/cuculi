@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-studio-in-app-ai-suggest"
+description = "Enables the studio_in_app_ai_suggest command without any pre-configured scope."
+commands.allow = ["studio_in_app_ai_suggest"]
+
+[[permission]]
+identifier = "deny-studio-in-app-ai-suggest"
+description = "Denies the studio_in_app_ai_suggest command without any pre-configured scope."
+commands.deny = ["studio_in_app_ai_suggest"]

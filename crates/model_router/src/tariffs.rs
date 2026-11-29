@@ -58,13 +58,13 @@ pub struct PricedUsageResult {
 }
 
 pub fn default_model_for_provider(provider: &str) -> &'static str {
-    match provider {
-        "google" => "gemini-2.5-flash-mock",
-        "anthropic" => "claude-sonnet-mock",
+    match provider.to_ascii_lowercase().as_str() {
+        "google" => "gemini-2.5-flash",
+        "anthropic" => "claude-3-5-sonnet",
         "ollama" => "qwen2.5-coder:3b",
         "mlx" => "mlx-community/qwen2.5-coder-3b",
-        "openai" | "openai-compat" | "openrouter" => "gpt-4o-mini-mock",
-        _ => "gpt-4o-mini-mock",
+        "openai" | "openai-compat" | "openrouter" => "gpt-4o-mini",
+        _ => "gpt-4o-mini",
     }
 }
 
@@ -95,25 +95,54 @@ pub fn lookup_tariff(provider: &str, model: &str) -> Result<ModelTariff, RouterE
     }
 
     match m.as_str() {
-        "gpt-4o-mini-mock" | "gpt-4o-mini" | "gemini-2.5-flash-mock" | "gemini-2.5-flash" => {
-            Ok(ModelTariff {
-                uncached_input_micro_usd_per_1m: 150_000,
-                cache_read_micro_usd_per_1m: 75_000,
-                cache_write_micro_usd_per_1m: 150_000,
-                output_micro_usd_per_1m: 600_000,
-                reasoning_micro_usd_per_1m: 600_000,
-                reasoning_billed_separately: false,
-            })
-        }
-        "gpt-4o" | "gpt-6.2-sol" | "gemini-4-hydrogen" => Ok(ModelTariff {
-            uncached_input_micro_usd_per_1m: 2_500_000,
-            cache_read_micro_usd_per_1m: 1_250_000,
-            cache_write_micro_usd_per_1m: 2_500_000,
+        "gpt-4o-mini-mock"
+        | "gpt-4o-mini"
+        | "gpt-4.1-mini"
+        | "gpt-4.1-nano"
+        | "gpt-5-mini"
+        | "o4-mini"
+        | "gemini-2.5-flash-mock"
+        | "gemini-2.5-flash"
+        | "gemini-2.0-flash" => Ok(ModelTariff {
+            uncached_input_micro_usd_per_1m: 150_000,
+            cache_read_micro_usd_per_1m: 75_000,
+            cache_write_micro_usd_per_1m: 150_000,
+            output_micro_usd_per_1m: 600_000,
+            reasoning_micro_usd_per_1m: 600_000,
+            reasoning_billed_separately: false,
+        }),
+        "gemini-2.5-pro" => Ok(ModelTariff {
+            uncached_input_micro_usd_per_1m: 1_250_000,
+            cache_read_micro_usd_per_1m: 312_500,
+            cache_write_micro_usd_per_1m: 1_250_000,
             output_micro_usd_per_1m: 10_000_000,
             reasoning_micro_usd_per_1m: 10_000_000,
             reasoning_billed_separately: false,
         }),
-        "claude-sonnet-mock" | "claude-sonnet-5-5" | "claude-3-5-sonnet" => Ok(ModelTariff {
+        "gpt-4o" | "gpt-4.1" | "gpt-5" | "o3-mini" | "gpt-6.2-sol" | "gemini-4-hydrogen" => {
+            Ok(ModelTariff {
+                uncached_input_micro_usd_per_1m: 2_500_000,
+                cache_read_micro_usd_per_1m: 1_250_000,
+                cache_write_micro_usd_per_1m: 2_500_000,
+                output_micro_usd_per_1m: 10_000_000,
+                reasoning_micro_usd_per_1m: 10_000_000,
+                reasoning_billed_separately: false,
+            })
+        }
+        "claude-3-5-haiku" => Ok(ModelTariff {
+            uncached_input_micro_usd_per_1m: 800_000,
+            cache_read_micro_usd_per_1m: 80_000,
+            cache_write_micro_usd_per_1m: 1_000_000,
+            output_micro_usd_per_1m: 4_000_000,
+            reasoning_micro_usd_per_1m: 4_000_000,
+            reasoning_billed_separately: false,
+        }),
+        "claude-sonnet-mock"
+        | "claude-sonnet-5-5"
+        | "claude-3-5-sonnet"
+        | "claude-3-7-sonnet"
+        | "claude-sonnet-4-0"
+        | "claude-sonnet-4-20250514" => Ok(ModelTariff {
             uncached_input_micro_usd_per_1m: 3_000_000,
             cache_read_micro_usd_per_1m: 300_000,
             cache_write_micro_usd_per_1m: 3_750_000,

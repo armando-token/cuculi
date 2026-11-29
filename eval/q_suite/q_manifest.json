@@ -1,0 +1,251 @@
+{
+  "schema_version": 1,
+  "suite": "cuculi-alpha-qualification",
+  "baseline_commit": "0e072ced041159530a5a45387fc96c3fcfe10a57",
+  "gates": {
+    "G1": "Permissions and provenance",
+    "G2": "Committed data integrity",
+    "G3": "Install and offline guest launch",
+    "G4": "Generation, routing and cost accounting",
+    "G5": "Independent evaluator and Q25 false-success detection",
+    "G6": "Export, portability and recovery",
+    "G7": "Usability, accessibility and responsiveness",
+    "G8": "Supportability, build identity and release readiness"
+  },
+  "cases": [
+    {
+      "id": "Q01",
+      "lanes": ["L4"],
+      "default_lane": "sealed-macos",
+      "gates": ["G1", "G5", "G8"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["TC01", "T1-F32-01"],
+      "summary": "Sealed Studio.app fresh profile: zero synthetic installs/receipts, TC01 release audit, real native capabilities."
+    },
+    {
+      "id": "Q02",
+      "lanes": ["L2", "L3"],
+      "default_lane": "controlled-provider",
+      "gates": ["G4", "G5"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["W1", "T1-F04-05"],
+      "summary": "Approved Generate with HTTP double serving two distinct valid AppSpecs (column order, filter, footer scope); both observed in preview DOM & compiled .deskpkg."
+    },
+    {
+      "id": "Q03",
+      "lanes": ["L2"],
+      "default_lane": "controlled-provider",
+      "gates": ["G4", "G8"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["T1-F25-01", "T2-F01-01"],
+      "summary": "Provider failures (401, 429, timeout, invalid-json, unsupported spec) yield no activation, bounded retries, accurate budget_ledger charges, and sanitized diagnostics."
+    },
+    {
+      "id": "Q04",
+      "lanes": ["L2", "L3"],
+      "default_lane": "controlled-provider",
+      "gates": ["G1", "G4"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["T1-F10-01", "T1-F10-02"],
+      "summary": "Disclosure receipt binds exact payload/destination; pre-dispatch mutation refused with 0 HTTP calls; canceled disclosure dispatches 0 requests; 0 real rows leaked."
+    },
+    {
+      "id": "Q05",
+      "lanes": ["L4", "L5"],
+      "default_lane": "sealed-macos",
+      "gates": ["G1", "G8"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["T1-F01-03", "T2-F23-01"],
+      "summary": "Isolated macOS Keychain persistence across process restart, 0 plaintext canary leaks, and immediate Keychain failure when locked without ephemeral substitute."
+    },
+    {
+      "id": "Q06",
+      "lanes": ["L3", "L4"],
+      "default_lane": "instrumented-native",
+      "gates": ["G1"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["TC01", "T1-F14-01"],
+      "summary": "Durable publisher signing identity across process restart enables same-publisher update; distinct test publisher key rejected from inheriting app data."
+    },
+    {
+      "id": "Q07",
+      "lanes": ["L2", "L3"],
+      "default_lane": "controlled-provider",
+      "gates": ["G5"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["T1-F12-01"],
+      "summary": "Validly signed .deskpkg with failing behavioral expectations rejected by evaluator and installer while antropic-pkg verify passes signature layer."
+    },
+    {
+      "id": "Q08",
+      "lanes": ["L3"],
+      "default_lane": "instrumented-native",
+      "gates": ["G3", "G5"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["W2", "T1-F15-01"],
+      "summary": "Mutating candidate .deskpkg bytes post-verdict rejected before staging/activation; replayed install with identical operation_id yields exactly 1 install & 1 launcher."
+    },
+    {
+      "id": "Q09",
+      "lanes": ["L3", "L4"],
+      "default_lane": "instrumented-native",
+      "gates": ["G3"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["W2", "T2-F09-01"],
+      "summary": "Two installed apps with identical displayName disambiguated by Info.plist AntropicInstallId; open/focus targets exact app A and leaves sibling B isolated."
+    },
+    {
+      "id": "Q10",
+      "lanes": ["L4"],
+      "default_lane": "sealed-macos",
+      "gates": ["G2", "G3", "G7"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["TC05", "T1-F10-03"],
+      "summary": "Import 7-row public CSV, close Studio/guest, launch offline via Info.plist AntropicInstallId: ?mode=ro confirms 7 rows, 5600 cents, Parts=1619 cents, 0 model/egress calls."
+    },
+    {
+      "id": "Q11",
+      "lanes": ["L1", "L3"],
+      "default_lane": "instrumented-native",
+      "gates": ["G2"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["T1-F02-01", "T2-F02-01"],
+      "summary": "Import tricky_rfc4180.csv, duplicate import, canceled picker, invalid monetary amount (12.345), and sample_tsv.tsv; zero partial writes on cancel/failure."
+    },
+    {
+      "id": "Q12",
+      "lanes": ["L1", "L3"],
+      "default_lane": "instrumented-native",
+      "gates": ["G2"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["T2-F17-01", "T2-F27-02"],
+      "summary": "Concurrent writers on R02 (expected_revision=0) + operation_id replay: exactly 1 succeeds (rev=1), 1 gets REVISION_CONFLICT, replay does not increment watermark."
+    },
+    {
+      "id": "Q13",
+      "lanes": ["L3", "L4"],
+      "default_lane": "instrumented-native",
+      "gates": ["G2", "G7"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["TC07"],
+      "summary": "Mark R02 & R06 Hold on 7-row v1 app, apply Hold-filter v2 update: same install_id, new active_digest, status=hold returns 2/2380 cents, DB stays 7/5600 cents."
+    },
+    {
+      "id": "Q14",
+      "lanes": ["L4"],
+      "default_lane": "sealed-macos",
+      "gates": ["G2", "G6", "G7"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["W3", "TC07"],
+      "summary": "Save random note token on R06 in v2, quit/reopen, rollback code to v1 & relaunch: active_digest==v1, v2 status filter absent, 7 rows & R06 note/revision preserved."
+    },
+    {
+      "id": "Q15",
+      "lanes": ["L3"],
+      "default_lane": "instrumented-native",
+      "gates": ["G2"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["T2-F27-03"],
+      "summary": "CAS base digest conflict: update A commits v2, stale update B expecting v1 rejected without overwrite; rebase onto v2 + re-evaluation succeeds."
+    },
+    {
+      "id": "Q16",
+      "lanes": ["L1", "L3"],
+      "default_lane": "instrumented-native",
+      "gates": ["G2"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["T2-F27-01", "T2-F27-04"],
+      "summary": "Installer crash/pause across staging, checkpoint, probation, commit + low-disk simulation: reconcile restores usable revision and preserves committed writes."
+    },
+    {
+      "id": "Q17",
+      "lanes": ["L3", "L4"],
+      "default_lane": "instrumented-native",
+      "gates": ["G2", "G3", "G6"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["T1-F28-01", "T2-F23-01"],
+      "summary": "Durable version pin across restart, deleted launcher recreation preserving AntropicInstallId, keep-data uninstall and same-publisher reinstall data recovery."
+    },
+    {
+      "id": "Q18",
+      "lanes": ["L3"],
+      "default_lane": "instrumented-native",
+      "gates": ["G2", "G6"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["T1-F28-02"],
+      "summary": "Checkpoint v2 DB, add synthetic edit, cancel restore (0 changes), confirm restore (rescue checkpoint retains later edit, restored DB passes integrity & pre-edit totals)."
+    },
+    {
+      "id": "Q19",
+      "lanes": ["L4", "L5"],
+      "default_lane": "sealed-macos",
+      "gates": ["G1", "G6"],
+      "external_prereqs": ["ANTROPIC_SECOND_MAC_SSH"],
+      "mapped_e2e_tcs": ["TC10", "T4-06"],
+      "summary": "Export app-only .deskpkg (0 canary leaks), reimport to clean DataRoot (0 rows, fresh grants, offline launch); L5 cross-Mac SSH transfer when provisioned else BLOCKED_ENV."
+    },
+    {
+      "id": "Q20",
+      "lanes": ["L3", "L5"],
+      "default_lane": "instrumented-native",
+      "gates": ["G6", "G8"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["T1-F29-01"],
+      "summary": "Export formula-safe CSV + clean source directory, canary-scan both (0 leaks), verify cargo check --locked --offline / source tree builds cleanly."
+    },
+    {
+      "id": "Q21",
+      "lanes": ["L5"],
+      "default_lane": "external-live",
+      "gates": ["G4"],
+      "external_prereqs": ["OPENAI_API_KEY", "GEMINI_API_KEY|GOOGLE_API_KEY"],
+      "mapped_e2e_tcs": ["T4-03"],
+      "summary": "Controlled Gemini/OpenAI protocol & routing checks via doubles + L5 live Gemini and OpenAI Studio generation/edit (BLOCKED_ENV if live keys unset)."
+    },
+    {
+      "id": "Q22",
+      "lanes": ["L5"],
+      "default_lane": "external-live",
+      "gates": ["G4"],
+      "external_prereqs": ["ollama_binary_or_local_weights"],
+      "mapped_e2e_tcs": ["T1-F26-01", "T3-36"],
+      "summary": "Controlled local Ollama outage fallback (manual guest works, 0 cloud fallback) + L5 pinned local Ollama weights benchmark (BLOCKED_ENV if ollama/weights missing)."
+    },
+    {
+      "id": "Q23",
+      "lanes": ["L2", "L5"],
+      "default_lane": "controlled-provider",
+      "gates": ["G1"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["T1-F21-01", "T2-F21-01"],
+      "summary": "In-app guest AI suggestion denied/canceled (0 calls, 0 writes) then authorized for 1 row (R06): exact allowed fields only, DB unchanged until explicit Accept."
+    },
+    {
+      "id": "Q24",
+      "lanes": ["L5"],
+      "default_lane": "external-live",
+      "gates": ["G3", "G8"],
+      "external_prereqs": ["Developer ID Application", "ANTROPIC_NOTARY_PROFILE", "ANTROPIC_CLEAN_MAC_SSH|ANTROPIC_CLEAN_MAC_VM"],
+      "mapped_e2e_tcs": ["TC09", "T4-01", "T4-10", "T4-11", "T4-12"],
+      "summary": "Controlled local host-upgrade registry/app/Keychain preservation rehearsal + L5 notarized/stapled DMG Gatekeeper on clean Mac (BLOCKED_ENV if certs/notary/clean Mac missing)."
+    },
+    {
+      "id": "Q25",
+      "lanes": ["L2", "L3"],
+      "default_lane": "controlled-provider",
+      "gates": ["G5"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["W1", "W2", "W3"],
+      "summary": "False-success mutation harness on disposable copy: Generate/Install/Rollback false-success handlers turn Q02, Q08, Q14 RED (FAIL), unmutated candidate turns GREEN (PASS)."
+    },
+    {
+      "id": "Q26",
+      "lanes": ["L2", "L3"],
+      "default_lane": "controlled-provider",
+      "gates": ["G7"],
+      "external_prereqs": [],
+      "mapped_e2e_tcs": ["T2-F06-01", "T2-F08-01"],
+      "summary": "Playwright WebKit Studio UI checks: 800x600 & 1024x768 hit-targets/clipping, keyboard navigation, axe-core 0 critical/serious, focus restoration, and mid-job screen-switch guard."
+    }
+  ]
+}

@@ -33,6 +33,8 @@ export type ReviewTableState = {
   allTotals?: TotalsInput;
   availableCategories: string[];
   activeCategory: string;
+  availableFilterValues?: string[];
+  activeFilterValue?: string;
   drafts: Map<string, RowDraft>;
   selectedRowIds: Set<string>;
   statusBanner: StatusBannerState;
@@ -267,7 +269,7 @@ export function mountReviewTable(
     void callbacks.onImportTable();
   };
   const onExportClick = () => {
-    void callbacks.onExportView(state.activeCategory);
+    void callbacks.onExportView(state.activeFilterValue ?? state.activeCategory);
   };
   const onAiSuggestClick = () => {
     if (callbacks.onAiSuggest) {
@@ -303,8 +305,13 @@ export function mountReviewTable(
     void callbacks.onSaveRow(row.id, row.revision, patch, createOperationId());
   }
 
-  function renderHeaderColumns(view: ViewSpec, showAi: boolean): void {
-    const colKey = `${showAi ? "ai:" : ""}${view.columns.join(",")}`;
+  function renderHeaderColumns(
+    view: ViewSpec,
+    showAi: boolean,
+    editableFields: Set<string>,
+  ): void {
+    const editableKey = Array.from(editableFields).sort().join(",");
+    const colKey = `${showAi ? "ai:" : ""}${view.columns.join(",")}|edit:${editableKey}`;
     if (colKey === renderedColumnsKey && showAi === renderedHasAi) {
       return;
     }
@@ -502,7 +509,7 @@ export function mountReviewTable(
 
     // Filter controls (only mounted in DOM when view.filter is defined)
     const hasFilter = view.filter !== undefined;
-    if (hasFilter) {
+    if (hasFilter && view.filter) {
       if (filterGroup.parentElement !== toolbar) {
         toolbar.prepend(filterGroup);
       }
@@ -510,26 +517,64 @@ export function mountReviewTable(
       filterSelect.disabled = Boolean(state.busy);
       clearFilterBtn.disabled = Boolean(state.busy);
 
-      const catSet = new Set<string>(state.availableCategories);
-      if (state.activeCategory.length > 0) {
-        catSet.add(state.activeCategory);
-      }
-      for (const r of state.rows) {
-        catSet.add(r.category);
-      }
-      const sortedCats = Array.from(catSet).sort((a, b) => a.localeCompare(b));
+      const filterField = view.filter.field;
+      const activeValue = state.activeFilterValue ?? state.activeCategory;
       filterSelect.replaceChildren();
       const allOpt = doc.createElement("option");
       allOpt.value = "";
       allOpt.textContent = "All";
       filterSelect.append(allOpt);
-      for (const cat of sortedCats) {
-        const opt = doc.createElement("option");
-        opt.value = cat;
-        opt.textContent = cat;
-        filterSelect.append(opt);
+
+      if (filterField === "status") {
+        filterLabel.htmlFor = "status-filter-select";
+        filterLabel.textContent = "Status";
+        filterSelect.id = "status-filter-select";
+        filterSelect.dataset.testid = "status-filter";
+        filterSelect.setAttribute("aria-label", "Filter by status");
+
+        const statusSpec = state.spec.fields.find((f) => f.id === "status");
+        const baseValues =
+          state.availableFilterValues && state.availableFilterValues.length > 0
+            ? state.availableFilterValues
+            : statusSpec?.type === "enum"
+              ? statusSpec.values
+              : ["new", "approved", "hold"];
+        for (const val of baseValues) {
+          const opt = doc.createElement("option");
+          opt.value = val;
+          opt.textContent =
+            val === "new"
+              ? "New"
+              : val === "approved"
+                ? "Approved"
+                : val === "hold"
+                  ? "Hold"
+                  : val;
+          filterSelect.append(opt);
+        }
+      } else {
+        filterLabel.htmlFor = "category-filter-select";
+        filterLabel.textContent = "Category";
+        filterSelect.id = "category-filter-select";
+        filterSelect.dataset.testid = "category-filter";
+        filterSelect.setAttribute("aria-label", "Filter by category");
+
+        const catSet = new Set<string>(state.availableFilterValues ?? state.availableCategories);
+        if (activeValue.length > 0) {
+          catSet.add(activeValue);
+        }
+        for (const r of state.rows) {
+          catSet.add(r.category);
+        }
+        const sortedCats = Array.from(catSet).sort((a, b) => a.localeCompare(b));
+        for (const cat of sortedCats) {
+          const opt = doc.createElement("option");
+          opt.value = cat;
+          opt.textContent = cat;
+          filterSelect.append(opt);
+        }
       }
-      filterSelect.value = state.activeCategory;
+      filterSelect.value = activeValue;
     } else if (filterGroup.parentElement === toolbar) {
       filterGroup.remove();
     }
@@ -636,7 +681,7 @@ export function mountReviewTable(
     }
 
     // Table columns & rows
-    renderHeaderColumns(view, showAi);
+    renderHeaderColumns(view, showAi, editableFields);
     const totalColumns = view.columns.length + (showAi ? 1 : 0) + 1;
 
     if (state.rows.length === 0) {

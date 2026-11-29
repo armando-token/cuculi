@@ -55,6 +55,7 @@ pub struct RouterErrorDetails {
     pub canceled: Option<bool>,
     pub reservation_held: Option<bool>,
     pub verification_status: Option<String>,
+    pub billed_usage: Option<crate::providers::RawUsageCounts>,
     pub message: String,
 }
 
@@ -73,6 +74,7 @@ impl RouterError {
             canceled: None,
             reservation_held: None,
             verification_status: None,
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -95,6 +97,7 @@ impl RouterError {
             canceled: None,
             reservation_held: None,
             verification_status: None,
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -109,6 +112,7 @@ impl RouterError {
             canceled: None,
             reservation_held: None,
             verification_status: None,
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -123,6 +127,7 @@ impl RouterError {
             canceled: None,
             reservation_held: None,
             verification_status: None,
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -137,6 +142,7 @@ impl RouterError {
             canceled: None,
             reservation_held: None,
             verification_status: None,
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -151,6 +157,7 @@ impl RouterError {
             canceled: Some(true),
             reservation_held: Some(true),
             verification_status: None,
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -165,6 +172,7 @@ impl RouterError {
             canceled: None,
             reservation_held: None,
             verification_status: Some("unverified".to_owned()),
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -179,6 +187,7 @@ impl RouterError {
             canceled: None,
             reservation_held: None,
             verification_status: Some("unverified".to_owned()),
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -190,6 +199,11 @@ impl RouterError {
 
     pub fn with_reason(mut self, r: impl Into<String>) -> Self {
         self.0.reason = Some(r.into());
+        self
+    }
+
+    pub fn with_billed_usage(mut self, usage: Option<crate::providers::RawUsageCounts>) -> Self {
+        self.0.billed_usage = usage;
         self
     }
 
@@ -248,9 +262,56 @@ impl From<antropic_storage::StorageError> for RouterError {
     }
 }
 
+fn desktop_reason_str(reason: antropic_contract::DesktopHostErrorReason) -> &'static str {
+    use antropic_contract::DesktopHostErrorReason as R;
+    match reason {
+        R::Offline => "OFFLINE",
+        R::UserDenied => "USER_DENIED",
+        R::ConsentExpired => "CONSENT_EXPIRED",
+        R::ModelMissing => "MODEL_MISSING",
+        R::CapabilityRevoked => "CAPABILITY_REVOKED",
+        R::QuotaExceeded => "QUOTA_EXCEEDED",
+        R::DiskFull => "DISK_FULL",
+        R::InvalidData => "INVALID_DATA",
+        R::ForbiddenAuthority => "FORBIDDEN_AUTHORITY",
+        R::UnsupportedVersion => "UNSUPPORTED_VERSION",
+    }
+}
+
 impl From<antropic_broker::BrokerError> for RouterError {
     fn from(err: antropic_broker::BrokerError) -> Self {
-        Self::validation(err.to_string())
+        use antropic_broker::BrokerError as B;
+        match err {
+            B::CapabilityUnavailable { reason, message } => Self(Box::new(RouterErrorDetails {
+                code: RouterErrorCode::CapabilityUnavailable,
+                retryable: false,
+                reason: Some(desktop_reason_str(reason).to_owned()),
+                error_category: Some("CAPABILITY_UNAVAILABLE".to_owned()),
+                disposition: Some("BLOCKED".to_owned()),
+                canceled: None,
+                reservation_held: None,
+                verification_status: None,
+                billed_usage: None,
+                message,
+            })),
+            B::BudgetInsufficient { reason, message } => {
+                Self::budget_insufficient(message).with_reason(desktop_reason_str(reason))
+            }
+            B::Storage {
+                retryable, message, ..
+            } => Self::storage(message).with_retryable(retryable),
+            B::OperationConflict { message } => Self::new(RouterErrorCode::CasConflict, message),
+            B::RevisionConflict { message, .. } => {
+                Self::new(RouterErrorCode::CasConflict, message).with_retryable(true)
+            }
+            B::Validation { reason, message } => {
+                Self::validation(message).with_reason(desktop_reason_str(reason))
+            }
+            B::ForbiddenAuthority { key } => {
+                Self::validation(format!("guest payload cannot supply authority key '{key}'"))
+                    .with_reason("FORBIDDEN_AUTHORITY")
+            }
+        }
     }
 }
 

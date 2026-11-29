@@ -13,7 +13,7 @@ pub mod sqlite_env;
 
 pub use app_db::{
     APP_DB_SCHEMA_VERSION, AppDatabase, AppTotalsSnapshot, MutationRecord, SeedRecord,
-    UpdateOutcome,
+    UpdateOutcome, prevalidate_seed_batch_at_path,
 };
 pub use backup::{
     BackupReceipt, BackupVerifyReport, RecoveryInspection, compute_records_content_digest,
@@ -22,10 +22,12 @@ pub use backup::{
 };
 pub use csv_io::{
     CsvColumnMapping, CsvExportReport, CsvImportReport, CsvPreview, MAX_CSV_CELL_BYTES,
-    MAX_CSV_FILE_BYTES, MAX_CSV_ROWS, export_app_view_csv, import_csv_to_app,
-    neutralize_csv_text_cell, preview_csv_file,
+    MAX_CSV_FILE_BYTES, MAX_CSV_ROWS, export_app_view_csv, export_app_view_csv_filtered,
+    import_csv_to_app, neutralize_csv_text_cell, preview_csv_file,
 };
-pub use cursor::{SortKey, decode_cursor, encode_cursor};
+pub use cursor::{
+    SortKey, decode_cursor, decode_cursor_filtered, encode_cursor, encode_cursor_filtered,
+};
 pub use error::StorageError;
 pub use locks::{
     InstallLockGuard, LockLeaseInfo, LockMode, acquire_cli_lease, inspect_lock, release_cli_lease,
@@ -36,11 +38,12 @@ pub use money::{
 };
 pub use paths::{DataRoot, validate_digest_hex, validate_safe_id};
 pub use registry::{
-    BudgetReservation, GrantRecord, GrantScopeState, InitAppParams, InstallRecord,
-    LocalOnlyPolicyRecord, PrivacyReceiptRecord, PublisherPinRecord, REGISTRY_SCHEMA_VERSION,
-    RecordedBackupReceipt, RegistryDb, TxJournalEntry, TxState, WindowSessionRecord,
-    capability_to_str, default_digest_hex, default_publisher_key_id, inspect_recovery_state,
-    parse_capability_str,
+    BehavioralVerdictRecord, BudgetReservation, GenerationJobRecord, GrantRecord, GrantScopeState,
+    InAppAiConfigRecord, InitAppParams, InstallRecord, LocalOnlyPolicyRecord, PrivacyReceiptRecord,
+    PublisherPinRecord, REGISTRY_SCHEMA_VERSION, RecordedBackupReceipt, RegistryDb,
+    StudioOpBeginOutcome, StudioOperationRecord, TxJournalEntry, TxState, ValidationReceiptRecord,
+    WindowSessionRecord, capability_to_str, default_digest_hex, default_publisher_key_id,
+    inspect_recovery_state, parse_capability_str,
 };
 pub use sqlite_env::{
     DEFAULT_BUSY_TIMEOUT_MS, EffectivePragmas, MIN_SQLITE_VERSION_NUMBER, SqliteBuildInfo,

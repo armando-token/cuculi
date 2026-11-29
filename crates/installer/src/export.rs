@@ -1,17 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
-use antropic_broker::{BrokerService, CanaryGuard, resolve_default_vault};
+use antropic_broker::{BrokerError, BrokerService, CanaryGuard, resolve_default_vault};
 use antropic_contract::{
-    PackageManifest, build_deskpkg, canonicalize_jcs_bytes, parse_and_validate_manifest,
-    parse_strict_json, read_and_verify_deskpkg_file, sha256_hex, validate_package_extension,
+    DesktopHostErrorReason, PackageManifest, build_deskpkg, canonicalize_jcs_bytes,
+    parse_and_validate_manifest, parse_strict_json, read_and_verify_deskpkg_file, sha256_hex,
+    validate_package_extension,
 };
 use antropic_storage::{AppDatabase, DataRoot, export_app_view_csv};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::db::InstallerRegistry;
 use crate::error::InstallerError;
@@ -37,6 +37,8 @@ pub struct PkgExportReport {
     pub canary_clean: bool,
     pub file_count: usize,
     pub release_digest: String,
+    pub archive_sha256: String,
+    pub members: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +49,8 @@ pub struct SourceExportReport {
     pub out_dir: PathBuf,
     pub canary_clean: bool,
     pub file_count: usize,
+    pub lockfile_sha256: String,
+    pub files: Vec<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -180,6 +184,8 @@ pub fn export_package(
             canary_clean: true,
             file_count: payload_files.len(),
             release_digest: active_digest.to_owned(),
+            archive_sha256: String::new(),
+            members: preview.files,
         });
     }
 
@@ -210,6 +216,13 @@ pub fn export_package(
         let (zip_buf, verified) = build_deskpkg(&manifest, &signing_key, &payload_files)?;
         (zip_buf, verified.release_digest, verified.files.len())
     };
+    let archive_sha256 = sha256_hex(&zip_bytes);
+    let mut members = vec![
+        "META-INF/publisher.pub".to_owned(),
+        "META-INF/signature.ed25519".to_owned(),
+        "manifest.json".to_owned(),
+    ];
+    members.extend(payload_files.keys().cloned());
 
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
@@ -231,7 +244,10 @@ pub fn export_package(
         f.sync_all()?;
     }
     // Verify written .deskpkg before finalizing
-    let _ = read_and_verify_deskpkg_file(&tmp_out)?;
+    if let Err(err) = read_and_verify_deskpkg_file(&tmp_out) {
+        let _ = fs::remove_file(&tmp_out);
+        return Err(err.into());
+    }
     fs::rename(&tmp_out, out_path)?;
 
     Ok(PkgExportReport {
@@ -242,6 +258,8 @@ pub fn export_package(
         canary_clean: true,
         file_count,
         release_digest,
+        archive_sha256,
+        members,
     })
 }
 
@@ -251,9 +269,33 @@ pub fn export_csv(
     out_path: &Path,
     category: Option<&str>,
 ) -> Result<antropic_contract::FilesExportViewResult, InstallerError> {
+    export_csv_filtered(
+        data_root,
+        install_id,
+        out_path,
+        category.map(|_| "category"),
+        category,
+    )
+}
+
+pub fn export_csv_filtered(
+    data_root: &DataRoot,
+    install_id: &str,
+    out_path: &Path,
+    filter_field: Option<&str>,
+    filter_value: Option<&str>,
+) -> Result<antropic_contract::FilesExportViewResult, InstallerError> {
     let broker = BrokerService::open(Some(data_root.root()))?;
     broker
-        .files_export(install_id, out_path, category, None, None, None)
+        .files_export_filtered(
+            install_id,
+            out_path,
+            filter_field,
+            filter_value,
+            None,
+            None,
+            None,
+        )
         .map_err(InstallerError::from)
 }
 
@@ -292,6 +334,21 @@ pub fn export_source(
     let (manifest, _): (PackageManifest, _) = parse_and_validate_manifest(&manifest_raw)?;
 
     let template_dir = resolve_template_source_export_dir()?;
+
+    if out_dir.exists() {
+        if !out_dir.is_dir() {
+            return Err(InstallerError::InvalidInput(format!(
+                "source export target '{}' exists and is not a directory",
+                out_dir.display()
+            )));
+        }
+        if fs::read_dir(out_dir)?.next().is_some() {
+            return Err(InstallerError::InvalidInput(format!(
+                "refusing to overwrite non-empty directory '{}'; choose a new folder name",
+                out_dir.display()
+            )));
+        }
+    }
 
     let parent_dir = out_dir.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent_dir)?;
@@ -355,22 +412,23 @@ pub fn export_source(
             "runtimeDeps": {},
             "pins": pins,
         });
-        fs::write(
-            lock_dir.join("export-lock.json"),
-            format!(
-                "{}\n",
-                serde_json::to_string_pretty(&lock_json)
-                    .map_err(|e| InstallerError::InvalidInput(e.to_string()))?
-            ),
-        )?;
+        let lockfile_bytes = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&lock_json)
+                .map_err(|e| InstallerError::InvalidInput(e.to_string()))?
+        );
+        let lockfile_sha256 = sha256_hex(lockfile_bytes.as_bytes());
+        fs::write(lock_dir.join("export-lock.json"), lockfile_bytes)?;
 
         // Canary scan across every text file in staged source export
         let (global_canaries, src_canaries) =
             collect_export_canaries(data_root, install_id, extra_canaries)?;
         let file_count = scan_dir_for_canaries(&stage_dir, &global_canaries, &src_canaries)?;
+        let mut files = Vec::new();
+        collect_relative_files(&stage_dir, &stage_dir, &mut files)?;
 
         if out_dir.exists() {
-            fs::remove_dir_all(out_dir)?;
+            fs::remove_dir(out_dir)?;
         }
         fs::rename(&stage_dir, out_dir)?;
 
@@ -380,6 +438,8 @@ pub fn export_source(
             out_dir: out_dir.to_path_buf(),
             canary_clean: true,
             file_count,
+            lockfile_sha256,
+            files,
         })
     })();
 
@@ -435,6 +495,8 @@ fn collect_export_canaries(
         loop {
             let page = app_db.records_list(&antropic_contract::RecordsListRequest {
                 category: None,
+                filter_field: None,
+                filter_value: None,
                 cursor,
                 limit: 500,
             })?;
@@ -452,6 +514,7 @@ fn collect_export_canaries(
                             src_set.insert(note_trimmed.to_owned());
                         }
                     }
+                    collect_partial_tokens(note_trimmed, &mut global_set, &mut src_set);
                 }
                 let id_trimmed = row.id.trim();
                 if !id_trimmed.is_empty() {
@@ -461,6 +524,16 @@ fn collect_export_canaries(
                     } else if id_trimmed.len() >= 6 && !is_boilerplate_token(id_trimmed) {
                         src_set.insert(id_trimmed.to_owned());
                     }
+                }
+                let cat_trimmed = row.category.trim();
+                if !cat_trimmed.is_empty() {
+                    if cat_trimmed.contains("CANARY")
+                        || (cat_trimmed.len() >= 10 && !is_boilerplate_token(cat_trimmed))
+                    {
+                        global_set.insert(cat_trimmed.to_owned());
+                        src_set.insert(cat_trimmed.to_owned());
+                    }
+                    collect_partial_tokens(cat_trimmed, &mut global_set, &mut src_set);
                 }
             }
             if page.next.is_none() {
@@ -532,6 +605,26 @@ fn copy_template_tree(src: &Path, dst: &Path) -> Result<(), InstallerError> {
     Ok(())
 }
 
+fn collect_relative_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<String>,
+) -> Result<(), InstallerError> {
+    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_relative_files(root, &p, out)?;
+        } else if p.is_file()
+            && let Ok(rel) = p.strip_prefix(root)
+        {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    Ok(())
+}
+
 pub fn resolve_template_source_export_dir() -> Result<PathBuf, InstallerError> {
     if let Some(env_dir) = std::env::var_os("ANTROPIC_TEMPLATE_SRC_DIR")
         && !env_dir.is_empty()
@@ -543,6 +636,13 @@ pub fn resolve_template_source_export_dir() -> Result<PathBuf, InstallerError> {
     }
 
     if let Ok(exe) = std::env::current_exe() {
+        if let Some(res_cand) = exe
+            .parent()
+            .map(|p| p.join("../Resources/templates/source-export"))
+            && res_cand.is_dir()
+        {
+            return Ok(res_cand);
+        }
         for anc in exe.ancestors() {
             let cand = anc.join("templates").join("source-export");
             if cand.is_dir() {
@@ -602,19 +702,42 @@ fn resolve_signing_key(key_arg: Option<&str>) -> Result<SigningKey, InstallerErr
         return Ok(SigningKey::from_bytes(&arr));
     }
 
-    // Check vault for stored author signing key, else derive deterministic local export key
+    // Resolve durable Ed25519 signing key from vault; fail closed on Keychain lock/denial.
     let vault = resolve_default_vault();
-    if let Ok(Some(hex_secret)) = vault.get_secret("antropic.author.ed25519", "default")
-        && hex_secret.trim().len() == 64
-        && let Ok(decoded) = hex::decode(hex_secret.trim())
-        && let Ok(arr) = <[u8; 32]>::try_from(decoded)
-    {
+    let existing = vault
+        .get_secret("antropic.author.ed25519", "default")
+        .map_err(|e| match e {
+            BrokerError::CapabilityUnavailable {
+                reason: DesktopHostErrorReason::UserDenied,
+                message,
+            } => InstallerError::KeychainLocked(message),
+            other => InstallerError::Broker(other),
+        })?;
+    if let Some(hex_secret) = existing {
+        let trimmed = hex_secret.trim();
+        let bytes = hex::decode(trimmed).map_err(|e| {
+            InstallerError::InvalidInput(format!("stored author signing key is invalid hex: {e}"))
+        })?;
+        let arr: [u8; 32] = bytes.try_into().map_err(|_| {
+            InstallerError::InvalidInput(
+                "stored author signing key must decode to 32 bytes".to_owned(),
+            )
+        })?;
         return Ok(SigningKey::from_bytes(&arr));
     }
 
-    let mut hasher = Sha256::new();
-    hasher.update(b"antropic-local-export-author-v1");
-    let seed: [u8; 32] = hasher.finalize().into();
+    let mut seed = [0u8; 32];
+    let mut urandom = File::open("/dev/urandom")?;
+    urandom.read_exact(&mut seed)?;
+    vault
+        .set_secret("antropic.author.ed25519", "default", &hex::encode(seed))
+        .map_err(|e| match e {
+            BrokerError::CapabilityUnavailable {
+                reason: DesktopHostErrorReason::UserDenied,
+                message,
+            } => InstallerError::KeychainLocked(message),
+            other => InstallerError::Broker(other),
+        })?;
     Ok(SigningKey::from_bytes(&seed))
 }
 
@@ -661,6 +784,28 @@ fn assemble_preserved_deskpkg_zip(
             .map_err(|e| InstallerError::InvalidInput(format!("zip finish error: {e}")))?;
     }
     Ok(cursor.into_inner())
+}
+
+fn collect_partial_tokens(
+    value: &str,
+    global_set: &mut BTreeSet<String>,
+    src_set: &mut BTreeSet<String>,
+) {
+    for raw in value.split_whitespace() {
+        let tok = raw.trim_matches(|c: char| {
+            matches!(
+                c,
+                ',' | ';' | '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}'
+            )
+        });
+        if tok.is_empty() {
+            continue;
+        }
+        if tok.contains("CANARY") || (tok.len() >= 10 && !is_boilerplate_token(tok)) {
+            global_set.insert(tok.to_owned());
+            src_set.insert(tok.to_owned());
+        }
+    }
 }
 
 fn is_boilerplate_token(token: &str) -> bool {

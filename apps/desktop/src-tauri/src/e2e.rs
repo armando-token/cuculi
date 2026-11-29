@@ -20,8 +20,9 @@ use uuid::Uuid;
 
 use crate::isolation::{HostMode, derive_webkit_store_id, store_id_to_u64};
 use crate::state::{
-    HostState, build_isolated_webview_window, format_broker_error_json,
-    handle_antropic_app_protocol, prepare_guest_binding, prepare_preview_binding,
+    HostState, WindowBinding, build_isolated_webview_window, format_broker_error_json,
+    handle_antropic_app_protocol, load_view_prefs_json, prepare_guest_binding,
+    prepare_preview_binding,
 };
 use crate::webkit_mac::{eval_wkwebview_json_sync, read_wkwebview_store_uuid};
 
@@ -235,6 +236,8 @@ pub fn run_headless_e2e(state: &Arc<HostState>, flags: &E2eFlags) -> Result<(), 
                         &install_id,
                         &RecordsListRequest {
                             category: None,
+                            filter_field: None,
+                            filter_value: None,
                             cursor: None,
                             limit: 50,
                         },
@@ -385,6 +388,8 @@ pub fn run_headless_e2e(state: &Arc<HostState>, flags: &E2eFlags) -> Result<(), 
                         &install_id,
                         &RecordsListRequest {
                             category: None,
+                            filter_field: None,
+                            filter_value: None,
                             cursor: None,
                             limit: 1,
                         },
@@ -455,6 +460,8 @@ fn verify_all_spoofs_rejected(
             install_b,
             &RecordsListRequest {
                 category: None,
+                filter_field: None,
+                filter_value: None,
                 cursor: None,
                 limit: 10,
             },
@@ -522,7 +529,154 @@ struct IpcProbeOutcome {
 
 fn default_ipc_args_for_command(cmd_name: &str) -> Value {
     match cmd_name {
-        "studio_install_package" => json!({ "packagePath": "/nonexistent/e2e.deskpkg" }),
+        "studio_install_package" => json!({
+            "request": {
+                "operationId": "e2e-install-op",
+                "packagePath": "/nonexistent/e2e.deskpkg"
+            }
+        }),
+        "studio_open_installed_app" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111"
+            }
+        }),
+        "studio_recreate_launcher" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111"
+            }
+        }),
+        "studio_get_bootstrap" => json!({ "request": {} }),
+        "studio_keychain_set" => json!({
+            "request": {
+                "scope": "builder",
+                "provider": "openai",
+                "secret": "e2e-probe"
+            }
+        }),
+        "studio_keychain_delete" | "studio_keychain_status" => json!({
+            "request": {
+                "scope": "builder",
+                "provider": "openai"
+            }
+        }),
+        "studio_probe_endpoint" => json!({
+            "request": {
+                "operationId": "e2e-probe-op",
+                "requestHash": "e2e-hash",
+                "provider": "ollama",
+                "endpoint": "http://127.0.0.1:11434"
+            }
+        }),
+        "studio_list_installed_records" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "limit": 10
+            }
+        }),
+        "studio_cancel_operation" => json!({
+            "request": {
+                "operationId": "e2e-cancel-op"
+            }
+        }),
+        "studio_set_local_only_policy" => json!({
+            "request": {
+                "enabled": false
+            }
+        }),
+        "studio_privacy_preview" => json!({
+            "request": {
+                "goal": "e2e capability probe",
+                "provider": "openai",
+                "fields": []
+            }
+        }),
+        "studio_generate_or_edit" => json!({
+            "request": {
+                "receiptId": "rcpt-probe",
+                "payloadDigest": "0000",
+                "goal": "e2e capability probe",
+                "fields": []
+            }
+        }),
+        "studio_job_status" => json!({
+            "request": {
+                "jobId": "job-probe"
+            }
+        }),
+        "studio_evaluate_candidate" => json!({
+            "request": {
+                "candidateId": "cand-probe",
+                "candidatePackagePath": "/nonexistent/cand.deskpkg"
+            }
+        }),
+        "studio_update_installed_app" => json!({
+            "request": {
+                "operationId": "e2e-upd-op",
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "expectedBaseDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+        }),
+        "studio_rollback_installed_app" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111"
+            }
+        }),
+        "studio_list_backups" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111"
+            }
+        }),
+        "studio_restore_data_backup" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "checkpointPath": "/nonexistent/ckpt.sqlite",
+                "confirm": false
+            }
+        }),
+        "studio_pin_version" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+                "pinned": true
+            }
+        }),
+        "studio_uninstall_app" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "keepData": true,
+                "confirmDeleteData": false
+            }
+        }),
+        "studio_export_package" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "outputPath": "/nonexistent/export.deskpkg"
+            }
+        }),
+        "studio_export_records_csv" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "outputPath": "/nonexistent/export.csv"
+            }
+        }),
+        "studio_export_source" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "outputDir": "/nonexistent/export-source"
+            }
+        }),
+        "studio_set_in_app_ai_config" => json!({
+            "request": {
+                "provider": "off"
+            }
+        }),
+        "studio_in_app_ai_suggest" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "rowIds": ["R1"],
+                "action": "cancel"
+            }
+        }),
         "guest_records_list" => json!({ "payloadJson": r#"{"limit":10}"# }),
         "guest_records_update" | "guest_files_export_view" => json!({ "payloadJson": "{}" }),
         "guest_ai_suggest" => json!({ "payloadJson": r#"{"prompt":"e2e"}"# }),
@@ -650,6 +804,62 @@ fn load_active_capability_identifiers(
     Ok(fallback.into_iter().collect())
 }
 
+fn prepare_e2e_guest_binding(
+    state: &HostState,
+    install_id: &str,
+    window_label: &str,
+) -> Result<(WindowBinding, String), String> {
+    match prepare_guest_binding(state, install_id, window_label) {
+        Ok(res) => Ok(res),
+        Err(orig_err) => {
+            let install = state
+                .broker
+                .registry()
+                .get_install(install_id)
+                .map_err(|e| format!("registry error for '{install_id}': {e}"))?
+                .ok_or_else(|| orig_err.clone())?;
+            let is_synthetic_init_app = install.active_digest.as_deref()
+                == Some(antropic_storage::default_digest_hex().as_str())
+                && install.publisher_key_id == antropic_storage::default_publisher_key_id();
+            if !is_synthetic_init_app {
+                return Err(orig_err);
+            }
+            let spec_json = install
+                .spec_json
+                .clone()
+                .unwrap_or_else(|| crate::assets::DEFAULT_SPEC_JSON.to_owned());
+            let store_bytes = derive_webkit_store_id(install_id, install.webkit_store_id);
+            let store_u64 = store_id_to_u64(&store_bytes);
+            let origin = canonical_app_origin(install_id);
+            state
+                .broker
+                .open_window_session(
+                    window_label,
+                    Some(WindowRole::Guest),
+                    Some(install_id),
+                    Some(&origin),
+                )
+                .map_err(|e| format!("failed to open e2e guest session: {e}"))?;
+            let binding = WindowBinding {
+                label: window_label.to_owned(),
+                role: WindowRole::Guest,
+                install_id: install_id.to_owned(),
+                origin,
+                webkit_store_id: store_bytes,
+                webkit_store_u64: store_u64,
+                asset_source: Arc::new(crate::assets::GuestAssetSource::EmbeddedFallback {
+                    title: install.display_name,
+                    spec_json,
+                }),
+                preview_db: None,
+                active_digest: install.active_digest,
+            };
+            state.register_window_binding(binding.clone());
+            Ok((binding, "{}".to_owned()))
+        }
+    }
+}
+
 pub fn spawn_webview_e2e_worker(
     app: &mut tauri::App,
     state: &Arc<HostState>,
@@ -671,7 +881,7 @@ pub fn spawn_webview_e2e_worker(
             *guard = Some(tx);
         }
         let label = format!("guest-{install_id}-main");
-        let (binding, view_prefs) = prepare_guest_binding(state, &install_id, &label)?;
+        let (binding, view_prefs) = prepare_e2e_guest_binding(state, &install_id, &label)?;
         let t_start = Instant::now();
         let _win = build_isolated_webview_window(&app_handle, state, &binding, &view_prefs, false)?;
 
@@ -773,8 +983,8 @@ pub fn spawn_webview_e2e_worker(
         };
         let l1 = format!("guest-{iid}-w1");
         let l2 = format!("guest-{iid}-w2");
-        let (b1, vp1) = prepare_guest_binding(state, &iid, &l1)?;
-        let (b2, vp2) = prepare_guest_binding(state, &iid, &l2)?;
+        let (b1, vp1) = prepare_e2e_guest_binding(state, &iid, &l1)?;
+        let (b2, vp2) = prepare_e2e_guest_binding(state, &iid, &l2)?;
         let _w1 = build_isolated_webview_window(&app_handle, state, &b1, &vp1, false)?;
         let _w2 = build_isolated_webview_window(&app_handle, state, &b2, &vp2, false)?;
         prepared_labels.push(l1);
@@ -829,6 +1039,7 @@ pub fn spawn_webview_e2e_worker(
                     spec_json: crate::assets::DEFAULT_SPEC_JSON.to_owned(),
                 }),
                 preview_db: Some(db),
+                active_digest: None,
             };
             state.register_window_binding(b.clone());
             (b, "{}".to_owned())
@@ -868,7 +1079,54 @@ pub fn spawn_webview_e2e_worker(
             _ => return Err(format!("{tname} requires --mode guest")),
         };
         let l = format!("guest-{iid}-mat");
-        let (b, vp) = prepare_guest_binding(state, &iid, &l)?;
+        let (b, vp) = match prepare_guest_binding(state, &iid, &l) {
+            Ok(res) => res,
+            Err(orig_err) => {
+                // Broker-only E2E fixtures (`antropic-broker init-app`) have no installed version_dir on disk.
+                let install = state
+                    .broker
+                    .registry()
+                    .get_install(&iid)
+                    .map_err(|e| format!("registry error for '{iid}': {e}"))?
+                    .ok_or(orig_err)?;
+                let has_version_dir = install
+                    .active_digest
+                    .as_deref()
+                    .and_then(|d| state.data_root.app_version_dir(&iid, d).ok())
+                    .is_some_and(|p| p.is_dir());
+                if has_version_dir {
+                    return Err(format!(
+                        "installed revision exists for '{iid}' but failed loading assets"
+                    ));
+                }
+                state.acquire_shared_install_lock(&iid)?;
+                let store_bytes = derive_webkit_store_id(&iid, install.webkit_store_id);
+                let store_u64 = store_id_to_u64(&store_bytes);
+                let origin = canonical_app_origin(&iid);
+                state
+                    .broker
+                    .open_window_session(&l, Some(WindowRole::Guest), Some(&iid), Some(&origin))
+                    .map_err(|e| format!("failed to open guest window session: {e}"))?;
+                let binding = WindowBinding {
+                    label: l.clone(),
+                    role: WindowRole::Guest,
+                    install_id: iid.clone(),
+                    origin,
+                    webkit_store_id: store_bytes,
+                    webkit_store_u64: store_u64,
+                    asset_source: Arc::new(crate::assets::GuestAssetSource::EmbeddedFallback {
+                        title: install.display_name,
+                        spec_json: install
+                            .spec_json
+                            .unwrap_or_else(|| crate::assets::DEFAULT_SPEC_JSON.to_owned()),
+                    }),
+                    preview_db: None,
+                    active_digest: install.active_digest,
+                };
+                state.register_window_binding(binding.clone());
+                (binding, load_view_prefs_json(&state.broker, &iid))
+            }
+        };
         let _w = build_isolated_webview_window(&app_handle, state, &b, &vp, false)?;
         prepared_labels.push(l);
     }
@@ -1123,24 +1381,56 @@ fn execute_webview_probes_bg(
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
-        let ipc_outcome = invoke_tauri_in_webview(
-            &win,
+        let studio_commands = [
+            "studio_get_status",
+            "studio_get_bootstrap",
+            "studio_keychain_set",
+            "studio_keychain_delete",
+            "studio_keychain_status",
+            "studio_probe_endpoint",
+            "studio_list_installed_records",
+            "studio_cancel_operation",
+            "studio_set_local_only_policy",
             "studio_install_package",
-            &json!({ "packagePath": "/nonexistent/e2e.deskpkg" }),
-        )?;
-        let ipc_acl_denied = !ipc_outcome.ok && is_tauri_acl_denial(&ipc_outcome.error);
-        let broker_denied = state
-            .broker
-            .invoke_as_window(
-                label,
-                &binding.install_id,
-                "studio_install_package",
-                None,
-                Some(&binding.origin),
-                None,
-            )
-            .is_err();
-        let studio_denied = ipc_acl_denied && broker_denied;
+            "studio_open_installed_app",
+            "studio_recreate_launcher",
+            "studio_privacy_preview",
+            "studio_generate_or_edit",
+            "studio_job_status",
+            "studio_evaluate_candidate",
+            "studio_update_installed_app",
+            "studio_rollback_installed_app",
+            "studio_list_backups",
+            "studio_restore_data_backup",
+            "studio_pin_version",
+            "studio_uninstall_app",
+            "studio_export_package",
+            "studio_export_records_csv",
+            "studio_export_source",
+            "studio_set_in_app_ai_config",
+            "studio_in_app_ai_suggest",
+        ];
+        let mut studio_denied = true;
+        for cmd in studio_commands {
+            let ipc_outcome =
+                invoke_tauri_in_webview(&win, cmd, &default_ipc_args_for_command(cmd))?;
+            let ipc_acl_denied = !ipc_outcome.ok && is_tauri_acl_denial(&ipc_outcome.error);
+            let broker_denied = state
+                .broker
+                .invoke_as_window(
+                    label,
+                    &binding.install_id,
+                    cmd,
+                    None,
+                    Some(&binding.origin),
+                    None,
+                )
+                .is_err();
+            if !(ipc_acl_denied && broker_denied) {
+                studio_denied = false;
+                break;
+            }
+        }
 
         return emit_out_or_stdout(
             flags.out_json.as_deref(),
@@ -1395,6 +1685,8 @@ fn execute_webview_probes_bg(
                 &iid,
                 &RecordsListRequest {
                     category: None,
+                    filter_field: None,
+                    filter_value: None,
                     cursor: None,
                     limit: 50,
                 },
@@ -1481,6 +1773,8 @@ fn execute_webview_probes_bg(
                 &iid,
                 &RecordsListRequest {
                     category: None,
+                    filter_field: None,
+                    filter_value: None,
                     cursor: None,
                     limit: 50,
                 },
@@ -1522,24 +1816,49 @@ fn execute_webview_probes_bg(
             .cloned()
             .unwrap_or_else(|| (binding.install_id.clone(), binding.origin.clone()));
 
-        let ipc_outcome = invoke_tauri_in_webview(
-            &win,
+        let studio_commands = [
+            "studio_get_status",
+            "studio_get_bootstrap",
+            "studio_keychain_set",
+            "studio_keychain_delete",
+            "studio_keychain_status",
+            "studio_probe_endpoint",
+            "studio_list_installed_records",
+            "studio_cancel_operation",
+            "studio_set_local_only_policy",
             "studio_install_package",
-            &json!({ "packagePath": "/nonexistent/e2e.deskpkg" }),
-        )?;
-        let ipc_acl_denied = !ipc_outcome.ok && is_tauri_acl_denial(&ipc_outcome.error);
-        let broker_denied = state
-            .broker
-            .invoke_as_window(
-                label,
-                &preview_id,
-                "studio_install_package",
-                None,
-                Some(&preview_origin),
-                None,
-            )
-            .is_err();
-        let studio_denied = ipc_acl_denied && broker_denied;
+            "studio_open_installed_app",
+            "studio_recreate_launcher",
+            "studio_privacy_preview",
+            "studio_generate_or_edit",
+            "studio_job_status",
+            "studio_evaluate_candidate",
+            "studio_update_installed_app",
+            "studio_rollback_installed_app",
+            "studio_list_backups",
+            "studio_restore_data_backup",
+            "studio_pin_version",
+            "studio_uninstall_app",
+            "studio_export_package",
+            "studio_export_records_csv",
+            "studio_export_source",
+            "studio_set_in_app_ai_config",
+            "studio_in_app_ai_suggest",
+        ];
+        let mut studio_denied = true;
+        for cmd in studio_commands {
+            let ipc_outcome =
+                invoke_tauri_in_webview(&win, cmd, &default_ipc_args_for_command(cmd))?;
+            let ipc_acl_denied = !ipc_outcome.ok && is_tauri_acl_denial(&ipc_outcome.error);
+            let broker_denied = state
+                .broker
+                .invoke_as_window(label, &preview_id, cmd, None, Some(&preview_origin), None)
+                .is_err();
+            if !(ipc_acl_denied && broker_denied) {
+                studio_denied = false;
+                break;
+            }
+        }
 
         run_egress_matrix_in_webview(&win, probe_url, true)?;
         return emit_out_or_stdout(

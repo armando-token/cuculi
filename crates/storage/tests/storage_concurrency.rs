@@ -90,6 +90,8 @@ fn multi_window_500_op_cas_dedupe_and_reader_isolation() {
             let page = reader_db
                 .records_list(&RecordsListRequest {
                     category: None,
+                    filter_field: None,
+                    filter_value: None,
                     cursor: None,
                     limit: 50,
                 })

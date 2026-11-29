@@ -24,6 +24,7 @@ JUNIT_REPORT=""
 KEEP_TMP=0
 REQUIRE_EXTERNAL_GATES=0
 LIST_ONLY=0
+Q_FILTER=""
 
 usage() {
   cat <<'EOF'
@@ -37,6 +38,7 @@ Options:
                                tier4_release_holdout|release_holdout)
   --feature <F01..F33>        Filter by feature ID(s), comma-separated
   --tc <TC01..TC12>           Filter by Megaplan executable spec ID(s), comma-separated
+  --q <Q01..Q26>              Dispatch Q-suite case(s) to eval/q_suite/run_q_suite.py
   --milestone <M1..M6>        Run cumulative tests expected at milestone M1..M6
   --json-report <path>        Write JSON summary report to <path>
   --junit-report <path>       Write JUnit XML report to <path>
@@ -61,6 +63,9 @@ while [[ $# -gt 0 ]]; do
     --tc)
       [[ $# -lt 2 ]] && { echo "Missing value for --tc" >&2; exit 2; }
       TC_FILTER="$2"; shift 2 ;;
+    --q)
+      [[ $# -lt 2 ]] && { echo "Missing value for --q" >&2; exit 2; }
+      Q_FILTER="$2"; shift 2 ;;
     --milestone)
       [[ $# -lt 2 ]] && { echo "Missing value for --milestone" >&2; exit 2; }
       MILESTONE_FILTER="$2"; shift 2 ;;
@@ -84,6 +89,17 @@ while [[ $# -gt 0 ]]; do
       exit 2 ;;
   esac
 done
+
+if [[ -n "${Q_FILTER}" ]]; then
+  q_args=(--case "${Q_FILTER}")
+  if [[ "${REQUIRE_EXTERNAL_GATES}" == "1" ]]; then
+    q_args+=(--require-external-gates)
+  fi
+  if [[ "${LIST_ONLY}" == "1" ]]; then
+    q_args=(--list)
+  fi
+  exec python3 -B "${CUCULI_ROOT}/eval/q_suite/run_q_suite.py" "${q_args[@]}"
+fi
 
 # Validate core harness runtime dependencies
 for dep in python3 node shasum; do

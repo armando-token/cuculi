@@ -97,7 +97,7 @@ pub fn preview_csv_file(
             let cell = raw_cell.trim();
             let h_lower = header.trim().to_ascii_lowercase();
             match h_lower.as_str() {
-                "amount" | "total" | "price" => {
+                "amount" | "amount_usd" | "amountusd" | "total" | "price" => {
                     if let Err(e) = parse_decimal_to_minor_units(cell) {
                         parsed
                             .errors
@@ -449,28 +449,82 @@ pub fn import_csv_to_app(
 
 pub fn export_app_view_csv(
     app_db: &AppDatabase,
-    mut out_file: File,
+    out_file: File,
     category: Option<&str>,
 ) -> Result<CsvExportReport, StorageError> {
+    export_app_view_csv_filtered(app_db, out_file, category.map(|_| "category"), category)
+}
+
+pub fn export_app_view_csv_filtered(
+    app_db: &AppDatabase,
+    mut out_file: File,
+    filter_field: Option<&str>,
+    filter_value: Option<&str>,
+) -> Result<CsvExportReport, StorageError> {
+    let resolved_filter = match (filter_field, filter_value) {
+        (None, None) => None,
+        (Some(f), Some(v)) => {
+            if v.is_empty() || v.len() > 256 {
+                return Err(StorageError::InvalidData(
+                    "export filterValue must be 1..=256 bytes".to_owned(),
+                ));
+            }
+            match f {
+                "category" => Some(("category", v)),
+                "status" => {
+                    if !matches!(v, "new" | "approved" | "hold") {
+                        return Err(StorageError::InvalidData(format!(
+                            "invalid export status filter '{v}'"
+                        )));
+                    }
+                    Some(("status", v))
+                }
+                other => {
+                    return Err(StorageError::InvalidData(format!(
+                        "unsupported export filterField '{other}'"
+                    )));
+                }
+            }
+        }
+        _ => {
+            return Err(StorageError::InvalidData(
+                "export filterField and filterValue must be provided together".to_owned(),
+            ));
+        }
+    };
+
     let conn = app_db.writer_lock()?;
     let mut rows_to_write: Vec<ExportRow> = Vec::new();
-    if let Some(cat) = category {
-        let mut stmt = conn.prepare(
-            "SELECT id, COALESCE(external_id, ''), category, amount_minor, currency, review_status, reviewer_note, revision
-             FROM records WHERE category = ?1 ORDER BY sort_order ASC, id ASC",
-        )?;
-        let mut qrows = stmt.query(params![cat])?;
-        while let Some(r) = qrows.next()? {
-            rows_to_write.push(extract_export_row(r)?);
+    match resolved_filter {
+        Some(("category", cat)) => {
+            let mut stmt = conn.prepare(
+                "SELECT id, COALESCE(external_id, ''), category, amount_minor, currency, review_status, reviewer_note, revision
+                 FROM records WHERE category = ?1 ORDER BY sort_order ASC, id ASC",
+            )?;
+            let mut qrows = stmt.query(params![cat])?;
+            while let Some(r) = qrows.next()? {
+                rows_to_write.push(extract_export_row(r)?);
+            }
         }
-    } else {
-        let mut stmt = conn.prepare(
-            "SELECT id, COALESCE(external_id, ''), category, amount_minor, currency, review_status, reviewer_note, revision
-             FROM records ORDER BY sort_order ASC, id ASC",
-        )?;
-        let mut qrows = stmt.query([])?;
-        while let Some(r) = qrows.next()? {
-            rows_to_write.push(extract_export_row(r)?);
+        Some(("status", st)) => {
+            let mut stmt = conn.prepare(
+                "SELECT id, COALESCE(external_id, ''), category, amount_minor, currency, review_status, reviewer_note, revision
+                 FROM records WHERE review_status = ?1 ORDER BY sort_order ASC, id ASC",
+            )?;
+            let mut qrows = stmt.query(params![st])?;
+            while let Some(r) = qrows.next()? {
+                rows_to_write.push(extract_export_row(r)?);
+            }
+        }
+        _ => {
+            let mut stmt = conn.prepare(
+                "SELECT id, COALESCE(external_id, ''), category, amount_minor, currency, review_status, reviewer_note, revision
+                 FROM records ORDER BY sort_order ASC, id ASC",
+            )?;
+            let mut qrows = stmt.query([])?;
+            while let Some(r) = qrows.next()? {
+                rows_to_write.push(extract_export_row(r)?);
+            }
         }
     }
     drop(conn);
@@ -844,7 +898,10 @@ fn resolve_mapping(
         m.amount_minor_column.as_deref(),
         &["amount_minor", "amountminor"],
     )?;
-    let amount_idx = find_col(m.amount_column.as_deref(), &["amount", "total", "price"])?;
+    let amount_idx = find_col(
+        m.amount_column.as_deref(),
+        &["amount", "amount_usd", "amountusd", "total", "price"],
+    )?;
     let currency_idx = find_col(m.currency_column.as_deref(), &["currency", "curr"])?;
     let status_idx = find_col(
         m.status_column.as_deref(),

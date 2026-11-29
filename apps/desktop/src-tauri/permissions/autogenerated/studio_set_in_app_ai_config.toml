@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-studio-set-in-app-ai-config"
+description = "Enables the studio_set_in_app_ai_config command without any pre-configured scope."
+commands.allow = ["studio_set_in_app_ai_config"]
+
+[[permission]]
+identifier = "deny-studio-set-in-app-ai-config"
+description = "Denies the studio_set_in_app_ai_config command without any pre-configured scope."
+commands.deny = ["studio_set_in_app_ai_config"]

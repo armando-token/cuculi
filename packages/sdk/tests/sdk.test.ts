@@ -230,7 +230,10 @@ describe("@antropic/sdk DesktopHostV1 contract & runtime validation", () => {
     }
     expect(() => parseMinorUnits(10.5)).toThrow(DesktopHostValidationError);
 
-    for (const req of doc.validRequests.recordsList) validateRecordsListRequest(req);
+    for (const req of doc.validRequests.recordsList) {
+      const validated = validateRecordsListRequest(req);
+      expect(validated.limit).toBeGreaterThan(0);
+    }
     for (const c of doc.invalidRequests.recordsList) {
       expect(() => validateRecordsListRequest(c.payload), c.name).toThrow(
         DesktopHostValidationError,

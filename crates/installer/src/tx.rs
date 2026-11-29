@@ -29,8 +29,8 @@ use crate::preflight::{
 };
 use crate::reconcile::format_tx_journal_entry;
 use crate::recovery::{
-    LauncherBundleOutcome, create_app_bundle_for_install, default_applications_dir,
-    write_atomic_bytes,
+    AppBundleOptions, LauncherBundleOutcome, create_app_bundle_with_options,
+    default_applications_dir, write_atomic_bytes,
 };
 use crate::retention::check_storage_ceiling;
 use crate::trust::{TrustDecision, TrustOptions, resolve_install_trust, resolve_update_trust};
@@ -90,6 +90,7 @@ pub struct InstallOutcome {
     pub committed_cas: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_pending_capabilities: Option<Vec<String>>,
+    pub mutation_watermark: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +100,7 @@ pub struct InstallRequest {
     pub display_name: Option<String>,
     pub applications_dir: Option<PathBuf>,
     pub verdict_path: Option<PathBuf>,
+    pub expected_base_digest: Option<String>,
     pub capabilities_csv: Option<String>,
     pub approve: bool,
     pub reject: bool,
@@ -119,6 +121,8 @@ pub struct InstallRequest {
 pub struct UpdateRequest {
     pub install_id: String,
     pub package_path: PathBuf,
+    pub expected_base_digest: Option<String>,
+    pub verdict_path: Option<PathBuf>,
     pub approve: bool,
     pub deny_new_caps: bool,
     pub rotation_proof_path: Option<PathBuf>,
@@ -190,6 +194,12 @@ pub fn install_package(
     req: &InstallRequest,
 ) -> Result<InstallOutcome, InstallerError> {
     let _ = req.offline;
+    #[cfg(all(not(debug_assertions), not(feature = "e2e"), not(test)))]
+    if req.simulate_free_bytes.is_some() || req.pause_at_state.is_some() {
+        return Err(InstallerError::InvalidInput(
+            "simulation and pause_at_state flags are disabled in release builds".to_owned(),
+        ));
+    }
     if req.reject {
         return Err(InstallerError::UserRejected(
             "user rejected package import".to_owned(),
@@ -217,14 +227,21 @@ pub fn install_package(
         },
     )?;
 
+    let is_rebind_decision = matches!(trust, TrustDecision::RebindRetained { .. });
     match trust {
         TrustDecision::SamePublisherUpdate { install_id, .. } => {
+            let prev_launcher_path = reg
+                .get_install(&install_id)?
+                .and_then(|i| i.launcher_path)
+                .map(PathBuf::from);
             let upd = update_package(
                 data_root,
                 reg,
                 &UpdateRequest {
                     install_id: install_id.clone(),
                     package_path: req.package_path.clone(),
+                    expected_base_digest: req.expected_base_digest.clone(),
+                    verdict_path: req.verdict_path.clone(),
                     approve: req.approve || !req.non_interactive,
                     deny_new_caps: false,
                     rotation_proof_path: req.rotation_proof_path.clone(),
@@ -239,30 +256,22 @@ pub fn install_package(
                     host_version: req.host_version.clone(),
                 },
             )?;
-            let apps_dir = match req.applications_dir {
-                Some(ref p) => p.clone(),
-                None => default_applications_dir()?,
-            };
             let inst = reg.get_install(&install_id)?;
             let name = inst
                 .as_ref()
                 .map(|i| i.display_name.clone())
                 .unwrap_or_else(|| verified.manifest.name.clone());
-            let launcher_outcome = create_app_bundle_for_install(
-                &apps_dir,
-                &install_id,
-                &name,
-                req.launcher_bin.as_deref(),
-            )?;
-            let (launcher_bundle_path, build_classification, fallback_mode) = match launcher_outcome
-            {
-                LauncherBundleOutcome::Created(p) => (Some(p), None, None),
-                LauncherBundleOutcome::FallbackOpenInRuntime => (
-                    None,
-                    Some("internal preview".to_owned()),
-                    Some("open-in-runtime".to_owned()),
-                ),
-            };
+            let (launcher_bundle_path, build_classification, fallback_mode) =
+                project_launcher_after_commit(
+                    data_root,
+                    reg,
+                    &install_id,
+                    &name,
+                    prev_launcher_path.as_deref(),
+                    req.applications_dir.as_deref(),
+                    req.launcher_bin.as_deref(),
+                    req.host_bin.as_deref(),
+                );
             Ok(InstallOutcome {
                 is_same_publisher_update: true,
                 launcher_bundle_path,
@@ -272,12 +281,18 @@ pub fn install_package(
             })
         }
         TrustDecision::KeyRotatedUpdate { install_id, .. } => {
+            let prev_launcher_path = reg
+                .get_install(&install_id)?
+                .and_then(|i| i.launcher_path)
+                .map(PathBuf::from);
             let upd = update_package(
                 data_root,
                 reg,
                 &UpdateRequest {
                     install_id: install_id.clone(),
                     package_path: req.package_path.clone(),
+                    expected_base_digest: req.expected_base_digest.clone(),
+                    verdict_path: req.verdict_path.clone(),
                     approve: req.approve || !req.non_interactive,
                     deny_new_caps: false,
                     rotation_proof_path: req.rotation_proof_path.clone(),
@@ -292,8 +307,27 @@ pub fn install_package(
                     host_version: req.host_version.clone(),
                 },
             )?;
+            let inst = reg.get_install(&install_id)?;
+            let name = inst
+                .as_ref()
+                .map(|i| i.display_name.clone())
+                .unwrap_or_else(|| verified.manifest.name.clone());
+            let (launcher_bundle_path, build_classification, fallback_mode) =
+                project_launcher_after_commit(
+                    data_root,
+                    reg,
+                    &install_id,
+                    &name,
+                    prev_launcher_path.as_deref(),
+                    req.applications_dir.as_deref(),
+                    req.launcher_bin.as_deref(),
+                    req.host_bin.as_deref(),
+                );
             Ok(InstallOutcome {
                 is_same_publisher_update: true,
+                launcher_bundle_path,
+                build_classification,
+                fallback_mode,
                 ..upd
             })
         }
@@ -301,7 +335,7 @@ pub fn install_package(
         | TrustDecision::RebindRetained { install_id }
         | TrustDecision::ForkedNewInstall { install_id } => {
             let is_fork = req.fork;
-            let is_rebind = req.rebind_retained_data;
+            let is_rebind = req.rebind_retained_data || is_rebind_decision;
             let parsed_caps_override = parse_caps_override(req.capabilities_csv.as_deref())?;
             execute_fresh_install(
                 data_root,
@@ -509,24 +543,21 @@ fn execute_fresh_install(
             ));
         }
 
-        let apps_dir = match req.applications_dir {
-            Some(ref p) => p.clone(),
-            None => default_applications_dir()?,
-        };
-        let launcher_outcome = create_app_bundle_for_install(
-            &apps_dir,
-            install_id,
-            &display_name,
-            req.launcher_bin.as_deref(),
-        )?;
-        let (launcher_bundle_path, build_classification, fallback_mode) = match launcher_outcome {
-            LauncherBundleOutcome::Created(p) => (Some(p), None, None),
-            LauncherBundleOutcome::FallbackOpenInRuntime => (
-                None,
-                Some("internal preview".to_owned()),
-                Some("open-in-runtime".to_owned()),
-            ),
-        };
+        let existing_launcher_path = reg
+            .get_install(install_id)?
+            .and_then(|i| i.launcher_path)
+            .map(PathBuf::from);
+        let (launcher_bundle_path, build_classification, fallback_mode) =
+            project_launcher_after_commit(
+                data_root,
+                reg,
+                install_id,
+                &display_name,
+                existing_launcher_path.as_deref(),
+                req.applications_dir.as_deref(),
+                req.launcher_bin.as_deref(),
+                req.host_bin.as_deref(),
+            );
 
         Ok(InstallOutcome {
             ok: true,
@@ -545,6 +576,7 @@ fn execute_fresh_install(
             probation,
             committed_cas: true,
             new_pending_capabilities: None,
+            mutation_watermark: Some(snap.mutation_watermark),
         })
     })();
 
@@ -552,6 +584,20 @@ fn execute_fresh_install(
         && !matches!(err, InstallerError::PausedAtState(_))
         && !states_visited.iter().any(|s| s == "COMMITTED")
     {
+        if !states_visited.is_empty() {
+            let _ = reg.upsert_tx_journal(&format_tx_journal_entry(
+                &txn_id,
+                install_id,
+                TxState::Aborted,
+                None,
+                &verified.release_digest,
+                None,
+                None,
+                None,
+                None,
+                Some(&err.to_string()),
+            ));
+        }
         let _ = fs::remove_dir_all(&staging_dir);
         let _ = reg.delete_incomplete_install(install_id);
         if !is_rebind
@@ -566,14 +612,88 @@ fn execute_fresh_install(
     res
 }
 
+#[allow(clippy::too_many_arguments)]
+fn project_launcher_after_commit(
+    data_root: &DataRoot,
+    reg: &InstallerRegistry,
+    install_id: &str,
+    display_name: &str,
+    existing_launcher_path: Option<&Path>,
+    req_apps_dir: Option<&Path>,
+    req_launcher_bin: Option<&Path>,
+    req_host_bin: Option<&Path>,
+) -> (Option<PathBuf>, Option<String>, Option<String>) {
+    let apps_dir = match req_apps_dir {
+        Some(p) => p.to_path_buf(),
+        None => match default_applications_dir() {
+            Ok(p) => p,
+            Err(_) => {
+                let _ = reg.registry().set_launcher_path(install_id, None);
+                return (
+                    None,
+                    Some("internal preview".to_owned()),
+                    Some("open-in-runtime".to_owned()),
+                );
+            }
+        },
+    };
+    let outcome = create_app_bundle_with_options(
+        &apps_dir,
+        install_id,
+        display_name,
+        &AppBundleOptions {
+            explicit_launcher_bin: req_launcher_bin,
+            data_root: Some(data_root.root()),
+            host_bin: req_host_bin,
+            icon_icns_bytes: None,
+            existing_launcher_path,
+            ..AppBundleOptions::default()
+        },
+    );
+    match outcome {
+        Ok(LauncherBundleOutcome::Created(p)) => {
+            let _ = reg
+                .registry()
+                .set_launcher_path(install_id, Some(&p.to_string_lossy()));
+            (Some(p), None, None)
+        }
+        Ok(LauncherBundleOutcome::FallbackOpenInRuntime) | Err(_) => {
+            let _ = reg.registry().set_launcher_path(install_id, None);
+            (
+                None,
+                Some("internal preview".to_owned()),
+                Some("open-in-runtime".to_owned()),
+            )
+        }
+    }
+}
+
 pub fn update_package(
     data_root: &DataRoot,
     reg: &InstallerRegistry,
     req: &UpdateRequest,
 ) -> Result<InstallOutcome, InstallerError> {
+    #[cfg(all(not(debug_assertions), not(feature = "e2e"), not(test)))]
+    if req.pause_at_state.is_some()
+        || req.simulate_open_window
+        || req.simulate_incompatible_migration
+        || req.simulate_free_bytes_shortfall.is_some()
+    {
+        return Err(InstallerError::InvalidInput(
+            "simulation and pause_at_state flags are disabled in release builds".to_owned(),
+        ));
+    }
     let verified = read_and_verify_deskpkg_file(&req.package_path)?;
+    check_verdict_if_present(req.verdict_path.as_deref(), &verified)?;
     let host_ver = req.host_version.as_deref().unwrap_or(DEFAULT_HOST_VERSION);
     check_host_compatibility(&verified.manifest, host_ver)?;
+
+    let expected_base = req
+        .expected_base_digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.strip_prefix("sha256:").unwrap_or(s));
 
     // Check blocked_digests BEFORE starting transaction
     if let Some(blocked) = reg.is_digest_blocked(&req.install_id, &verified.release_digest)? {
@@ -609,6 +729,14 @@ pub fn update_package(
         }
     };
 
+    if let Some(exp) = expected_base
+        && old_digest != exp
+    {
+        return Err(InstallerError::CasConflict(format!(
+            "CAS_CONFLICT: active_digest '{old_digest}' != expected_base_digest '{exp}'"
+        )));
+    }
+
     // Idempotent coalesce when target release digest is already active and no test/override flags are set
     if old_digest == verified.release_digest
         && rotation_rec.is_none()
@@ -620,6 +748,18 @@ pub fn update_package(
         && !req.deny_new_caps
     {
         let epoch = reg.registry().get_grant_epoch(&req.install_id)?;
+        let mutation_watermark = if data_root
+            .app_db_path(&req.install_id)
+            .is_ok_and(|p| p.exists())
+        {
+            Some(
+                AppDatabase::open(data_root, &req.install_id)?
+                    .compute_totals_snapshot()?
+                    .mutation_watermark,
+            )
+        } else {
+            Some(0)
+        };
         return Ok(InstallOutcome {
             ok: true,
             install_id: req.install_id.clone(),
@@ -641,6 +781,7 @@ pub fn update_package(
             },
             committed_cas: false,
             new_pending_capabilities: None,
+            mutation_watermark,
         });
     }
 
@@ -726,6 +867,17 @@ pub fn update_package(
         )?;
         lock_guard = Some(lock);
         maybe_pause_for_kill(req.pause_at_state.as_deref(), "WAITING_FOR_CLOSE")?;
+
+        // Re-verify active digest under ExclusiveMaintenance lock BEFORE checkpointing or materializing
+        let locked_install = reg.get_install(&req.install_id)?.ok_or_else(|| {
+            InstallerError::NotFound(format!("install '{}' not found", req.install_id))
+        })?;
+        let locked_active = locked_install.active_digest.as_deref().unwrap_or("");
+        if locked_active != old_digest || expected_base.is_some_and(|exp| locked_active != exp) {
+            return Err(InstallerError::CasConflict(format!(
+                "CAS_CONFLICT: active_digest '{locked_active}' changed concurrently (expected '{old_digest}')"
+            )));
+        }
 
         // 3. CHECKPOINTED (Preflight space + storage ceiling + Online Backup)
         let _space = check_free_space(
@@ -883,6 +1035,7 @@ pub fn update_package(
             } else {
                 Some(new_pending_caps)
             },
+            mutation_watermark: Some(post_snap.mutation_watermark),
         })
     })();
 
@@ -963,6 +1116,7 @@ pub fn sign_and_install_dir(
             display_name: display_name.map(str::to_owned),
             applications_dir: applications_dir.map(Path::to_path_buf),
             verdict_path: None,
+            expected_base_digest: None,
             capabilities_csv: None,
             approve: true,
             reject: false,
@@ -1049,6 +1203,10 @@ fn run_probation_checks(
             )));
         }
         let start = Instant::now();
+        // `--health-check-exit` is intentionally `#[cfg(feature = "e2e")]`-only on
+        // `antropic-desktop` so the sealed release CLI stays minimal; Studio passes
+        // `host_bin: None` after `studio_evaluate_candidate_core`, while CLI/E2E
+        // probation passes an e2e-enabled host binary.
         let output = Command::new(host)
             .args([
                 "--mode",
@@ -1111,11 +1269,29 @@ fn check_verdict_if_present(
             digest, verified.release_digest
         )));
     }
-    if let Some(accepted) = val.get("accepted").and_then(|v| v.as_bool())
-        && !accepted
-    {
+    let accepted = val
+        .get("accepted")
+        .and_then(|v| v.as_bool())
+        .ok_or_else(|| {
+            InstallerError::UserRejected("preview verdict missing accepted=true".to_owned())
+        })?;
+    if !accepted {
         return Err(InstallerError::UserRejected(
             "preview verdict marked accepted=false".to_owned(),
+        ));
+    }
+    if let Some(disp) = val.get("disposition").and_then(|v| v.as_str())
+        && disp != "ACCEPTED"
+    {
+        return Err(InstallerError::UserRejected(format!(
+            "behavioral verdict disposition '{disp}' is not ACCEPTED"
+        )));
+    }
+    if let Some(rev) = val.get("evaluatorRevision")
+        && rev.as_str().is_none_or(|s| s.trim().is_empty())
+    {
+        return Err(InstallerError::InvalidInput(
+            "behavioral verdict evaluatorRevision must be non-empty".to_owned(),
         ));
     }
     Ok(())

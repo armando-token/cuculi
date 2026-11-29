@@ -13,21 +13,30 @@ Subcommands:
 """
 
 import argparse
+import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
+import urllib.parse
 import zipfile
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 APP_SCHEMA_REQUIRED: Dict[str, List[str]] = {
+    "schema_meta": [
+        "key",
+        "value",
+    ],
     "records": [
         "id",
         "external_id",
+        "batch_id",
+        "sort_order",
         "source_fields_json",
         "category",
         "amount_minor",
@@ -57,6 +66,7 @@ APP_SCHEMA_REQUIRED: Dict[str, List[str]] = {
     "view_prefs": [
         "key",
         "value_json",
+        "updated_at",
     ],
 }
 
@@ -72,23 +82,113 @@ REGISTRY_TABLES_REQUIRED: List[str] = [
     "budget_ledger",
     "local_only_policy",
     "privacy_receipts",
+    "window_sessions",
+    "backup_receipts",
+    "validation_receipts",
+    "session_leases",
+    "repair_jobs",
+    "studio_operations",
+    "behavioral_verdicts",
+    "generation_jobs",
+    "in_app_ai_config",
 ]
 
+REGISTRY_COLUMNS_REQUIRED: Dict[str, List[str]] = {
+    "installs": ["install_id", "app_id", "display_name", "publisher_key_id", "active_digest", "launcher_path"],
+    "privacy_receipts": ["receipt_id", "grant_epoch", "payload_text"],
+}
 
-def _connect(db_path: str) -> sqlite3.Connection:
-    if not os.path.exists(db_path):
+
+class _ReadOnlySnapshotConnection:
+    """Wrapper ensuring disposable WAL+DB snapshot temp dir is cleaned up on close()."""
+
+    def __init__(self, con: sqlite3.Connection, tmp_dir: tempfile.TemporaryDirectory, mode: str) -> None:
+        self._con = con
+        self._tmp_dir = tmp_dir
+        self.observer_open_mode = mode
+
+    def execute(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        return self._con.execute(*args, **kwargs)
+
+    def cursor(self) -> sqlite3.Cursor:
+        return self._con.cursor()
+
+    def close(self) -> None:
+        try:
+            self._con.close()
+        finally:
+            self._tmp_dir.cleanup()
+
+    def __enter__(self) -> "_ReadOnlySnapshotConnection":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.close()
+
+
+def _connect(db_path: str) -> Any:
+    abs_path = os.path.abspath(db_path)
+    if not os.path.exists(abs_path):
         raise FileNotFoundError(f"Database file does not exist: {db_path}")
-    con = sqlite3.connect(db_path, timeout=5.0)
-    return con
+    # Strict read-only WAL-aware URI (never immutable=1, never RW on source DB)
+    uri = f"file:{urllib.parse.quote(abs_path)}?mode=ro"
+    con = sqlite3.connect(uri, uri=True, timeout=5.0)
+    try:
+        con.execute("PRAGMA query_only = ON;")
+        con.execute("PRAGMA busy_timeout = 5000;")
+        con.execute("PRAGMA journal_mode;").fetchone()
+        return con
+    except sqlite3.OperationalError as exc:
+        con.close()
+        if "unable to open database file" not in str(exc).lower():
+            raise
+        # SQLite refuses ?mode=ro on a WAL-mode DB when no writer holds -shm on disk.
+        # Copy main DB + any -wal/-shm sidecars to a disposable dir (never mutating source, never immutable=1).
+        tmp_dir = tempfile.TemporaryDirectory(prefix="ro_wal_snap_")
+        try:
+            snap_db = os.path.join(tmp_dir.name, os.path.basename(abs_path))
+            shutil.copy2(abs_path, snap_db)
+            for suffix in ("-wal", "-shm"):
+                side = abs_path + suffix
+                if os.path.exists(side):
+                    shutil.copy2(side, snap_db + suffix)
+            snap_con = sqlite3.connect(snap_db, timeout=5.0)
+            snap_con.execute("PRAGMA query_only = ON;")
+            snap_con.execute("PRAGMA busy_timeout = 5000;")
+            return _ReadOnlySnapshotConnection(snap_con, tmp_dir, "ro-wal-snapshot")
+        except Exception:
+            tmp_dir.cleanup()
+            raise
 
 
-def _compute_totals(con: sqlite3.Connection, category: Optional[str] = None) -> Tuple[int, Dict[str, int]]:
+def _compute_totals(
+    con: sqlite3.Connection,
+    category: Optional[str] = None,
+    filter_field: Optional[str] = None,
+    filter_value: Optional[str] = None,
+) -> Tuple[int, Dict[str, int]]:
     cur = con.cursor()
-    if category is not None:
-        rows = cur.execute(
-            "SELECT amount_minor, currency FROM records WHERE category = ?",
-            (category,),
-        ).fetchall()
+    effective_field = filter_field
+    effective_value = filter_value
+    if effective_field is None and category is not None:
+        effective_field = "category"
+        effective_value = category
+
+    if effective_field is not None:
+        if effective_value is None:
+            raise ValueError("--filter-value is required when --filter-field is specified")
+        if effective_field == "category":
+            rows = cur.execute(
+                "SELECT amount_minor, currency FROM records WHERE category = ?",
+                (effective_value,),
+            ).fetchall()
+        elif effective_field == "status":
+            rows = cur.execute(
+                "SELECT amount_minor, currency FROM records WHERE review_status = ?",
+                (effective_value,),
+            ).fetchall()
+        else:
+            raise ValueError(f"Unsupported filter_field: {effective_field!r} (expected 'category' or 'status')")
     else:
         rows = cur.execute("SELECT amount_minor, currency FROM records").fetchall()
 
@@ -195,6 +295,9 @@ def cmd_verify_schema(args: argparse.Namespace) -> int:
                 else:
                     cols = [r[1] for r in con.execute(f"PRAGMA table_info({tbl})").fetchall()]
                     checked[tbl] = cols
+                    for c in REGISTRY_COLUMNS_REQUIRED.get(tbl, []):
+                        if c not in cols:
+                            errors.append(f"Registry table {tbl} missing column: {c}")
         else:
             errors.append(f"Unknown schema kind: {args.kind}")
 
@@ -215,14 +318,20 @@ def cmd_verify_schema(args: argparse.Namespace) -> int:
 def cmd_verify_totals(args: argparse.Namespace) -> int:
     con = _connect(args.db)
     try:
-        count, by_currency = _compute_totals(con, category=args.category)
+        filter_field = getattr(args, "filter_field", None)
+        filter_value = getattr(args, "filter_value", None)
+        count, by_currency = _compute_totals(
+            con,
+            category=args.category,
+            filter_field=filter_field,
+            filter_value=filter_value,
+        )
         errors = []
         if args.expected_count is not None and count != args.expected_count:
             errors.append(f"Count mismatch: expected {args.expected_count}, got {count}")
 
         if args.expected_minor_by_currency:
             expected_map = {k: int(v) for k, v in json.loads(args.expected_minor_by_currency).items()}
-            # Normalize zero-only differences only if explicitly present
             if by_currency != expected_map:
                 errors.append(
                     f"Currency minor totals mismatch: expected {expected_map}, got {by_currency}"
@@ -231,6 +340,8 @@ def cmd_verify_totals(args: argparse.Namespace) -> int:
         out = {
             "db": args.db,
             "category": args.category,
+            "filter_field": filter_field or ("category" if args.category is not None else None),
+            "filter_value": filter_value if filter_field is not None else args.category,
             "count": count,
             "minor_by_currency": {k: str(v) for k, v in by_currency.items()},
             "ok": len(errors) == 0,
@@ -247,14 +358,18 @@ def _max_mutation_seq(con: sqlite3.Connection) -> Optional[int]:
     return int(row[0]) if row and row[0] is not None else None
 
 
-def _get_record_note(con: sqlite3.Connection, record_id: str) -> Optional[Tuple[str, int]]:
+def _note_sha256(note: str) -> str:
+    return hashlib.sha256(note.encode("utf-8")).hexdigest()
+
+
+def _get_record_note(con: sqlite3.Connection, record_id: str) -> Optional[Tuple[str, Optional[str], str, int]]:
     row = con.execute(
-        "SELECT reviewer_note, revision FROM records WHERE id = ?",
+        "SELECT id, external_id, reviewer_note, revision FROM records WHERE id = ?1 OR external_id = ?1 LIMIT 1",
         (record_id,),
     ).fetchone()
     if not row:
         return None
-    return (str(row[0] or ""), int(row[1]))
+    return (str(row[0]), str(row[1]) if row[1] is not None else None, str(row[2] or ""), int(row[3]))
 
 
 def cmd_verify_backup(args: argparse.Namespace) -> int:
@@ -298,17 +413,17 @@ def cmd_verify_backup(args: argparse.Namespace) -> int:
         if args.expected_note_live is not None:
             if live_note is None:
                 errors.append(f"Record {args.record_id!r} not found in live-db")
-            elif live_note[0] != args.expected_note_live:
+            elif live_note[2] != args.expected_note_live:
                 errors.append(
-                    f"live-db record {args.record_id!r} note mismatch: expected {args.expected_note_live!r}, got {live_note[0]!r}"
+                    f"live-db record {args.record_id!r} note mismatch: expected {args.expected_note_live!r}, got {live_note[2]!r}"
                 )
 
         if args.expected_note_backup is not None:
             if bak_note is None:
                 errors.append(f"Record {args.record_id!r} not found in backup-db")
-            elif bak_note[0] != args.expected_note_backup:
+            elif bak_note[2] != args.expected_note_backup:
                 errors.append(
-                    f"backup-db record {args.record_id!r} note mismatch: expected {args.expected_note_backup!r}, got {bak_note[0]!r}"
+                    f"backup-db record {args.record_id!r} note mismatch: expected {args.expected_note_backup!r}, got {bak_note[2]!r}"
                 )
 
         out = {
@@ -320,7 +435,17 @@ def cmd_verify_backup(args: argparse.Namespace) -> int:
                 "count": live_count,
                 "minor_by_currency": {k: str(v) for k, v in live_sums.items()},
                 "watermark_seq": live_wm,
-                "record": {"id": args.record_id, "note": live_note[0], "revision": live_note[1]} if live_note else None,
+                "record": (
+                    {
+                        "id": live_note[0],
+                        "external_id": live_note[1],
+                        "note": live_note[2],
+                        "note_hash": _note_sha256(live_note[2]),
+                        "revision": live_note[3],
+                    }
+                    if live_note
+                    else None
+                ),
             },
             "backup": {
                 "integrity": bak_ic,
@@ -328,7 +453,17 @@ def cmd_verify_backup(args: argparse.Namespace) -> int:
                 "count": bak_count,
                 "minor_by_currency": {k: str(v) for k, v in bak_sums.items()},
                 "watermark_seq": bak_wm,
-                "record": {"id": args.record_id, "note": bak_note[0], "revision": bak_note[1]} if bak_note else None,
+                "record": (
+                    {
+                        "id": bak_note[0],
+                        "external_id": bak_note[1],
+                        "note": bak_note[2],
+                        "note_hash": _note_sha256(bak_note[2]),
+                        "revision": bak_note[3],
+                    }
+                    if bak_note
+                    else None
+                ),
             },
             "ok": len(errors) == 0,
             "errors": errors,
@@ -419,6 +554,7 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="sqlite_oracle_selftest_") as d:
         live_path = os.path.join(d, "app.sqlite")
         bak_path = os.path.join(d, "pre-update.sqlite")
+        reg_path = os.path.join(d, "registry.sqlite")
 
         con = sqlite3.connect(live_path)
         con.execute("PRAGMA journal_mode=WAL")
@@ -426,25 +562,31 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
         con.execute("PRAGMA foreign_keys=ON")
         con.executescript(
             """
-            CREATE TABLE records (
-              id TEXT PRIMARY KEY,
-              external_id TEXT,
-              source_fields_json TEXT NOT NULL,
-              category TEXT NOT NULL,
-              amount_minor TEXT NOT NULL,
-              currency TEXT NOT NULL,
-              review_status TEXT NOT NULL,
-              reviewer_note TEXT NOT NULL,
-              revision INTEGER NOT NULL,
-              updated_at TEXT NOT NULL
-            );
+            CREATE TABLE schema_meta (
+              key TEXT PRIMARY KEY,
+              value TEXT NOT NULL
+            ) STRICT;
             CREATE TABLE import_batches (
               batch_id TEXT PRIMARY KEY,
               input_hash TEXT NOT NULL,
               mapping_hash TEXT NOT NULL,
               row_count INTEGER NOT NULL,
               created_at TEXT NOT NULL
-            );
+            ) STRICT;
+            CREATE TABLE records (
+              id TEXT PRIMARY KEY,
+              external_id TEXT UNIQUE,
+              batch_id TEXT REFERENCES import_batches(batch_id) ON DELETE SET NULL,
+              sort_order INTEGER NOT NULL DEFAULT 0,
+              source_fields_json TEXT NOT NULL,
+              category TEXT NOT NULL,
+              amount_minor INTEGER NOT NULL,
+              currency TEXT NOT NULL,
+              review_status TEXT NOT NULL,
+              reviewer_note TEXT NOT NULL,
+              revision INTEGER NOT NULL,
+              updated_at TEXT NOT NULL
+            ) STRICT;
             CREATE TABLE mutations (
               seq INTEGER PRIMARY KEY AUTOINCREMENT,
               operation_id TEXT UNIQUE NOT NULL,
@@ -454,49 +596,70 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
               kind TEXT NOT NULL,
               committed_at TEXT NOT NULL,
               delta_json TEXT NOT NULL
-            );
+            ) STRICT;
             CREATE TABLE view_prefs (
               key TEXT PRIMARY KEY,
-              value_json TEXT NOT NULL
-            );
-            INSERT INTO records VALUES
-              ('A1', '1', '{}', 'Parts', '1050', 'USD', 'new', '', 0, '2026-11-28T00:00:00Z'),
-              ('A2', '2', '{}', 'Labor', '2000', 'USD', 'new', '', 0, '2026-11-28T00:00:00Z'),
-              ('A3', '3', '{}', 'Parts', '525',  'USD', 'new', '', 0, '2026-11-28T00:00:00Z');
+              value_json TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            ) STRICT;
             INSERT INTO import_batches VALUES ('b1', 'h1', 'm1', 3, '2026-11-28T00:00:00Z');
+            INSERT INTO records VALUES
+              ('rec-b1-00001', 'R01', 'b1', 0, '{}', 'Parts', 1050, 'USD', 'new', '', 0, '2026-11-28T00:00:00Z'),
+              ('rec-b1-00002', 'R02', 'b1', 1, '{}', 'Labor', 2000, 'USD', 'hold', '', 0, '2026-11-28T00:00:00Z'),
+              ('rec-b1-00003', 'R03', 'b1', 2, '{}', 'Parts', 525,  'USD', 'hold', '', 0, '2026-11-28T00:00:00Z');
+            INSERT INTO schema_meta VALUES ('last_mutation_seq', '0');
             """
         )
         con.commit()
 
-        # Take online backup before A1 note edit
+        # Take online backup before R03 note edit
         bak_con = sqlite3.connect(bak_path)
         con.backup(bak_con)
         bak_con.close()
 
-        # Update A1 note in live DB (Appendix A)
+        # Leave an active RW connection with committed WAL frames (without closing/checkpointing)
+        con.execute("PRAGMA wal_autocheckpoint=0")
         con.execute(
-            "UPDATE records SET reviewer_note = 'Saved under v1.1', revision = 1 WHERE id = 'A1'"
+            "UPDATE records SET reviewer_note = 'Saved under v1.1', revision = 1 WHERE external_id = 'R03'"
         )
         con.execute(
             "INSERT INTO mutations(operation_id, input_hash, record_id, revision, kind, committed_at, delta_json) "
-            "VALUES ('appA-op1', 'ih1', 'A1', 1, 'update', '2026-11-28T00:01:00Z', '{\"note\":\"Saved under v1.1\"}')"
+            "VALUES ('appA-op1', 'ih1', 'rec-b1-00003', 1, 'update', '2026-11-28T00:01:00Z', '{\"note\":\"Saved under v1.1\"}')"
         )
         con.commit()
+
+        # Verify ?mode=ro sees live uncheckpointed WAL data AND rejects writes
+        ro_con = _connect(live_path)
+        try:
+            note_row = _get_record_note(ro_con, "R03")
+            assert note_row is not None and note_row[2] == "Saved under v1.1"
+            assert _note_sha256("Saved under v1.1") == hashlib.sha256(b"Saved under v1.1").hexdigest()
+            wrote = False
+            try:
+                ro_con.execute("UPDATE records SET reviewer_note = 'ILLEGAL' WHERE external_id = 'R03'")
+                wrote = True
+            except sqlite3.OperationalError:
+                wrote = False
+            assert not wrote, "?mode=ro + query_only=ON must reject writes"
+        finally:
+            ro_con.close()
+
         con.close()
 
-        # Verify pragmas + schema + totals + backup
+        # Verify pragmas + schema + totals (category & status) + backup (external_id fallback)
         sut_p = json.dumps({"journal_mode": "wal", "synchronous": 2, "foreign_keys": 1, "busy_timeout": 5000})
         assert cmd_verify_pragmas(argparse.Namespace(db=live_path, sut_pragmas=sut_p)) == 0
         bad_sut_p = json.dumps({"journal_mode": "wal", "synchronous": 1, "foreign_keys": 0, "busy_timeout": 5000})
         assert cmd_verify_pragmas(argparse.Namespace(db=live_path, sut_pragmas=bad_sut_p)) == 1
         assert cmd_verify_schema(argparse.Namespace(db=live_path, kind="app")) == 0
-        assert cmd_verify_totals(argparse.Namespace(db=live_path, category=None, expected_count=3, expected_minor_by_currency='{"USD":3575}')) == 0
-        assert cmd_verify_totals(argparse.Namespace(db=live_path, category="Parts", expected_count=2, expected_minor_by_currency='{"USD":1575}')) == 0
+        assert cmd_verify_totals(argparse.Namespace(db=live_path, category=None, filter_field=None, filter_value=None, expected_count=3, expected_minor_by_currency='{"USD":3575}')) == 0
+        assert cmd_verify_totals(argparse.Namespace(db=live_path, category="Parts", filter_field=None, filter_value=None, expected_count=2, expected_minor_by_currency='{"USD":1575}')) == 0
+        assert cmd_verify_totals(argparse.Namespace(db=live_path, category=None, filter_field="status", filter_value="hold", expected_count=2, expected_minor_by_currency='{"USD":2525}')) == 0
         assert cmd_verify_backup(
             argparse.Namespace(
                 live_db=live_path,
                 backup_db=bak_path,
-                record_id="A1",
+                record_id="R03",
                 expected_note_live="Saved under v1.1",
                 expected_note_backup="",
                 expected_live_count=3,
@@ -505,6 +668,19 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
                 expected_backup_minor='{"USD":3575}',
             )
         ) == 0
+
+        # Verify registry v6 table + column validation
+        rcon = sqlite3.connect(reg_path)
+        for tbl in REGISTRY_TABLES_REQUIRED:
+            if tbl == "installs":
+                rcon.execute("CREATE TABLE installs (install_id TEXT PRIMARY KEY, app_id TEXT, display_name TEXT, publisher_key_id TEXT, active_digest TEXT, launcher_path TEXT)")
+            elif tbl == "privacy_receipts":
+                rcon.execute("CREATE TABLE privacy_receipts (receipt_id TEXT PRIMARY KEY, grant_epoch INTEGER, payload_text TEXT)")
+            else:
+                rcon.execute(f"CREATE TABLE {tbl} (id TEXT PRIMARY KEY)")
+        rcon.commit()
+        rcon.close()
+        assert cmd_verify_schema(argparse.Namespace(db=reg_path, kind="registry")) == 0
 
         # Verify canary-scan clean vs leaked ZIP detection
         clean_file = os.path.join(d, "clean.jsonl")
@@ -517,7 +693,7 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
             zf.writestr("app/leak.txt", "oops CANARY_KEY_999 inside compressed zip")
         assert cmd_canary_scan(argparse.Namespace(paths=[leaked_pkg], canaries=["CANARY_KEY_999"])) == 1
 
-        print("SELF_TEST_OK: sqlite_oracle verified Appendix A + ZIP canary leak detection")
+        print("SELF_TEST_OK: sqlite_oracle verified ?mode=ro live-WAL, write-rejection, v6 registry, status filter, external_id, note_hash & ZIP canary scan")
         return 0
 
 
@@ -536,6 +712,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp3 = sub.add_parser("verify-totals", help="Independently compute integer minor-unit sums by currency")
     sp3.add_argument("--db", required=True)
     sp3.add_argument("--category", default=None)
+    sp3.add_argument("--filter-field", choices=["category", "status"], default=None)
+    sp3.add_argument("--filter-value", default=None)
     sp3.add_argument("--expected-count", type=int, default=None)
     sp3.add_argument("--expected-minor-by-currency", default=None)
 

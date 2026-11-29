@@ -1,16 +1,20 @@
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 
 use antropic_storage::{
-    DataRoot, LockMode, TxJournalEntry, TxState, try_acquire_lock, validate_digest_hex,
-    verify_backup_file,
+    DataRoot, InstallRecord, LockMode, TxJournalEntry, TxState, try_acquire_lock,
+    validate_digest_hex, verify_backup_file,
 };
+use nix::sys::signal::kill;
+use nix::unistd::Pid;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::db::{InstallerRegistry, utc_now_rfc3339};
 use crate::error::InstallerError;
-use crate::recovery::{default_applications_dir, launcher_bundle_path};
+use crate::recovery::{
+    default_applications_dir, find_existing_bundle_for_install, read_plist_string_value,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +33,12 @@ pub fn reconcile_installs(
     install_id: Option<&str>,
     simulate_disk_full: bool,
 ) -> Result<ReconcileReport, InstallerError> {
+    #[cfg(all(not(debug_assertions), not(feature = "e2e"), not(test)))]
+    if simulate_disk_full {
+        return Err(InstallerError::InvalidInput(
+            "simulate_disk_full is disabled in release builds".to_owned(),
+        ));
+    }
     if let Some(iid) = install_id {
         let single = reconcile_single_install(data_root, reg, iid, simulate_disk_full)?;
         let cleaned = cleanup_orphaned_staging_for_install(data_root, reg, iid)?;
@@ -133,7 +143,7 @@ fn reconcile_under_lock(
             reg.upsert_tx_journal(&tx)?;
             cleanup_txn_staging(data_root, &tx.txn_id);
         }
-        remove_launcher_if_matching(&install.display_name, install_id);
+        remove_launcher_if_matching(&install);
         let app_root = data_root.app_root_dir(install_id)?;
         if app_root.exists() {
             let _ = fs::remove_dir_all(&app_root);
@@ -291,7 +301,12 @@ fn find_priority_tx_journal(
             "SELECT txn_id, state, old_digest, new_digest, checkpoint_id, checkpoint_sha256,
                     mutation_watermark, migration_id, error_detail, created_at, updated_at
              FROM tx_journal
-             WHERE install_id = ?1 AND state NOT IN ('COMMITTED', 'PINNED_BLOCKED', 'ABORTED')
+             WHERE install_id = ?1
+               AND state NOT IN ('COMMITTED', 'PINNED_BLOCKED', 'ABORTED')
+               AND rowid > COALESCE(
+                   (SELECT MAX(rowid) FROM tx_journal WHERE install_id = ?1 AND state = 'COMMITTED'),
+                   0
+               )
              ORDER BY rowid DESC LIMIT 1",
             params![install_id],
             |r| {
@@ -358,38 +373,83 @@ fn cleanup_orphaned_staging_for_install(
 
 fn cleanup_orphaned_staging(
     data_root: &DataRoot,
-    _reg: &InstallerRegistry,
+    reg: &InstallerRegistry,
 ) -> Result<usize, InstallerError> {
     let staging = data_root.staging_dir();
     if !staging.is_dir() {
         return Ok(0);
     }
+    let conn = reg.open_conn().ok();
     let mut cleaned = 0usize;
     for entry_res in fs::read_dir(&staging)? {
         let entry = entry_res?;
         let p = entry.path();
-        if p.is_dir() && fs::remove_dir_all(&p).is_ok() {
-            cleaned += 1;
+        if !p.is_dir() {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with(".tmp-txn-") {
+            if let Some(pid_str) = name.rsplit('-').next()
+                && let Ok(pid) = pid_str.parse::<i32>()
+                && pid > 0
+                && kill(Pid::from_raw(pid), None).is_ok()
+            {
+                continue;
+            }
+            if fs::remove_dir_all(&p).is_ok() {
+                cleaned += 1;
+            }
+        } else if name.starts_with("txn-") {
+            if let Some(ref c) = conn
+                && let Ok(Some(inst_id)) = c
+                    .query_row(
+                        "SELECT install_id FROM tx_journal
+                         WHERE txn_id = ?1 AND state NOT IN ('COMMITTED', 'PINNED_BLOCKED', 'ABORTED')
+                         LIMIT 1",
+                        params![name],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()
+            {
+                match try_acquire_lock(data_root, &inst_id, LockMode::ExclusiveMaintenance) {
+                    Ok(guard) => {
+                        let _ = guard.release();
+                    }
+                    Err(_) => continue,
+                }
+            }
+            if fs::remove_dir_all(&p).is_ok() {
+                cleaned += 1;
+            }
         }
     }
     Ok(cleaned)
 }
 
-fn remove_launcher_if_matching(display_name: &str, install_id: &str) {
-    let Ok(apps_dir) = default_applications_dir() else {
+fn remove_launcher_if_matching(install: &InstallRecord) {
+    let candidate = install
+        .launcher_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .or_else(|| {
+            default_applications_dir()
+                .ok()
+                .and_then(|apps| find_existing_bundle_for_install(&apps, &install.install_id))
+        });
+    let Some(bundle) = candidate else {
         return;
     };
-    let bundle = launcher_bundle_path(&apps_dir, display_name);
     if !bundle.is_dir() {
         return;
     }
     let plist_path = bundle.join("Contents").join("Info.plist");
-    if let Ok(raw) = fs::read_to_string(&plist_path)
-        && raw.contains(install_id)
+    if read_plist_string_value(&plist_path, "AntropicInstallId").as_deref()
+        == Some(install.install_id.as_str())
     {
         let _ = fs::remove_dir_all(&bundle);
-    } else {
-        let _ = Path::new("");
     }
 }
 

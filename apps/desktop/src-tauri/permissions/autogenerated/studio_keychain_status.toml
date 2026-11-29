@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-studio-keychain-status"
+description = "Enables the studio_keychain_status command without any pre-configured scope."
+commands.allow = ["studio_keychain_status"]
+
+[[permission]]
+identifier = "deny-studio-keychain-status"
+description = "Denies the studio_keychain_status command without any pre-configured scope."
+commands.deny = ["studio_keychain_status"]

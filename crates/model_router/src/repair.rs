@@ -9,8 +9,9 @@ use crate::budget::{
 };
 use crate::error::{RouterError, RouterErrorCode};
 use crate::providers::{
-    build_no_proxy_client, check_local_only_endpoint, dispatch_inference_request,
-    normalize_app_spec_json,
+    build_no_proxy_client, check_local_only_endpoint, default_endpoint_for_provider,
+    dispatch_inference_request_with_key, lookup_provider_api_key_strict, normalize_app_spec_json,
+    normalize_provider_key,
 };
 use crate::tariffs::{
     default_model_for_provider, estimate_worst_case, is_cloud_provider, is_local_provider,
@@ -42,23 +43,7 @@ pub struct RepairLoopOptions {
     pub mock_response_kind: Option<String>,
     pub remaining_budget_micro_usd: Option<i64>,
     pub distinct_failures: bool,
-}
-
-pub fn ensure_repair_jobs_table(conn: &rusqlite::Connection) -> Result<(), RouterError> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS repair_jobs (
-            job_id TEXT PRIMARY KEY,
-            work_class TEXT NOT NULL,
-            base_digest TEXT,
-            attempts_used INTEGER NOT NULL DEFAULT 0 CHECK (attempts_used >= 0),
-            settled_micro_usd INTEGER NOT NULL DEFAULT 0 CHECK (settled_micro_usd >= 0),
-            consent_revoked INTEGER NOT NULL DEFAULT 0 CHECK (consent_revoked IN (0, 1)),
-            last_failure_sig TEXT,
-            status TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        ) STRICT;",
-    )?;
-    Ok(())
+    pub keychain_account: Option<String>,
 }
 
 fn load_repair_job(
@@ -127,7 +112,6 @@ pub fn repair_init(
 ) -> Result<Value, RouterError> {
     let reg = ensure_registry(data_root)?;
     let conn = open_writer(reg.db_path())?;
-    ensure_repair_jobs_table(&conn)?;
     let wc = work_class.unwrap_or("template-edit").to_owned();
     let job = RepairJobRow {
         job_id: job_id.to_owned(),
@@ -157,7 +141,6 @@ pub fn repair_record_attempt(
     }
     let reg = ensure_registry(data_root)?;
     let conn = open_writer(reg.db_path())?;
-    ensure_repair_jobs_table(&conn)?;
     let mut job = load_repair_job(&conn, job_id)?
         .ok_or_else(|| RouterError::validation(format!("repair job '{job_id}' does not exist")))?;
     job.attempts_used = job.attempts_used.saturating_add(1);
@@ -174,7 +157,6 @@ pub fn repair_record_attempt(
 pub fn revoke_ai_consent(data_root: &DataRoot, job_id: &str) -> Result<Value, RouterError> {
     let reg = ensure_registry(data_root)?;
     let conn = open_writer(reg.db_path())?;
-    ensure_repair_jobs_table(&conn)?;
     let mut job = load_repair_job(&conn, job_id)?.unwrap_or_else(|| RepairJobRow {
         job_id: job_id.to_owned(),
         work_class: "standard-template".to_owned(),
@@ -203,7 +185,6 @@ pub fn rebase_repair_job(
 ) -> Result<Value, RouterError> {
     let reg = ensure_registry(data_root)?;
     let conn = open_writer(reg.db_path())?;
-    ensure_repair_jobs_table(&conn)?;
     let mut job = load_repair_job(&conn, job_id)?
         .ok_or_else(|| RouterError::validation(format!("repair job '{job_id}' does not exist")))?;
     job.base_digest = Some(active_base_digest.to_owned());
@@ -221,9 +202,15 @@ pub async fn run_repair_loop(
     data_root: &DataRoot,
     opts: RepairLoopOptions,
 ) -> Result<Value, RouterError> {
+    #[cfg(all(not(debug_assertions), not(feature = "e2e"), not(test)))]
+    if opts.mock_response_kind.is_some() || opts.seed_fault.is_some() || opts.simulate_infra_flake {
+        return Err(RouterError::validation(
+            "repair simulation flags are disabled in release builds",
+        ));
+    }
+
     let reg = ensure_registry(data_root)?;
     let conn = open_writer(reg.db_path())?;
-    ensure_repair_jobs_table(&conn)?;
 
     let job_id = opts
         .job_id
@@ -296,20 +283,35 @@ pub async fn run_repair_loop(
         .unwrap_or_else(|| job.work_class.clone());
     let wc_spec = resolve_work_class(Some(&wc_name))?;
 
-    let provider = opts.provider.clone().unwrap_or_else(|| {
+    let provider = normalize_provider_key(&opts.provider.clone().unwrap_or_else(|| {
         if wc_spec.cap_micro_usd == 0 {
             "ollama".to_owned()
         } else {
             "openai".to_owned()
         }
-    });
-    let endpoint = opts
+    }));
+    let endpoint = match opts
         .endpoint
-        .clone()
-        .unwrap_or_else(|| "http://127.0.0.1:11434".to_owned());
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(ep) => ep.to_owned(),
+        None => default_endpoint_for_provider(&provider)?.to_owned(),
+    };
     let model = default_model_for_provider(&provider).to_owned();
 
     check_local_only_endpoint(data_root, None, &provider, &endpoint)?;
+    let account = opts.keychain_account.as_deref().unwrap_or("default");
+    let api_key = if is_local_provider(&provider) {
+        match lookup_provider_api_key_strict(&provider, account) {
+            Ok(k) => k,
+            Err(e) if e.code() == RouterErrorCode::CapabilityUnavailable => None,
+            Err(e) => return Err(e),
+        }
+    } else {
+        lookup_provider_api_key_strict(&provider, account)?
+    };
     let tariff = lookup_tariff(&provider, &model)?;
     let est = estimate_worst_case(&provider, &model, 1000, 500, wc_spec.deadline_ms)?;
     let call_est = est.worst_case_micro_usd;
@@ -408,7 +410,7 @@ pub async fn run_repair_loop(
             wc_name,
             job.attempts_used + 1
         );
-        let call_res = dispatch_inference_request(
+        let call_res = dispatch_inference_request_with_key(
             &client,
             &provider,
             &endpoint,
@@ -418,6 +420,7 @@ pub async fn run_repair_loop(
             None,
             wc_spec.deadline_ms,
             http_retries,
+            api_key.clone(),
         )
         .await;
 

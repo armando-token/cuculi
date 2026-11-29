@@ -90,18 +90,18 @@ export const LOCAL_MODEL_CATALOG: Record<LocalModelTag, LocalModelCatalogEntry> 
   "qwen2.5-coder:3b": {
     tag: "qwen2.5-coder:3b",
     digest: "sha256:4a8d7f3e9b12c5048a1e7d6f2c90b341e5f8a21c7d4b90e3a1f2c4d6e8b0a123",
-    measurement: "measured",
+    measurement: "unmeasured recommendation",
     estRamGb: 2.4,
     contextWindow: 32768,
-    summary: "Measured baseline for 8 GB Apple Silicon (Q4_K_M).",
+    summary: "Unmeasured recommendation (~2.4 GB footprint; fits 8 GB Apple Silicon; not live-benchmarked).",
   },
   "qwen3.5:4b": {
     tag: "qwen3.5:4b",
     digest: "sha256:9c2e1b4d8f03a7651c2e9d8a4b7f0132d6e9a45f8c1b30d7e2a4f6c8b0d2e345",
-    measurement: "measured",
+    measurement: "unmeasured recommendation",
     estRamGb: 3.1,
     contextWindow: 32768,
-    summary: "Measured compact model for 8 GB+ Apple Silicon.",
+    summary: "Unmeasured recommendation (~3.1 GB compact model for 8 GB+ Apple Silicon).",
   },
   "qwen2.5-coder:7b": {
     tag: "qwen2.5-coder:7b",
@@ -137,22 +137,81 @@ export function getLocalModelMemoryWarning(
 
 export function computeSemanticDiff(baseSpec: AppSpecV1, nextSpec: AppSpecV1): string[] {
   const diffs: string[] = [];
+  const baseFields = new Set(baseSpec.fields.map((f) => f.id));
+  const nextFields = new Set(nextSpec.fields.map((f) => f.id));
+  for (const id of nextFields) {
+    if (!baseFields.has(id)) diffs.push(`+1 field: ${id}`);
+  }
+  for (const id of baseFields) {
+    if (!nextFields.has(id)) diffs.push(`-1 field: ${id}`);
+  }
+
   const baseView = baseSpec.views[0];
   const nextView = nextSpec.views[0];
-  if (!baseView?.filter && nextView?.filter) {
-    diffs.push(`+1 filter: ${nextView.filter.field}`);
+  if (baseView && nextView) {
+    const bCols = baseView.columns;
+    const nCols = nextView.columns;
+    if (
+      bCols.length === nCols.length &&
+      bCols.every((c) => nCols.includes(c)) &&
+      bCols.some((c, i) => nCols[i] !== c)
+    ) {
+      diffs.push(`reordered columns: ${nCols.join(" -> ")}`);
+    } else if (bCols.join(",") !== nCols.join(",")) {
+      const addedCols = nCols.filter((c) => !bCols.includes(c));
+      const removedCols = bCols.filter((c) => !nCols.includes(c));
+      if (addedCols.length > 0) diffs.push(`added columns: ${addedCols.join(", ")}`);
+      if (removedCols.length > 0) diffs.push(`removed columns: ${removedCols.join(", ")}`);
+      if (addedCols.length === 0 && removedCols.length === 0) {
+        diffs.push(`updated columns: ${nCols.join(" -> ")}`);
+      }
+    }
+
+    if (!baseView.filter && nextView.filter) {
+      diffs.push(`+1 filter: ${nextView.filter.field} (${nextView.filter.operator})`);
+    } else if (baseView.filter && !nextView.filter) {
+      diffs.push(`-1 filter: ${baseView.filter.field}`);
+    } else if (
+      baseView.filter &&
+      nextView.filter &&
+      (baseView.filter.field !== nextView.filter.field ||
+        baseView.filter.operator !== nextView.filter.operator)
+    ) {
+      diffs.push(
+        `filter changed: ${baseView.filter.field} -> ${nextView.filter.field} (${nextView.filter.operator})`,
+      );
+    }
+
+    if (!baseView.footer && nextView.footer) {
+      diffs.push(
+        `+1 footer: ${nextView.footer.aggregate}(${nextView.footer.field}) scope=${nextView.footer.scope}`,
+      );
+    } else if (baseView.footer && !nextView.footer) {
+      diffs.push(`-1 footer: ${baseView.footer.field}`);
+    } else if (
+      baseView.footer &&
+      nextView.footer &&
+      (baseView.footer.scope !== nextView.footer.scope ||
+        baseView.footer.field !== nextView.footer.field)
+    ) {
+      diffs.push(`footer scope: ${baseView.footer.scope} -> ${nextView.footer.scope}`);
+    }
   }
-  if (baseView?.footer?.scope !== nextView?.footer?.scope && nextView?.footer) {
-    diffs.push(`footer scope: ${baseView?.footer?.scope ?? "none"} -> ${nextView.footer.scope}`);
-  }
+
   const baseActions = new Set(baseSpec.actions.map((a) => a.kind));
+  const nextActions = new Set(nextSpec.actions.map((a) => a.kind));
   for (const act of nextSpec.actions) {
     if (!baseActions.has(act.kind)) {
       diffs.push(`new capability: ${act.kind} (${act.id})`);
     }
   }
-  diffs.push("new capability: file.export (filtered CSV view)");
-  return diffs;
+  for (const kind of baseActions) {
+    if (!nextActions.has(kind)) {
+      diffs.push(`removed capability: ${kind}`);
+    }
+  }
+
+  return diffs.length > 0 ? diffs : ["No behavioral or capability changes"];
 }
 
 export function redactHostPaths(text: string): string {

@@ -121,38 +121,63 @@ export async function loadValidatedAppSpec(win: GuestWindowLike): Promise<AppSpe
   return parseAndValidateAppSpec(rawJson);
 }
 
-function getPrefStorageKey(viewId: string): string {
-  return `antropic:view_prefs:${viewId}:category`;
+function getPrefStorageKey(viewId: string, filterField: string = "category"): string {
+  return `antropic:view_prefs:${viewId}:${filterField}`;
 }
 
-export function readPersistedCategoryFilter(win: GuestWindowLike, viewId: string): string {
-  const key = getPrefStorageKey(viewId);
+function getInjectedPrefKey(filterField: string): string {
+  return filterField === "status" ? "status_filter" : "category_filter";
+}
+
+export function readPersistedFilter(
+  win: GuestWindowLike,
+  viewId: string,
+  filterField: string = "category",
+  allowedValues?: readonly string[],
+): string {
+  const key = getPrefStorageKey(viewId, filterField);
+  const injectedKey = getInjectedPrefKey(filterField);
   const injected = win.__ANTROPIC_VIEW_PREFS__;
+  let raw = "";
   if (injected && typeof injected === "object") {
-    const val = injected.category_filter ?? injected[key];
+    const val = injected[injectedKey] ?? injected[key];
     if (typeof val === "string") {
-      return val;
+      raw = val;
     }
   }
-  try {
-    const stored = win.localStorage?.getItem(key);
-    return typeof stored === "string" ? stored : "";
-  } catch {
+  if (!raw) {
+    try {
+      const stored = win.localStorage?.getItem(key);
+      if (typeof stored === "string") {
+        raw = stored;
+      }
+    } catch {
+      raw = "";
+    }
+  }
+  if (raw && allowedValues && allowedValues.length > 0 && !allowedValues.includes(raw)) {
     return "";
   }
+  return raw;
 }
 
-export function persistCategoryFilter(win: GuestWindowLike, viewId: string, category: string): void {
-  const key = getPrefStorageKey(viewId);
+export function persistFilter(
+  win: GuestWindowLike,
+  viewId: string,
+  filterField: string,
+  value: string,
+): void {
+  const key = getPrefStorageKey(viewId, filterField);
+  const injectedKey = getInjectedPrefKey(filterField);
   if (win.__ANTROPIC_VIEW_PREFS__ && typeof win.__ANTROPIC_VIEW_PREFS__ === "object") {
-    win.__ANTROPIC_VIEW_PREFS__.category_filter = category;
-    win.__ANTROPIC_VIEW_PREFS__[key] = category;
+    win.__ANTROPIC_VIEW_PREFS__[injectedKey] = value;
+    win.__ANTROPIC_VIEW_PREFS__[key] = value;
   }
   try {
-    if (category === "") {
+    if (value === "") {
       win.localStorage?.removeItem(key);
     } else {
-      win.localStorage?.setItem(key, category);
+      win.localStorage?.setItem(key, value);
     }
   } catch {
     // Ignore storage quota/security errors in restricted environments
@@ -160,18 +185,34 @@ export function persistCategoryFilter(win: GuestWindowLike, viewId: string, cate
   if (typeof win.dispatchEvent === "function" && typeof CustomEvent === "function") {
     win.dispatchEvent(
       new CustomEvent("antropic:view-pref-changed", {
-        detail: { key: "category_filter", viewId, value: category },
+        detail: { key: injectedKey, viewId, value },
       }),
     );
   }
 }
 
+export function readPersistedCategoryFilter(win: GuestWindowLike, viewId: string): string {
+  return readPersistedFilter(win, viewId, "category");
+}
+
+export function persistCategoryFilter(win: GuestWindowLike, viewId: string, category: string): void {
+  persistFilter(win, viewId, "category", category);
+}
+
 async function listAllPages(
   host: DesktopHostV1,
-  category?: string,
+  filterField?: "category" | "status",
+  filterValue?: string,
 ): Promise<{ page: Page; rows: Row[] }> {
+  const filterQuery =
+    filterValue && filterValue.length > 0
+      ? filterField === "status"
+        ? { filterField: "status" as const, filterValue }
+        : { category: filterValue }
+      : {};
+
   const firstPage = await host.records.list({
-    ...(category ? { category } : {}),
+    ...filterQuery,
     limit: MAX_LIST_LIMIT,
   });
   const allRows: Row[] = [...firstPage.rows];
@@ -181,7 +222,7 @@ async function listAllPages(
   while (cursor !== undefined && guard < 50) {
     guard += 1;
     const nextPage = await host.records.list({
-      ...(category ? { category } : {}),
+      ...filterQuery,
       cursor,
       limit: MAX_LIST_LIMIT,
     });
@@ -249,7 +290,20 @@ export async function mountGuestApp(
   }
 
   const filterEnabled = view.filter !== undefined;
-  let activeCategory = filterEnabled ? readPersistedCategoryFilter(win, view.id) : "";
+  const filterField: "category" | "status" =
+    view.filter?.field === "status" ? "status" : "category";
+  const statusFieldSpec = spec.fields.find((f) => f.id === "status");
+  const statusEnumValues =
+    statusFieldSpec?.type === "enum" ? statusFieldSpec.values : ["new", "approved", "hold"];
+
+  let activeFilterValue = filterEnabled
+    ? readPersistedFilter(
+        win,
+        view.id,
+        filterField,
+        filterField === "status" ? statusEnumValues : undefined,
+      )
+    : "";
   const drafts = new Map<string, RowDraft>();
   const selectedRowIds = new Set<string>();
   const knownCategories = new Set<string>();
@@ -269,14 +323,19 @@ export async function mountGuestApp(
       : "CSV Review";
 
   function buildState(): ReviewTableState {
+    const sortedCats = Array.from(knownCategories).sort((a, b) => a.localeCompare(b));
+    const availableFilterValues =
+      filterField === "status" ? [...statusEnumValues] : sortedCats;
     return {
       title,
       spec,
       page: currentPage,
       rows: currentRows,
       allTotals,
-      availableCategories: Array.from(knownCategories).sort((a, b) => a.localeCompare(b)),
-      activeCategory,
+      availableCategories: sortedCats,
+      activeCategory: filterField === "category" ? activeFilterValue : "",
+      availableFilterValues,
+      activeFilterValue,
       drafts,
       selectedRowIds,
       statusBanner,
@@ -293,12 +352,13 @@ export async function mountGuestApp(
   }
 
   async function fetchRecordsAndCategories(includeUnfilteredMetadata: boolean): Promise<void> {
-    const queryCategory = filterEnabled && activeCategory.length > 0 ? activeCategory : undefined;
-    const { page, rows } = await listAllPages(host, queryCategory);
+    const queryValue =
+      filterEnabled && activeFilterValue.length > 0 ? activeFilterValue : undefined;
+    const { page, rows } = await listAllPages(host, filterField, queryValue);
     currentPage = page;
     currentRows = rows;
 
-    if (queryCategory === undefined) {
+    if (queryValue === undefined) {
       knownCategories.clear();
       for (const r of rows) {
         knownCategories.add(r.category);
@@ -309,7 +369,7 @@ export async function mountGuestApp(
         rowCount: rows.length,
       };
     } else if (includeUnfilteredMetadata || view?.footer?.scope === "all") {
-      const unfiltered = await listAllPages(host, undefined);
+      const unfiltered = await listAllPages(host, undefined, undefined);
       knownCategories.clear();
       for (const r of unfiltered.rows) {
         knownCategories.add(r.category);
@@ -375,16 +435,18 @@ export async function mountGuestApp(
   }
 
   controller = mountReviewTable(container, buildState(), {
-    onFilterChange(nextCategory: string) {
+    onFilterChange(nextFilterValue: string) {
       if (!filterEnabled) return;
-      activeCategory = nextCategory;
-      persistCategoryFilter(win, view.id, nextCategory);
+      activeFilterValue = nextFilterValue;
+      persistFilter(win, view.id, filterField, nextFilterValue);
       statusBanner = {
         kind: "info",
-        message: nextCategory ? `Filtering by category "${nextCategory}"...` : "Showing all categories...",
+        message: nextFilterValue
+          ? `Filtering by ${filterField} "${nextFilterValue}"...`
+          : `Showing all ${filterField === "status" ? "statuses" : "categories"}...`,
       };
       syncView();
-      void refresh(nextCategory ? `Filtered by "${nextCategory}"` : "Filter cleared");
+      void refresh(nextFilterValue ? `Filtered by "${nextFilterValue}"` : "Filter cleared");
     },
 
     async onSaveRow(
@@ -533,14 +595,18 @@ export async function mountGuestApp(
       }
     },
 
-    async onExportView(category: string) {
+    async onExportView(filterValue: string) {
       busy = true;
       statusBanner = { kind: "info", message: "Exporting view..." };
       syncView();
       try {
-        const res = await host.files.exportView(
-          filterEnabled && category.length > 0 ? { category } : {},
-        );
+        const exportQuery =
+          filterEnabled && filterValue.length > 0
+            ? filterField === "status"
+              ? { filterField: "status" as const, filterValue }
+              : { category: filterValue }
+            : {};
+        const res = await host.files.exportView(exportQuery);
         if (res.canceled === true) {
           statusBanner = { kind: "info", message: "Export canceled." };
         } else {

@@ -11,18 +11,25 @@ use antropic_model_router::budget::{
     seed_daily_tokens,
 };
 use antropic_model_router::compiler::{
-    apply_module_edit_worktree, apply_template_ops, compile_local, edit_and_compile, sha256_tree,
-    sha256_tree_digest, sign_candidate, sign_preview_verdict,
+    SignCandidateMetadata, apply_module_edit_worktree, apply_template_ops, compile_local,
+    edit_and_compile, edit_and_compile_for_install, load_active_spec_for_install,
+    obtain_author_signing_key, sha256_tree, sha256_tree_digest, sign_candidate,
+    sign_candidate_with_metadata, sign_preview_verdict,
 };
 use antropic_model_router::error::RouterErrorCode;
+use antropic_model_router::evaluator::{
+    BehavioralEvalExpectations, EVALUATOR_REVISION, evaluate_candidate_package,
+};
 use antropic_model_router::local_profiler::{local_check_memory_pressure, prompt_assemble};
 use antropic_model_router::privacy::{
-    in_app_suggest, policy_set_local_only, privacy_dispatch, privacy_edit_preview,
-    privacy_preview_builder, scrub_diagnostic_text, telemetry_flush,
+    PrivacyPreviewSchemaField, PrivacyPreviewSchemaInput, in_app_suggest, policy_set_local_only,
+    privacy_dispatch, privacy_edit_preview, privacy_preview_builder,
+    privacy_preview_builder_from_schema, scrub_diagnostic_text, telemetry_flush,
+    verify_and_consume_builder_receipt, verify_and_consume_builder_receipt_bound,
 };
 use antropic_model_router::providers::{
-    GenerateOptions, check_local_only_endpoint, discover_models, generate_appspec,
-    normalize_app_spec_json,
+    GenerateOptions, check_local_only_endpoint, default_endpoint_for_provider, discover_models,
+    generate_appspec, normalize_app_spec_json,
 };
 use antropic_model_router::repair::{
     RepairLoopOptions, rebase_repair_job, repair_init, repair_record_attempt, revoke_ai_consent,
@@ -77,6 +84,7 @@ enum MockMode {
     Transient503ThenOk { remaining_fails: Arc<AtomicUsize> },
     Http500,
     InvalidJson,
+    BilledInvalidAppSpec,
     MidStreamAbort,
 }
 
@@ -201,6 +209,23 @@ async fn spawn_mock_http_server(
                         let body = "{not-valid-json";
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    }
+                    MockMode::BilledInvalidAppSpec => {
+                        let body = json!({
+                            "id": "chatcmpl_billed_bad_spec",
+                            "choices": [{ "message": { "content": "{not-valid-appspec" } }],
+                            "usage": {
+                                "prompt_tokens": 110,
+                                "completion_tokens": 35
+                            }
+                        })
+                        .to_string();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nx-request-id: req_billed_bad_spec\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             body.len(),
                             body
                         );
@@ -546,6 +571,9 @@ fn compile_local_determinism_src_guards_receipt_and_signing() {
     let verdict_path = tmp.path.join("verdict.json");
     let v = sign_preview_verdict(&pkg_ok, &verdict_path).expect("sign verdict");
     assert_eq!(v["releaseDigest"], verified.release_digest);
+    assert_ne!(v["evaluatorRevision"], EVALUATOR_REVISION);
+    assert_eq!(v["verdictKind"], "manifest_only");
+    assert_eq!(v["behavioralEvaluated"], false);
 
     // Syntax error must omit host path and report relative file name
     let bad_src = tmp.path.join("bad_src");
@@ -784,6 +812,9 @@ fn mock_http_sse_providers_repair_and_cli_integration() {
                 no_repair: false,
                 stream: true,
                 cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
+                keychain_account: None,
             },
         )
         .await
@@ -807,6 +838,9 @@ fn mock_http_sse_providers_repair_and_cli_integration() {
                 no_repair: false,
                 stream: false,
                 cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
+                keychain_account: None,
             },
         )
         .await
@@ -833,6 +867,9 @@ fn mock_http_sse_providers_repair_and_cli_integration() {
                     no_repair: false,
                     stream: false,
                     cancel_after_ms: None,
+                    base_spec: None,
+                    base_digest: None,
+                    keychain_account: None,
                 },
             )
             .await
@@ -856,6 +893,9 @@ fn mock_http_sse_providers_repair_and_cli_integration() {
                 no_repair: false,
                 stream: true,
                 cancel_after_ms: Some(10),
+                base_spec: None,
+                base_digest: None,
+                keychain_account: None,
             },
         )
         .await
@@ -880,6 +920,9 @@ fn mock_http_sse_providers_repair_and_cli_integration() {
                 no_repair: false,
                 stream: false,
                 cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
+                keychain_account: None,
             },
         )
         .await
@@ -907,6 +950,7 @@ fn mock_http_sse_providers_repair_and_cli_integration() {
                 mock_response_kind: None,
                 remaining_budget_micro_usd: None,
                 distinct_failures: false,
+                keychain_account: None,
             },
         )
         .await
@@ -935,6 +979,7 @@ fn mock_http_sse_providers_repair_and_cli_integration() {
                 mock_response_kind: None,
                 remaining_budget_micro_usd: None,
                 distinct_failures: false,
+                keychain_account: None,
             },
         )
         .await
@@ -957,6 +1002,7 @@ fn mock_http_sse_providers_repair_and_cli_integration() {
                 mock_response_kind: None,
                 remaining_budget_micro_usd: None,
                 distinct_failures: true,
+                keychain_account: None,
             },
         )
         .await
@@ -980,6 +1026,7 @@ fn mock_http_sse_providers_repair_and_cli_integration() {
                 mock_response_kind: None,
                 remaining_budget_micro_usd: None,
                 distinct_failures: false,
+                keychain_account: None,
             },
         )
         .await
@@ -1295,6 +1342,7 @@ fn regression_local_only_and_async_fixes() {
                 mock_response_kind: None,
                 remaining_budget_micro_usd: None,
                 distinct_failures: false,
+                keychain_account: None,
             },
         )
         .await
@@ -1320,12 +1368,16 @@ fn regression_local_only_and_async_fixes() {
                 no_repair: false,
                 stream: false,
                 cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
+                keychain_account: None,
             },
         )
         .await
         .expect_err("stalled server must abort at deadline_ms");
         let elapsed = t0.elapsed();
         assert_eq!(slow_err.code(), RouterErrorCode::ProviderError);
+        assert_eq!(slow_err.0.reason.as_deref(), Some("TIMEOUT"));
         assert!(
             elapsed < Duration::from_secs(1),
             "expected <1s abort, got {elapsed:?}"
@@ -1397,6 +1449,9 @@ fn regression_local_only_and_async_fixes() {
                 no_repair: false,
                 stream: true,
                 cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
+                keychain_account: None,
             },
         )
         .await
@@ -1435,6 +1490,9 @@ fn regression_generate_strict_local_blocks_openai_compat_pre_connect_and_allows_
                 no_repair: false,
                 stream: false,
                 cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
+                keychain_account: None,
             },
         )
         .await
@@ -1506,6 +1564,9 @@ fn regression_generate_strict_local_blocks_openai_compat_pre_connect_and_allows_
                 no_repair: false,
                 stream: false,
                 cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
+                keychain_account: None,
             },
         )
         .await
@@ -1515,5 +1576,704 @@ fn regression_generate_strict_local_blocks_openai_compat_pre_connect_and_allows_
         assert_eq!(ok.ledger.settled_micro_usd, Some(0));
         assert_eq!(hits_ollama.load(Ordering::SeqCst), 1);
         assert_eq!(available_micro_usd(&dr, app_id).unwrap(), 0);
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_keychain_persistence_redaction_and_locked_fail_closed() {
+    use antropic_model_router::{
+        keychain_delete_scoped, keychain_set_scoped, keychain_status_scoped,
+        lookup_provider_api_key_strict, normalize_provider_key,
+    };
+
+    if let Ok(phase) = std::env::var("ANTROPIC_ROUTER_KC_PHASE") {
+        match phase.as_str() {
+            "set" => {
+                assert_eq!(normalize_provider_key("openai-compatible"), "openai-compat");
+                let st_builder =
+                    keychain_set_scoped("openai", "builder", None, "sk-CANARY-BUILDER-901")
+                        .unwrap();
+                assert!(st_builder.configured);
+                assert_eq!(st_builder.backend, "macos-keychain");
+                assert_eq!(st_builder.account, "builder");
+
+                let st_inapp =
+                    keychain_set_scoped("openai", "inapp", None, "sk-CANARY-INAPP-902").unwrap();
+                assert!(st_inapp.configured);
+                assert_eq!(st_inapp.account, "in_app");
+
+                let st_compat = keychain_set_scoped(
+                    "openai-compatible",
+                    "builder",
+                    Some("relay-eu"),
+                    "sk-CANARY-COMPAT-903",
+                )
+                .unwrap();
+                assert_eq!(st_compat.provider, "openai-compat");
+                assert_eq!(st_compat.account, "builder:relay-eu");
+            }
+            "verify_restart" => {
+                assert_eq!(
+                    lookup_provider_api_key_strict("openai", "builder")
+                        .unwrap()
+                        .as_deref(),
+                    Some("sk-CANARY-BUILDER-901")
+                );
+                assert_eq!(
+                    lookup_provider_api_key_strict("openai", "in_app")
+                        .unwrap()
+                        .as_deref(),
+                    Some("sk-CANARY-INAPP-902")
+                );
+                assert_eq!(
+                    lookup_provider_api_key_strict("openai-compatible", "builder:relay-eu")
+                        .unwrap()
+                        .as_deref(),
+                    Some("sk-CANARY-COMPAT-903")
+                );
+                assert!(
+                    !keychain_status_scoped("openai-compat", "builder", Some("relay-other"))
+                        .unwrap()
+                        .configured
+                );
+
+                let scrubbed = scrub_diagnostic_text(
+                    "builder=sk-CANARY-BUILDER-901 inapp=sk-CANARY-INAPP-902 compat=sk-CANARY-COMPAT-903",
+                );
+                assert!(!scrubbed.contains("sk-CANARY-BUILDER-901"));
+                assert!(!scrubbed.contains("sk-CANARY-INAPP-902"));
+                assert!(!scrubbed.contains("sk-CANARY-COMPAT-903"));
+            }
+            "verify_locked" => {
+                let err_lookup = lookup_provider_api_key_strict("openai", "builder")
+                    .expect_err("locked keychain must fail closed on lookup");
+                assert_eq!(err_lookup.code(), RouterErrorCode::CapabilityUnavailable);
+                assert_eq!(err_lookup.0.reason.as_deref(), Some("USER_DENIED"));
+
+                let err_set = keychain_set_scoped("openai", "builder", None, "sk-SHOULD-FAIL")
+                    .expect_err("locked keychain must fail closed on set");
+                assert_eq!(err_set.code(), RouterErrorCode::CapabilityUnavailable);
+                assert_eq!(err_set.0.reason.as_deref(), Some("USER_DENIED"));
+
+                let err_del = keychain_delete_scoped("openai", "builder", None)
+                    .expect_err("locked keychain must fail closed on delete");
+                assert_eq!(err_del.code(), RouterErrorCode::CapabilityUnavailable);
+                assert_eq!(err_del.0.reason.as_deref(), Some("USER_DENIED"));
+            }
+            other => panic!("unknown test phase: {other}"),
+        }
+        return;
+    }
+
+    let td = TempTestDir::new("macos_kc_f09");
+    let home = td.path.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let kc_path = td.path.join("ephemeral_f09.keychain-db");
+
+    struct KcCleanup(PathBuf);
+    impl Drop for KcCleanup {
+        fn drop(&mut self) {
+            let _ = Command::new("/usr/bin/security")
+                .args(["delete-keychain"])
+                .arg(&self.0)
+                .status();
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = KcCleanup(kc_path.clone());
+
+    let create = Command::new("/usr/bin/security")
+        .args(["create-keychain", "-p", "ephemeral-pw"])
+        .arg(&kc_path)
+        .output()
+        .unwrap();
+    assert!(create.status.success());
+    let unlock = Command::new("/usr/bin/security")
+        .args(["unlock-keychain", "-p", "ephemeral-pw"])
+        .arg(&kc_path)
+        .output()
+        .unwrap();
+    assert!(unlock.status.success());
+
+    let exe = std::env::current_exe().unwrap();
+    let run_phase = |phase: &str| {
+        let out = Command::new(&exe)
+            .args([
+                "--exact",
+                "macos_keychain_persistence_redaction_and_locked_fail_closed",
+                "--nocapture",
+            ])
+            .env("ANTROPIC_ROUTER_KC_PHASE", phase)
+            .env("HOME", &home)
+            .env("ANTROPIC_KEYCHAIN_MODE", "macos")
+            .env("ANTROPIC_KEYCHAIN_PATH", &kc_path)
+            .env_remove("ANTROPIC_VAULT_FILE")
+            .env_remove("E2E_KEYCHAIN_ACTIVE")
+            .env_remove("E2E_KEYCHAIN_PATH")
+            .env_remove("ANTROPIC_KEYCHAIN_LOCKED")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "phase '{phase}' failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_phase("set");
+    run_phase("verify_restart");
+    assert!(!home.join(".antropic/keychain_vault.json").exists());
+
+    let lock = Command::new("/usr/bin/security")
+        .args(["lock-keychain"])
+        .arg(&kc_path)
+        .output()
+        .unwrap();
+    assert!(lock.status.success());
+
+    run_phase("verify_locked");
+    assert!(!home.join(".antropic/keychain_vault.json").exists());
+}
+
+#[test]
+fn m3_f10_f11_f12_f14_privacy_billing_evaluator_reorder_and_tariffs() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let tmp = TempTestDir::new("m3_suite");
+        let dr = tmp.data_root();
+
+        // F11: Default endpoints are cloud for cloud providers and local for ollama
+        assert_eq!(
+            default_endpoint_for_provider("openai").unwrap(),
+            "https://api.openai.com"
+        );
+        assert_eq!(
+            default_endpoint_for_provider("google").unwrap(),
+            "https://generativelanguage.googleapis.com"
+        );
+        assert_eq!(
+            default_endpoint_for_provider("anthropic").unwrap(),
+            "https://api.anthropic.com"
+        );
+        assert_eq!(
+            default_endpoint_for_provider("ollama").unwrap(),
+            "http://127.0.0.1:11434"
+        );
+        assert!(default_endpoint_for_provider("openai-compat").is_err());
+
+        // F11: Real cloud models resolve tariffs while unpriced remains blocked
+        assert!(lookup_tariff("openai", "gpt-4.1-mini").is_ok());
+        assert!(lookup_tariff("google", "gemini-2.5-pro").is_ok());
+        assert!(lookup_tariff("anthropic", "claude-sonnet-4-20250514").is_ok());
+        assert!(lookup_tariff("openai", "unknown-unpriced-99").is_err());
+
+        // F10: Schema-based privacy preview includes realRowsIncluded=0 and atomic consume blocks tampering
+        let preview = privacy_preview_builder_from_schema(
+            &dr,
+            PrivacyPreviewSchemaInput {
+                install_id: None,
+                goal: "Create an invoice reviewer with Hold filter".to_owned(),
+                fields: vec![PrivacyPreviewSchemaField {
+                    name: "amount".to_owned(),
+                    role: "amountMinor".to_owned(),
+                    inferred_type: "money (USD, scale=2)".to_owned(),
+                }],
+                provider: "openai".to_owned(),
+                model: Some("gpt-4o-mini".to_owned()),
+                endpoint: Some("http://127.0.0.1:9999".to_owned()),
+                destination_label: None,
+                purpose: None,
+                ttl_seconds: Some(120),
+                cancel: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(preview["realRowsIncluded"], 0);
+        let rcpt_id = preview["receiptId"].as_str().unwrap();
+        let digest = preview["payloadDigest"].as_str().unwrap();
+
+        // Changed provider or digest fails pre-dispatch without consuming receipt
+        assert!(
+            verify_and_consume_builder_receipt(
+                &dr,
+                rcpt_id,
+                digest,
+                "anthropic",
+                "gpt-4o-mini",
+                "http://127.0.0.1:9999",
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            verify_and_consume_builder_receipt(
+                &dr,
+                rcpt_id,
+                "deadbeef",
+                "openai",
+                "gpt-4o-mini",
+                "http://127.0.0.1:9999",
+                None,
+            )
+            .is_err()
+        );
+        // Exact match consumes atomically; replay fails
+        let consumed = verify_and_consume_builder_receipt(
+            &dr,
+            rcpt_id,
+            digest,
+            "openai",
+            "gpt-4o-mini",
+            "http://127.0.0.1:9999",
+            None,
+        )
+        .unwrap();
+        assert!(consumed.consumed);
+        assert!(
+            verify_and_consume_builder_receipt(
+                &dr,
+                rcpt_id,
+                digest,
+                "openai",
+                "gpt-4o-mini",
+                "http://127.0.0.1:9999",
+                None,
+            )
+            .is_err()
+        );
+
+        // F11: Billed invalid JSON output MUST settle reservation (never release_reservation)
+        let (ep_inv, _hits_inv, _h_inv) =
+            spawn_mock_http_server(MockMode::BilledInvalidAppSpec).await;
+        let inv_err = generate_appspec(
+            &dr,
+            GenerateOptions {
+                goal: "invalid billed output".to_owned(),
+                provider: Some("openai".to_owned()),
+                endpoint: Some(ep_inv),
+                model: Some("gpt-4o-mini".to_owned()),
+                app_id: Some("app-billed-invalid".to_owned()),
+                work_class: Some("standard-template".to_owned()),
+                deadline_ms: Some(10_000),
+                max_attempts: 1,
+                no_repair: true,
+                stream: false,
+                cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
+                keychain_account: None,
+            },
+        )
+        .await
+        .expect_err("invalid JSON output must fail");
+        assert_eq!(inv_err.code(), RouterErrorCode::SchemaError);
+
+        let conn = open_readonly(&dr.registry_db_path()).unwrap();
+        let (status, settled_micro_usd): (String, Option<i64>) = conn
+            .query_row(
+                "SELECT status, settled_micro_usd FROM budget_ledger WHERE install_id = 'app-billed-invalid' ORDER BY rowid DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "SETTLED");
+        assert!(settled_micro_usd.unwrap_or(0) > 0);
+
+        // F12 & F14: ReorderColumns + status filter + behavioral evaluator pass & tampered asset rejection
+        let base_spec_path = tmp.path.join("base_spec.json");
+        fs::write(
+            &base_spec_path,
+            serde_json::to_string_pretty(&json!({
+                "specVersion": 1,
+                "archetype": "review-table",
+                "entity": "records",
+                "fields": [
+                    { "id": "category", "type": "text" },
+                    { "id": "amountMinor", "type": "money", "currency": "USD", "scale": 2 },
+                    { "id": "status", "type": "enum", "values": ["new", "approved", "hold"] },
+                    { "id": "note", "type": "text", "editable": true }
+                ],
+                "views": [{
+                    "id": "ledger",
+                    "component": "ReviewTable",
+                    "columns": ["category", "amountMinor", "status", "note"],
+                    "footer": { "aggregate": "sum", "field": "amountMinor", "scope": "all" }
+                }],
+                "actions": [{ "id": "save-review", "kind": "update", "fields": ["status", "note"] }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let ops_path = tmp.path.join("ops.json");
+        fs::write(
+            &ops_path,
+            serde_json::to_string_pretty(&json!([
+                {
+                    "op": "reorderColumns",
+                    "viewId": "ledger",
+                    "columns": ["note", "status", "amountMinor", "category"]
+                },
+                {
+                    "op": "addFilter",
+                    "viewId": "ledger",
+                    "field": "status",
+                    "operator": "equals",
+                    "optional": true
+                },
+                {
+                    "op": "setFooter",
+                    "viewId": "ledger",
+                    "aggregate": "sum",
+                    "field": "amountMinor",
+                    "scope": "filtered"
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        let next_spec_path = tmp.path.join("next_spec.json");
+        apply_template_ops(&base_spec_path, &ops_path, &next_spec_path).unwrap();
+
+        let cand_dir = tmp.path.join("cand_out");
+        compile_local(&dr, &next_spec_path, &cand_dir, None, None, None, true).unwrap();
+        let pkg_path = tmp.path.join("cand.deskpkg");
+        let signed = sign_candidate_with_metadata(
+            &dr,
+            &cand_dir,
+            None,
+            &pkg_path,
+            &SignCandidateMetadata {
+                app_id: Some("11111111-1111-4111-8111-111111111119".to_owned()),
+                name: Some("Hold App".to_owned()),
+                version: Some("1.0.0".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(signed["version"], "1.0.0");
+
+        let report = evaluate_candidate_package(
+            &dr,
+            &pkg_path,
+            "cand-hold-1",
+            &BehavioralEvalExpectations {
+                expected_columns: Some(vec![
+                    "note".to_owned(),
+                    "status".to_owned(),
+                    "amountMinor".to_owned(),
+                    "category".to_owned(),
+                ]),
+                expected_filter_field: Some("status".to_owned()),
+                expected_footer_scope: Some("filtered".to_owned()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert!(report.accepted, "expected PASS, got {}", report.summary);
+        assert_eq!(report.disposition, "ACCEPTED");
+        assert_eq!(report.evaluator_revision, EVALUATOR_REVISION);
+
+        // Validly signed candidate with altered renderer JS is REJECTED by evaluator
+        let bad_dir = tmp.path.join("bad_cand");
+        compile_local(&dr, &next_spec_path, &bad_dir, None, None, None, false).unwrap();
+        fs::write(
+            bad_dir.join("app/assets/index.js"),
+            "console.log('wrong totals renderer');\n",
+        )
+        .unwrap();
+        let bad_tree = sha256_tree(&bad_dir).unwrap();
+        let bad_digest = sha256_tree_digest(&bad_tree).unwrap();
+        antropic_model_router::compiler::record_validation_receipt(&dr, &bad_digest).unwrap();
+        let bad_pkg = tmp.path.join("bad.deskpkg");
+        sign_candidate(&dr, &bad_dir, None, &bad_pkg).unwrap();
+        let bad_report = evaluate_candidate_package(
+            &dr,
+            &bad_pkg,
+            "cand-bad-1",
+            &BehavioralEvalExpectations::default(),
+            None,
+        )
+        .unwrap();
+        assert!(!bad_report.accepted);
+        assert_eq!(bad_report.disposition, "REJECTED");
+        assert_eq!(bad_report.publisher_status, "verified publisher");
+
+        // load_active_spec_for_install fails closed when install missing
+        assert!(load_active_spec_for_install(&dr, "missing-install").is_err());
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_author_signing_key_persists_across_restart_and_fails_closed_when_locked() {
+    if let Ok(phase) = std::env::var("ANTROPIC_AUTHOR_KC_PHASE") {
+        let pub_file = PathBuf::from(std::env::var("ANTROPIC_AUTHOR_PUB_OUT").unwrap());
+        match phase.as_str() {
+            "init" => {
+                let key = obtain_author_signing_key().expect("must create and persist author key");
+                fs::write(&pub_file, hex::encode(key.verifying_key().to_bytes())).unwrap();
+            }
+            "restart" => {
+                let key = obtain_author_signing_key().expect("must reload persisted author key");
+                let expected = fs::read_to_string(&pub_file).unwrap();
+                assert_eq!(hex::encode(key.verifying_key().to_bytes()), expected.trim());
+            }
+            "locked" => {
+                let err = obtain_author_signing_key()
+                    .expect_err("locked keychain must fail closed without ephemeral fallback");
+                assert_eq!(err.code(), RouterErrorCode::CapabilityUnavailable);
+                assert_eq!(err.0.reason.as_deref(), Some("USER_DENIED"));
+            }
+            other => panic!("unknown author kc phase: {other}"),
+        }
+        return;
+    }
+
+    let td = TempTestDir::new("author_kc_f13");
+    let home = td.path.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let kc_path = td.path.join("author_f13.keychain-db");
+    let pub_out = td.path.join("author_pub.hex");
+
+    struct KcCleanup(PathBuf);
+    impl Drop for KcCleanup {
+        fn drop(&mut self) {
+            let _ = Command::new("/usr/bin/security")
+                .args(["delete-keychain"])
+                .arg(&self.0)
+                .status();
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = KcCleanup(kc_path.clone());
+
+    assert!(
+        Command::new("/usr/bin/security")
+            .args(["create-keychain", "-p", "author-pw"])
+            .arg(&kc_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("/usr/bin/security")
+            .args(["unlock-keychain", "-p", "author-pw"])
+            .arg(&kc_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let exe = std::env::current_exe().unwrap();
+    let run_phase = |phase: &str| {
+        let out = Command::new(&exe)
+            .args([
+                "--exact",
+                "macos_author_signing_key_persists_across_restart_and_fails_closed_when_locked",
+                "--nocapture",
+            ])
+            .env("ANTROPIC_AUTHOR_KC_PHASE", phase)
+            .env("ANTROPIC_AUTHOR_PUB_OUT", &pub_out)
+            .env("HOME", &home)
+            .env("ANTROPIC_KEYCHAIN_MODE", "macos")
+            .env("ANTROPIC_KEYCHAIN_PATH", &kc_path)
+            .env_remove("ANTROPIC_VAULT_FILE")
+            .env_remove("E2E_KEYCHAIN_ACTIVE")
+            .env_remove("E2E_KEYCHAIN_PATH")
+            .env_remove("ANTROPIC_KEYCHAIN_LOCKED")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "phase '{phase}' failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_phase("init");
+    run_phase("restart");
+
+    assert!(
+        Command::new("/usr/bin/security")
+            .args(["lock-keychain"])
+            .arg(&kc_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    run_phase("locked");
+}
+
+#[test]
+fn remediation_f11_billed_missing_content_timeout_privacy_dispatch_and_edit_base() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let tmp = TempTestDir::new("rem_f11_f14");
+        let dr = tmp.data_root();
+        let app_id = "app-f11-billed-empty";
+        seed_balance(&dr, app_id, 50_000).unwrap();
+
+        // 1. HTTP 200 JSON missing content but containing usage MUST settle budget_ledger
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _h = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let body = json!({
+                        "id": "chatcmpl-missing-content",
+                        "choices": [{ "message": { "role": "assistant" } }],
+                        "usage": { "prompt_tokens": 100, "completion_tokens": 20 }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let err = generate_appspec(
+            &dr,
+            GenerateOptions {
+                goal: "missing content with usage".to_owned(),
+                provider: Some("openai".to_owned()),
+                endpoint: Some(format!("http://127.0.0.1:{}", addr.port())),
+                model: Some("gpt-4o-mini".to_owned()),
+                app_id: Some(app_id.to_owned()),
+                base_spec: None,
+                base_digest: None,
+                work_class: Some("standard-template".to_owned()),
+                deadline_ms: Some(10_000),
+                max_attempts: 1,
+                no_repair: true,
+                stream: false,
+                cancel_after_ms: None,
+                keychain_account: None,
+            },
+        )
+        .await
+        .expect_err("missing content must fail");
+        assert_eq!(err.code(), RouterErrorCode::SchemaError);
+
+        let conn = open_readonly(&dr.registry_db_path()).unwrap();
+        let (status, settled): (String, Option<i64>) = conn
+            .query_row(
+                "SELECT status, settled_micro_usd FROM budget_ledger WHERE install_id = ?1 ORDER BY rowid DESC LIMIT 1",
+                rusqlite::params![app_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "SETTLED");
+        assert!(settled.unwrap_or(0) > 0);
+
+        // 2. Bound receipt rejects goal/fields mutation with 0 consumption
+        let prev = privacy_preview_builder_from_schema(
+            &dr,
+            PrivacyPreviewSchemaInput {
+                install_id: None,
+                goal: "Original approved goal".to_owned(),
+                fields: vec![],
+                provider: "openai".to_owned(),
+                model: Some("gpt-4o-mini".to_owned()),
+                endpoint: Some(format!("http://127.0.0.1:{}", addr.port())),
+                destination_label: None,
+                purpose: None,
+                ttl_seconds: Some(120),
+                cancel: false,
+            },
+        )
+        .unwrap();
+        let rcpt_id = prev["receiptId"].as_str().unwrap();
+        let digest = prev["payloadDigest"].as_str().unwrap();
+        let err_goal = verify_and_consume_builder_receipt_bound(
+            &dr,
+            rcpt_id,
+            digest,
+            "Mutated malicious goal",
+            Some(&[]),
+            "openai",
+            "gpt-4o-mini",
+            &format!("http://127.0.0.1:{}", addr.port()),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err_goal.0.reason.as_deref(), Some("CONSENT_CHANGED"));
+
+        // 3. CLI privacy_dispatch blocks cancel receipts and consumes send_once atomically
+        let cancel_prev = privacy_preview_builder_from_schema(
+            &dr,
+            PrivacyPreviewSchemaInput {
+                install_id: None,
+                goal: "Canceled disclosure".to_owned(),
+                fields: vec![],
+                provider: "openai".to_owned(),
+                model: Some("gpt-4o-mini".to_owned()),
+                endpoint: Some(format!("http://127.0.0.1:{}", addr.port())),
+                destination_label: None,
+                purpose: None,
+                ttl_seconds: Some(120),
+                cancel: true,
+            },
+        )
+        .unwrap();
+        let cancel_path = tmp.path.join("cancel_prev.json");
+        fs::write(&cancel_path, cancel_prev.to_string()).unwrap();
+        let cancel_err = privacy_dispatch(&dr, &cancel_path, true, None, None, None, None, None)
+            .await
+            .unwrap_err();
+        assert!(cancel_err.to_string().contains("not send_once"));
+
+        // 4. edit_and_compile_for_install fails closed when install_id is missing
+        let wt = tmp.path.join("ec_inst_wt");
+        fs::create_dir_all(wt.join("src")).unwrap();
+        fs::write(wt.join("src/Banner.js"), "export const x = 'a';\n").unwrap();
+        let wt_tree = sha256_tree(&wt).unwrap();
+        let patch_ec = tmp.path.join("patch_ec_inst.json");
+        fs::write(
+            &patch_ec,
+            json!({
+                "baseDigest": sha256_tree_digest(&wt_tree).unwrap(),
+                "operations": [{
+                    "op": "replaceUniqueSpan",
+                    "path": "src/Banner.js",
+                    "expectedFileDigest": wt_tree["src/Banner.js"],
+                    "search": "'a'",
+                    "replace": "'b'"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(
+            edit_and_compile_for_install(
+                &dr,
+                Some("missing-install-id"),
+                &wt,
+                &patch_ec,
+                &tmp.path.join("ec_inst_out"),
+            )
+            .is_err()
+        );
     });
 }

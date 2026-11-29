@@ -109,7 +109,7 @@ _dispatch_case() {
     # F01: Welcome & Model Setup UI (M5, L3)
     # -----------------------------------------------------------------------
     T1-F01-01|T1-F01-02|T1-F01-03|T1-F01-04|T1-F01-05|T2-F01-01|T2-F01-02|T2-F01-03|T2-F01-04|T2-F01-05)
-      require_sut ANTROPIC_STUDIO_DIST ANTROPIC_TEMPLATE_CSV_DIR || return 1
+      require_sut ANTROPIC_STUDIO_BROWSER_DIST ANTROPIC_TEMPLATE_CSV_DIR || return 1
       _run_node_spec "${SUITE_DIR}/webui_specs.mjs" "${case_id}"
       ;;
 
@@ -117,7 +117,7 @@ _dispatch_case() {
     # F02: Create from Spreadsheet & Mapping Preview UI
     # -----------------------------------------------------------------------
     T1-F02-01|T1-F02-02|T1-F02-03|T1-F02-04|T1-F02-05|T2-F02-01|T2-F02-05)
-      require_sut ANTROPIC_STUDIO_DIST || return 1
+      require_sut ANTROPIC_STUDIO_BROWSER_DIST || return 1
       _run_node_spec "${SUITE_DIR}/webui_specs.mjs" "${case_id}"
       ;;
 
@@ -140,7 +140,7 @@ _dispatch_case() {
       ;;
 
     T1-F04-05)
-      require_sut ANTROPIC_STUDIO_DIST ANTROPIC_ROUTER_CLI || return 1
+      require_sut ANTROPIC_STUDIO_BROWSER_DIST ANTROPIC_ROUTER_CLI || return 1
       _run_node_spec "${SUITE_DIR}/webui_specs.mjs" "${case_id}"
       ;;
 
@@ -148,7 +148,7 @@ _dispatch_case() {
     # F06: Draft Preview & Semantic Diff UI
     # -----------------------------------------------------------------------
     T1-F06-01|T1-F06-02|T1-F06-03|T1-F06-04|T1-F06-05|T2-F06-01|T2-F06-02|T2-F06-04|T2-F06-05)
-      require_sut ANTROPIC_STUDIO_DIST ANTROPIC_TEMPLATE_CSV_DIR || return 1
+      require_sut ANTROPIC_STUDIO_BROWSER_DIST ANTROPIC_TEMPLATE_CSV_DIR || return 1
       _run_node_spec "${SUITE_DIR}/webui_specs.mjs" "${case_id}"
       ;;
 
@@ -169,17 +169,17 @@ _dispatch_case() {
     # F08: App Installation Screen & Naming UI
     # -----------------------------------------------------------------------
     T1-F08-01|T1-F08-02|T1-F08-05)
-      require_sut ANTROPIC_STUDIO_DIST ANTROPIC_INSTALLER_CLI ANTROPIC_PKG_CLI || return 1
+      require_sut ANTROPIC_STUDIO_BROWSER_DIST ANTROPIC_INSTALLER_CLI ANTROPIC_PKG_CLI || return 1
       _run_node_spec "${SUITE_DIR}/webui_specs.mjs" "${case_id}"
       ;;
 
     T1-F08-03)
-      require_sut ANTROPIC_STUDIO_DIST ANTROPIC_INSTALLER_CLI ANTROPIC_DESKTOP_E2E_BIN || return 1
+      require_sut ANTROPIC_STUDIO_BROWSER_DIST ANTROPIC_INSTALLER_CLI ANTROPIC_DESKTOP_E2E_BIN || return 1
       _run_node_spec "${SUITE_DIR}/webui_specs.mjs" "${case_id}"
       ;;
 
     T2-F08-04)
-      require_sut ANTROPIC_STUDIO_DIST || return 1
+      require_sut ANTROPIC_STUDIO_BROWSER_DIST || return 1
       _run_node_spec "${SUITE_DIR}/webui_specs.mjs" "${case_id}"
       ;;
 
@@ -192,12 +192,12 @@ _dispatch_case() {
     # Tier 3 Cross-Feature Pairwise Cases
     # -----------------------------------------------------------------------
     T3-01)
-      require_sut ANTROPIC_STUDIO_DIST ANTROPIC_TEMPLATE_CSV_DIR || return 1
+      require_sut ANTROPIC_STUDIO_BROWSER_DIST ANTROPIC_TEMPLATE_CSV_DIR || return 1
       _run_node_spec "${SUITE_DIR}/webui_specs.mjs" "${case_id}"
       ;;
 
     T3-02)
-      require_sut ANTROPIC_STUDIO_DIST ANTROPIC_BROKER_CLI || return 1
+      require_sut ANTROPIC_STUDIO_BROWSER_DIST ANTROPIC_BROKER_CLI || return 1
       _run_node_spec "${SUITE_DIR}/webui_specs.mjs" "${case_id}"
       ;;
 
@@ -232,7 +232,7 @@ _dispatch_case() {
       ;;
 
     T3-35)
-      require_sut ANTROPIC_STUDIO_DIST ANTROPIC_ROUTER_CLI || return 1
+      require_sut ANTROPIC_STUDIO_BROWSER_DIST ANTROPIC_ROUTER_CLI || return 1
       _run_node_spec "${SUITE_DIR}/webui_specs.mjs" "${case_id}"
       ;;
 

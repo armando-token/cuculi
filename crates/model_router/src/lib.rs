@@ -3,6 +3,7 @@
 pub mod budget;
 pub mod compiler;
 pub mod error;
+pub mod evaluator;
 pub mod local_profiler;
 pub mod privacy;
 pub mod providers;
@@ -14,22 +15,36 @@ pub use budget::{
     resolve_work_class, seed_balance, seed_daily_tokens,
 };
 pub use compiler::{
-    apply_module_edit_worktree, apply_template_ops, compile_local, edit_and_compile, sha256_tree,
-    sha256_tree_digest, sign_candidate, sign_preview_verdict, unwrap_and_validate_app_spec,
+    SignCandidateMetadata, apply_module_edit_worktree, apply_template_ops, compile_local,
+    edit_and_compile, edit_and_compile_for_install, load_active_spec_for_install,
+    obtain_author_signing_key, sha256_tree, sha256_tree_digest, sign_candidate,
+    sign_candidate_with_metadata, sign_preview_verdict, unwrap_and_validate_app_spec,
 };
 pub use error::{RouterError, RouterErrorCode};
+pub use evaluator::{
+    BehavioralEvalChecksOutput, BehavioralEvalExpectations, BehavioralEvalReport,
+    EVALUATOR_REVISION, evaluate_candidate_checks, evaluate_candidate_package,
+    record_behavioral_verdict_report,
+};
 pub use local_profiler::{
     local_check_memory_pressure, local_guidance, local_prepare_heavy_build, local_profile,
     local_verify_pin, prompt_assemble,
 };
 pub use privacy::{
-    diagnostics_scrub, in_app_suggest, keychain_set, policy_set_local_only, privacy_dispatch,
-    privacy_edit_preview, privacy_preview_builder, scrub_diagnostic_text, telemetry_flush,
-    updater_check,
+    InAppSuggestInput, KeychainScopedStatus, PrivacyPreviewSchemaField, PrivacyPreviewSchemaInput,
+    build_canonical_builder_disclosure_payload, diagnostics_scrub, in_app_suggest,
+    in_app_suggest_bound, keychain_delete_scoped, keychain_set, keychain_set_scoped,
+    keychain_status_scoped, policy_set_local_only, privacy_dispatch, privacy_edit_preview,
+    privacy_preview_builder, privacy_preview_builder_from_schema, scrub_diagnostic_text,
+    telemetry_flush, updater_check, verify_and_consume_builder_receipt,
+    verify_and_consume_builder_receipt_bound,
 };
 pub use providers::{
-    GenerateOptions, GenerateResult, discover_models, generate_appspec, normalize_app_spec_json,
-    probe_endpoint,
+    GenerateOptions, GenerateResult, default_endpoint_for_provider, discover_models,
+    discover_models_for_account, generate_appspec, keychain_account_for_scope,
+    load_local_only_state, lookup_provider_api_key_for_call, lookup_provider_api_key_strict,
+    normalize_app_spec_json, normalize_provider_key, probe_endpoint, probe_endpoint_for_account,
+    vault_service_for_provider,
 };
 pub use repair::{
     RepairLoopOptions, rebase_repair_job, repair_init, repair_record_attempt, revoke_ai_consent,

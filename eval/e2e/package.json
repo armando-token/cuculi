@@ -12,7 +12,11 @@
     "test:e2e:m3": "./run_e2e.sh --milestone M3",
     "test:e2e:m4": "./run_e2e.sh --milestone M4",
     "test:e2e:m5": "./run_e2e.sh --milestone M5",
-    "test:e2e:m6": "./run_e2e.sh --milestone M6"
+    "test:e2e:m6": "./run_e2e.sh --milestone M6",
+    "witness:pkg-a": "node witnesses/package_a_witnesses.mjs",
+    "q-suite": "python3 -B ../q_suite/run_q_suite.py",
+    "q-suite:list": "python3 -B ../q_suite/run_q_suite.py --list",
+    "q-suite:validate": "python3 -B ../q_suite/run_q_suite.py --validate-only"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.10.0",

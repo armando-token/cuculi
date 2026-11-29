@@ -30,6 +30,16 @@
         "category": "Travel",
         "cursor": "rev-10:id-20",
         "limit": 100
+      },
+      {
+        "filterField": "status",
+        "filterValue": "hold",
+        "limit": 50
+      },
+      {
+        "filterField": "category",
+        "filterValue": "Parts",
+        "limit": 25
       }
     ],
     "recordsUpdate": [
@@ -55,6 +65,14 @@
       {},
       {
         "category": "Supplies"
+      },
+      {
+        "filterField": "status",
+        "filterValue": "hold"
+      },
+      {
+        "filterField": "category",
+        "filterValue": "Parts"
       }
     ],
     "aiSuggest": [
@@ -119,6 +137,45 @@
         "payload": {
           "limit": 10,
           "cursor": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        }
+      },
+      {
+        "name": "partial_filter_field_only",
+        "payload": {
+          "limit": 10,
+          "filterField": "status"
+        }
+      },
+      {
+        "name": "partial_filter_value_only",
+        "payload": {
+          "limit": 10,
+          "filterValue": "hold"
+        }
+      },
+      {
+        "name": "dual_category_and_filterField",
+        "payload": {
+          "limit": 10,
+          "category": "Parts",
+          "filterField": "status",
+          "filterValue": "hold"
+        }
+      },
+      {
+        "name": "unknown_filterField",
+        "payload": {
+          "limit": 10,
+          "filterField": "note",
+          "filterValue": "foo"
+        }
+      },
+      {
+        "name": "invalid_status_filterValue",
+        "payload": {
+          "limit": 10,
+          "filterField": "status",
+          "filterValue": "pending"
         }
       }
     ],
@@ -195,6 +252,40 @@
         "name": "category_multibyte_exceeds_256_bytes",
         "payload": {
           "category": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        }
+      },
+      {
+        "name": "partial_filter_field_only",
+        "payload": {
+          "filterField": "status"
+        }
+      },
+      {
+        "name": "partial_filter_value_only",
+        "payload": {
+          "filterValue": "hold"
+        }
+      },
+      {
+        "name": "dual_category_and_filterField",
+        "payload": {
+          "category": "Parts",
+          "filterField": "status",
+          "filterValue": "hold"
+        }
+      },
+      {
+        "name": "unknown_filterField",
+        "payload": {
+          "filterField": "note",
+          "filterValue": "foo"
+        }
+      },
+      {
+        "name": "invalid_status_filterValue",
+        "payload": {
+          "filterField": "status",
+          "filterValue": "pending"
         }
       }
     ],

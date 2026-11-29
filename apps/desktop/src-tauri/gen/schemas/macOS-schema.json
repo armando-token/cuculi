@@ -219,16 +219,166 @@
           "markdownDescription": "Enables the guest_view_pref_set command without any pre-configured scope."
         },
         {
+          "description": "Enables the studio_cancel_operation command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-cancel-operation",
+          "markdownDescription": "Enables the studio_cancel_operation command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_evaluate_candidate command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-evaluate-candidate",
+          "markdownDescription": "Enables the studio_evaluate_candidate command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_export_package command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-export-package",
+          "markdownDescription": "Enables the studio_export_package command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_export_records_csv command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-export-records-csv",
+          "markdownDescription": "Enables the studio_export_records_csv command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_export_source command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-export-source",
+          "markdownDescription": "Enables the studio_export_source command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_generate_or_edit command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-generate-or-edit",
+          "markdownDescription": "Enables the studio_generate_or_edit command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_get_bootstrap command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-get-bootstrap",
+          "markdownDescription": "Enables the studio_get_bootstrap command without any pre-configured scope."
+        },
+        {
           "description": "Enables the studio_get_status command without any pre-configured scope.",
           "type": "string",
           "const": "allow-studio-get-status",
           "markdownDescription": "Enables the studio_get_status command without any pre-configured scope."
         },
         {
+          "description": "Enables the studio_in_app_ai_suggest command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-in-app-ai-suggest",
+          "markdownDescription": "Enables the studio_in_app_ai_suggest command without any pre-configured scope."
+        },
+        {
           "description": "Enables the studio_install_package command without any pre-configured scope.",
           "type": "string",
           "const": "allow-studio-install-package",
           "markdownDescription": "Enables the studio_install_package command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_job_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-job-status",
+          "markdownDescription": "Enables the studio_job_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_keychain_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-keychain-delete",
+          "markdownDescription": "Enables the studio_keychain_delete command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_keychain_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-keychain-set",
+          "markdownDescription": "Enables the studio_keychain_set command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_keychain_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-keychain-status",
+          "markdownDescription": "Enables the studio_keychain_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_list_backups command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-list-backups",
+          "markdownDescription": "Enables the studio_list_backups command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_list_installed_records command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-list-installed-records",
+          "markdownDescription": "Enables the studio_list_installed_records command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_open_installed_app command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-open-installed-app",
+          "markdownDescription": "Enables the studio_open_installed_app command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_pin_version command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-pin-version",
+          "markdownDescription": "Enables the studio_pin_version command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_privacy_preview command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-privacy-preview",
+          "markdownDescription": "Enables the studio_privacy_preview command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_probe_endpoint command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-probe-endpoint",
+          "markdownDescription": "Enables the studio_probe_endpoint command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_recreate_launcher command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-recreate-launcher",
+          "markdownDescription": "Enables the studio_recreate_launcher command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_restore_data_backup command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-restore-data-backup",
+          "markdownDescription": "Enables the studio_restore_data_backup command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_rollback_installed_app command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-rollback-installed-app",
+          "markdownDescription": "Enables the studio_rollback_installed_app command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_set_in_app_ai_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-set-in-app-ai-config",
+          "markdownDescription": "Enables the studio_set_in_app_ai_config command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_set_local_only_policy command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-set-local-only-policy",
+          "markdownDescription": "Enables the studio_set_local_only_policy command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_uninstall_app command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-uninstall-app",
+          "markdownDescription": "Enables the studio_uninstall_app command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the studio_update_installed_app command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-studio-update-installed-app",
+          "markdownDescription": "Enables the studio_update_installed_app command without any pre-configured scope."
         },
         {
           "description": "Denies the guest_ai_suggest command without any pre-configured scope.",
@@ -273,16 +423,166 @@
           "markdownDescription": "Denies the guest_view_pref_set command without any pre-configured scope."
         },
         {
+          "description": "Denies the studio_cancel_operation command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-cancel-operation",
+          "markdownDescription": "Denies the studio_cancel_operation command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_evaluate_candidate command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-evaluate-candidate",
+          "markdownDescription": "Denies the studio_evaluate_candidate command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_export_package command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-export-package",
+          "markdownDescription": "Denies the studio_export_package command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_export_records_csv command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-export-records-csv",
+          "markdownDescription": "Denies the studio_export_records_csv command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_export_source command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-export-source",
+          "markdownDescription": "Denies the studio_export_source command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_generate_or_edit command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-generate-or-edit",
+          "markdownDescription": "Denies the studio_generate_or_edit command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_get_bootstrap command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-get-bootstrap",
+          "markdownDescription": "Denies the studio_get_bootstrap command without any pre-configured scope."
+        },
+        {
           "description": "Denies the studio_get_status command without any pre-configured scope.",
           "type": "string",
           "const": "deny-studio-get-status",
           "markdownDescription": "Denies the studio_get_status command without any pre-configured scope."
         },
         {
+          "description": "Denies the studio_in_app_ai_suggest command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-in-app-ai-suggest",
+          "markdownDescription": "Denies the studio_in_app_ai_suggest command without any pre-configured scope."
+        },
+        {
           "description": "Denies the studio_install_package command without any pre-configured scope.",
           "type": "string",
           "const": "deny-studio-install-package",
           "markdownDescription": "Denies the studio_install_package command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_job_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-job-status",
+          "markdownDescription": "Denies the studio_job_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_keychain_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-keychain-delete",
+          "markdownDescription": "Denies the studio_keychain_delete command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_keychain_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-keychain-set",
+          "markdownDescription": "Denies the studio_keychain_set command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_keychain_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-keychain-status",
+          "markdownDescription": "Denies the studio_keychain_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_list_backups command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-list-backups",
+          "markdownDescription": "Denies the studio_list_backups command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_list_installed_records command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-list-installed-records",
+          "markdownDescription": "Denies the studio_list_installed_records command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_open_installed_app command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-open-installed-app",
+          "markdownDescription": "Denies the studio_open_installed_app command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_pin_version command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-pin-version",
+          "markdownDescription": "Denies the studio_pin_version command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_privacy_preview command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-privacy-preview",
+          "markdownDescription": "Denies the studio_privacy_preview command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_probe_endpoint command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-probe-endpoint",
+          "markdownDescription": "Denies the studio_probe_endpoint command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_recreate_launcher command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-recreate-launcher",
+          "markdownDescription": "Denies the studio_recreate_launcher command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_restore_data_backup command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-restore-data-backup",
+          "markdownDescription": "Denies the studio_restore_data_backup command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_rollback_installed_app command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-rollback-installed-app",
+          "markdownDescription": "Denies the studio_rollback_installed_app command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_set_in_app_ai_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-set-in-app-ai-config",
+          "markdownDescription": "Denies the studio_set_in_app_ai_config command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_set_local_only_policy command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-set-local-only-policy",
+          "markdownDescription": "Denies the studio_set_local_only_policy command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_uninstall_app command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-uninstall-app",
+          "markdownDescription": "Denies the studio_uninstall_app command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the studio_update_installed_app command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-studio-update-installed-app",
+          "markdownDescription": "Denies the studio_update_installed_app command without any pre-configured scope."
         },
         {
           "description": "Default core plugins set.\n#### This default permission set includes:\n\n- `core:path:default`\n- `core:event:default`\n- `core:window:default`\n- `core:webview:default`\n- `core:app:default`\n- `core:image:default`\n- `core:resources:default`\n- `core:menu:default`\n- `core:tray:default`",

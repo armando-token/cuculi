@@ -64,6 +64,7 @@ impl DataRoot {
         create_private_dir(&self.root)?;
         create_private_dir(&self.apps_dir())?;
         create_private_dir(&self.staging_dir())?;
+        create_private_dir(&self.candidates_dir())?;
         create_private_dir(&self.locks_dir())?;
         create_private_dir(&self.runs_dir())?;
         Ok(())
@@ -125,6 +126,15 @@ impl DataRoot {
 
     pub fn staging_dir(&self) -> PathBuf {
         self.root.join("staging")
+    }
+
+    pub fn candidates_dir(&self) -> PathBuf {
+        self.root.join("candidates")
+    }
+
+    pub fn candidate_dir(&self, candidate_id: &str) -> Result<PathBuf, StorageError> {
+        validate_safe_id(candidate_id, "candidate_id")?;
+        Ok(self.candidates_dir().join(candidate_id))
     }
 
     pub fn staging_txn_dir(&self, txn_id: &str) -> Result<PathBuf, StorageError> {

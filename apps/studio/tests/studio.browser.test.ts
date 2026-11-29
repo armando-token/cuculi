@@ -12,6 +12,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const STUDIO_DIR = path.resolve(__dirname, "..");
 const DIST_DIR = path.join(STUDIO_DIR, "dist");
+const DIST_BROWSER_FIXTURE_DIR = path.join(STUDIO_DIR, "dist-browser-fixture");
 
 function findCachedChromiumExecutable(): string | null {
   if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
@@ -317,9 +318,14 @@ describe("@antropic/studio bundle safety", () => {
       stdio: "pipe",
       env: { ...process.env, NODE_ENV: "production" },
     });
+    execFileSync("npx", ["vite", "build", "--mode", "browser-fixture"], {
+      cwd: STUDIO_DIR,
+      stdio: "pipe",
+      env: { ...process.env, NODE_ENV: "production" },
+    });
   });
 
-  it("builds deterministic dist files with zero external URLs, eval, new Function, or __TAURI__", () => {
+  it("builds deterministic dist files with zero external URLs, eval, new Function, __TAURI__, or browser-fixture code", () => {
     const html = fs.readFileSync(path.join(DIST_DIR, "index.html"), "utf8");
     const js = fs.readFileSync(path.join(DIST_DIR, "assets", "index.js"), "utf8");
     const css = fs.readFileSync(path.join(DIST_DIR, "assets", "style.css"), "utf8");
@@ -332,17 +338,28 @@ describe("@antropic/studio bundle safety", () => {
       .replace(/https:\/\/react\.dev\/errors\//g, "");
     expect(jsUserUrlsStripped).not.toMatch(/https?:\/\//i);
     expect(js).not.toContain("__TAURI__");
+    expect(js).not.toContain("BrowserFixtureBridge");
+    expect(js).not.toContain("11111111-1111-4111-8111-111111111111");
+    expect(js).not.toContain("golden-v1-0-0-digest");
     expect(js).not.toMatch(/\beval\s*\(/);
     expect(js).not.toMatch(/new\s+Function\s*\(/);
     expect(css).toContain(".studio-shell");
     expect(css).toContain(".review-table-footer");
+
+    const fixtureJs = fs.readFileSync(
+      path.join(DIST_BROWSER_FIXTURE_DIR, "assets", "index.js"),
+      "utf8",
+    );
+    expect(fixtureJs).toContain("11111111-1111-4111-8111-111111111111");
   });
 });
 
 describeBrowser("@antropic/studio 8-screen Chromium E2E & axe-core", () => {
   let browser: Browser;
   let server: http.Server;
+  let prodServer: http.Server;
   let url: string;
+  let prodUrl: string;
   let serverPort: number;
 
   beforeAll(async () => {
@@ -351,10 +368,20 @@ describeBrowser("@antropic/studio 8-screen Chromium E2E & axe-core", () => {
       stdio: "pipe",
       env: { ...process.env, NODE_ENV: "production" },
     });
-    const started = await startStaticDistServer(DIST_DIR);
+    execFileSync("npx", ["vite", "build", "--mode", "browser-fixture"], {
+      cwd: STUDIO_DIR,
+      stdio: "pipe",
+      env: { ...process.env, NODE_ENV: "production" },
+    });
+    const started = await startStaticDistServer(DIST_BROWSER_FIXTURE_DIR);
     server = started.server;
     url = started.url;
     serverPort = started.port;
+
+    const startedProd = await startStaticDistServer(DIST_DIR);
+    prodServer = startedProd.server;
+    prodUrl = startedProd.url;
+
     browser = await chromium.launch({
       headless: true,
       executablePath: CHROMIUM_EXE!,
@@ -366,7 +393,37 @@ describeBrowser("@antropic/studio 8-screen Chromium E2E & axe-core", () => {
     if (server) {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+    if (prodServer) {
+      await new Promise<void>((resolve) => prodServer.close(() => resolve()));
+    }
   });
+
+  it("renders Native Bridge Unavailable in production dist without __TAURI_INTERNALS__ and allows Sample Data only", async () => {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+    const page = await context.newPage();
+    await page.goto(prodUrl, { waitUntil: "networkidle" });
+
+    await page.locator('[data-testid="native-bridge-unavailable"]').waitFor();
+    const bodyText = await page.locator("body").innerText();
+    expect(bodyText).toContain("Native Bridge Unavailable");
+    expect(bodyText).not.toContain("Supplier CSV Review");
+    expect(bodyText).not.toContain("11111111-1111-4111-8111-111111111111");
+    expect(await page.locator('[data-testid="nav-install"]').count()).toBe(0);
+
+    const axe = await new AxeBuilder({ page }).analyze();
+    const serious = axe.violations.filter(
+      (v) => v.impact === "critical" || v.impact === "serious",
+    );
+    expect(serious).toEqual([]);
+
+    await page.click('[data-testid="try-sample-app"]');
+    await page.locator('[data-testid="review-table"]').waitFor();
+    const sampleBody = await page.locator("body").innerText();
+    expect(sampleBody).toContain("Sample Data");
+    expect(sampleBody).toContain("$35.75");
+
+    await context.close();
+  }, 30000);
 
   it("renders all 8 screens with zero clipping, zero occlusion, keyboard Tab, and 0 critical/serious axe violations", async () => {
     const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
@@ -694,6 +751,9 @@ describeBrowser("@antropic/studio 8-screen Chromium E2E & axe-core", () => {
 
     await page.goto(`${url}/?candidate=tampered_digest_after_verdict`, { waitUntil: "networkidle" });
     await page.click('[data-testid="nav-install"]');
+    expect(
+      await page.locator('[data-testid="import-preview-rows-checkbox"]').isChecked(),
+    ).toBe(false);
     await page.click('[data-testid="sign-install-btn"]');
     await page.waitForFunction(() => /digest mismatch/i.test(document.body?.innerText ?? ""));
     expect(await page.locator("body").innerText()).toMatch(/digest mismatch/i);
@@ -738,7 +798,7 @@ describeBrowser("@antropic/studio 8-screen Chromium E2E & axe-core", () => {
     // Configure In-App AI on Screen 1 with scheme-less loopback endpoint and separate In-App key
     const inAppKey = "sk-INAPP-LOOPBACK-CANARY-4455";
     await page.selectOption('[data-testid="inapp-provider-select"]', "openai");
-    await page.fill('[data-testid="builder-endpoint-input"]', `127.0.0.1:${mock200.port}`);
+    await page.fill('[data-testid="inapp-endpoint-input"]', `127.0.0.1:${mock200.port}`);
     await page.fill('[data-testid="inapp-api-key-input"]', inAppKey);
     await page.click('[data-testid="save-inapp-key-btn"]');
     await assertNoSecretInBrowser(page, inAppKey);
@@ -799,5 +859,659 @@ describeBrowser("@antropic/studio 8-screen Chromium E2E & axe-core", () => {
 
     await context.close();
     await new Promise<void>((resolve) => mock200.server.close(() => resolve()));
+  }, 45000);
+
+  it("enforces duplicate-click suppression and cancels in-flight probe cleanly", async () => {
+    let resolveSlow: (() => void) | null = null;
+    const slowServer = http.createServer((req, res) => {
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, {
+          "access-control-allow-origin": "*",
+          "access-control-allow-headers": "content-type,authorization",
+          "access-control-allow-methods": "GET,POST,OPTIONS",
+        });
+        res.end();
+        return;
+      }
+      resolveSlow = () => {
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "access-control-allow-origin": "*",
+        });
+        res.end(JSON.stringify({ ok: true }));
+      };
+    });
+    const slowPort = await new Promise<number>((resolve) => {
+      slowServer.listen(0, "127.0.0.1", () => {
+        const addr = slowServer.address();
+        if (!addr || typeof addr === "string") throw new Error("slowServer bind failed");
+        resolve(addr.port);
+      });
+    });
+
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+    const page = await context.newPage();
+    await page.goto(url, { waitUntil: "networkidle" });
+
+    await page.selectOption('[data-testid="builder-provider-select"]', "openai");
+    await page.fill('[data-testid="builder-endpoint-input"]', `http://127.0.0.1:${slowPort}`);
+    await page.fill('[data-testid="builder-api-key-input"]', "sk-SLOW-PROBE-1");
+    await page.click('[data-testid="save-builder-key-btn"]');
+    await page.click('[data-testid="probe-builder-btn"]');
+
+    await page.locator('[data-testid="cancel-op-btn"]').waitFor();
+    expect(await page.locator('[data-testid="probe-builder-btn"]').isDisabled()).toBe(true);
+    expect(await page.locator('[data-testid="save-builder-key-btn"]').isDisabled()).toBe(true);
+
+    await page.click('[data-testid="cancel-op-btn"]');
+    await page.waitForFunction(() =>
+      /\[Canceled\]/i.test(document.body?.innerText ?? ""),
+    );
+    expect(await page.locator('[data-testid="probe-builder-btn"]').isEnabled()).toBe(true);
+
+    if (resolveSlow) (resolveSlow as () => void)();
+    await context.close();
+    await new Promise<void>((resolve) => slowServer.close(() => resolve()));
+  }, 30000);
+
+  it("exercises Screen 7 recovery/restore-cancel/pin/uninstall and Screen 8 export actions cleanly", async () => {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+    const page = await context.newPage();
+    await page.goto(url, { waitUntil: "networkidle" });
+
+    // Screen 7: Update, Rollback, Restore Cancel (non-mutating), Restore Confirm, Recreate Launcher, Uninstall
+    await page.click('[data-testid="nav-history-recovery"]');
+    await page.click('[data-testid="apply-nl-update-btn"]');
+    await page.waitForFunction(() =>
+      /Applied bounded update/i.test(document.body?.innerText ?? ""),
+    );
+
+    await page.click('[data-testid="rollback-v1-btn"]');
+    await page.waitForFunction(() =>
+      /Restore version 1\.0 and keep all 40 current records\./i.test(
+        document.querySelector('[data-testid="recovery-status-banner"]')?.textContent ?? "",
+      ),
+    );
+
+    // Prepare restore -> Cancel -> must NOT mutate or emit rescue checkpoint
+    await page.click('[data-testid="restore-backup-btn"]');
+    await page.locator('[data-testid="restore-confirm-panel"]').waitFor();
+    await page.click('[data-testid="cancel-restore-btn"]');
+    await page.waitForFunction(() =>
+      /canceled/i.test(
+        document.querySelector('[data-testid="recovery-status-banner"]')?.textContent ?? "",
+      ),
+    );
+
+    // Prepare restore -> Confirm -> creates rescue snapshot
+    await page.click('[data-testid="restore-backup-btn"]');
+    await page.locator('[data-testid="confirm-restore-btn"]').waitFor();
+    await page.click('[data-testid="confirm-restore-btn"]');
+    await page.waitForFunction(() =>
+      /rescue-fixture-001/i.test(
+        document.querySelector('[data-testid="recovery-status-banner"]')?.textContent ?? "",
+      ),
+    );
+
+    await page.click('[data-testid="recreate-launcher-recovery-btn"]');
+    await page.waitForFunction(() =>
+      /Launcher repaired/i.test(
+        document.querySelector('[data-testid="recovery-status-banner"]')?.textContent ?? "",
+      ),
+    );
+
+    await page.click('[data-testid="uninstall-app-btn"]');
+    await page.waitForFunction(() =>
+      /Keep Data by default/i.test(
+        document.querySelector('[data-testid="recovery-status-banner"]')?.textContent ?? "",
+      ),
+    );
+
+    // Screen 8: Export .deskpkg, CSV, and Developer Source
+    await page.click('[data-testid="nav-share-export"]');
+    await page.click('[data-testid="export-deskpkg-btn"]');
+    await page.waitForFunction(() =>
+      /\.deskpkg/i.test(document.body?.innerText ?? "") &&
+      /0 (business|selected business) rows/i.test(document.body?.innerText ?? ""),
+    );
+    await page.click('[data-testid="export-records-csv-btn"]');
+    await page.waitForFunction(() =>
+      /CSV/i.test(document.body?.innerText ?? ""),
+    );
+    await page.click('[data-testid="export-dev-source-btn"]');
+    await page.waitForFunction(() =>
+      /source|Cargo\.toml/i.test(document.body?.innerText ?? ""),
+    );
+
+    await context.close();
+  }, 45000);
+
+  it("reinstalls retained uninstalled AppX via studio_install_package without updating active AppY or passing uninstalled installId as edit base", async () => {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+    const page = await context.newPage();
+
+    const appXId = "11111111-1111-4111-8111-111111111111";
+    const appYId = "22222222-2222-4222-8222-222222222222";
+    const specJson = JSON.stringify({
+      specVersion: 1,
+      archetype: "review-table",
+      entity: "records",
+      fields: [
+        { id: "category", type: "text" },
+        { id: "amountMinor", type: "money", currency: "USD", scale: 2 },
+        { id: "status", type: "enum", values: ["new", "approved", "hold"] },
+        { id: "note", type: "text", editable: true },
+      ],
+      views: [
+        {
+          id: "ledger",
+          component: "ReviewTable",
+          columns: ["category", "amountMinor", "status", "note"],
+          filter: { field: "category", operator: "equals", optional: true },
+          footer: { aggregate: "sum", field: "amountMinor", scope: "all" },
+        },
+      ],
+      actions: [{ id: "save-review", kind: "update", fields: ["status", "note"] }],
+    });
+
+    await page.addInitScript(
+      ({ appXId, appYId, specJson }) => {
+        const calls: Array<{ cmd: string; args: unknown }> = [];
+        let reinstalled = false;
+        (window as unknown as { __TAURI_CALLS__: typeof calls }).__TAURI_CALLS__ = calls;
+        (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__ = {
+          invoke: async (cmd: string, args?: unknown) => {
+            calls.push({ cmd, args });
+            const req = (args as { request?: Record<string, unknown> } | undefined)?.request ?? {};
+            if (cmd === "studio_get_bootstrap") {
+              const appY = {
+                installId: appYId,
+                appId: appYId,
+                displayName: "Active AppY",
+                sanitizedName: "Active AppY",
+                launcherPath: "~/Applications/Active AppY.app",
+                version: "1.0.0",
+                activeDigest: "sha256:digest-y-v1",
+                mutationWatermark: 0,
+                capabilities: ["records.read", "records.write"],
+                installedAt: "2026-11-29T00:00:00Z",
+                pinned: false,
+                recordCount: 3,
+                backupTimestamp: "",
+                specJson,
+                installState: "ACTIVE",
+              };
+              const appX = {
+                installId: appXId,
+                appId: appXId,
+                displayName: "Retained AppX",
+                sanitizedName: "Retained AppX",
+                launcherPath: "",
+                version: "1.0.0",
+                activeDigest: reinstalled ? "sha256:rel-x-1" : "",
+                mutationWatermark: 2,
+                capabilities: ["records.read", "records.write"],
+                installedAt: "2026-11-28T00:00:00Z",
+                pinned: false,
+                recordCount: 7,
+                backupTimestamp: "",
+                specJson,
+                installState: reinstalled ? "ACTIVE" : "UNINSTALLED",
+              };
+              return {
+                ok: true,
+                schemaVersion: 6,
+                dataRoot: "/tmp/dr",
+                offline: false,
+                strictLocalOnly: false,
+                activeInstalledId: reinstalled ? appXId : appYId,
+                installedApps: reinstalled ? [appY, appX] : [appY],
+                retainedUninstalledApps: reinstalled ? [] : [appX],
+                activeInstallHistory: [],
+                grants: [],
+                recentReceipts: [],
+                keychain: {
+                  backend: "mock",
+                  unlocked: true,
+                  builderConfigured: true,
+                  inAppConfigured: false,
+                },
+                legacyLaunchEntries: [],
+              };
+            }
+            if (cmd === "studio_list_backups") {
+              return { ok: true, installId: req.installId, liveRowCount: 3, liveMutationWatermark: 0, backups: [] };
+            }
+            if (cmd === "studio_list_installed_records") {
+              return { ok: true, installId: req.installId, activeDigest: "sha256:digest-y-v1", rows: [], totalRowCount: 3, filteredTotalMinor: "0" };
+            }
+            if (cmd === "studio_privacy_preview") {
+              return {
+                ok: true,
+                canceled: false,
+                receiptId: "rcpt-x-1",
+                provider: "openai",
+                model: "gpt-4o-mini",
+                destination: "https://api.openai.com/v1",
+                destinationDisplay: "OpenAI",
+                purpose: "builder-generate",
+                route: "cloud",
+                dataCategories: ["goal"],
+                realRowsIncluded: 0,
+                estimatedTokens: 100,
+                estimatedCostUsd: "$0.0001",
+                sanitizedPayload: { goal: req.goal ?? "" },
+                payloadText: "{}",
+                payloadDigest: "a".repeat(64),
+                expiresAt: "2026-11-30T00:00:00Z",
+              };
+            }
+            if (cmd === "studio_generate_or_edit") {
+              if (req.installId === appXId) {
+                throw new Error("UNINSTALLED installId must not be passed as edit base");
+              }
+              return {
+                ok: true,
+                jobId: "job-x-1",
+                operationId: req.operationId ?? "op-x-1",
+                status: "succeeded",
+                mode: "generate",
+                installId: "33333333-3333-4333-8333-333333333333",
+                candidateId: "cand-x-1",
+                candidateDir: "/tmp/cand-x-1",
+                candidatePackagePath: "/tmp/cand-x-1.deskpkg",
+                releaseDigest: "sha256:rel-x-1",
+                specHash: "b".repeat(64),
+                treeDigest: "c".repeat(64),
+                spec: JSON.parse(specJson),
+                provider: "openai",
+                model: "gpt-4o-mini",
+                endpoint: "https://api.openai.com/v1",
+                settledMicroUsd: 0,
+                reservationHeld: false,
+                costStatus: "final",
+              };
+            }
+            if (cmd === "studio_evaluate_candidate") {
+              return {
+                ok: true,
+                verdictId: "verd-x-1",
+                candidateId: req.candidateId,
+                releaseDigest: "sha256:rel-x-1",
+                specHash: "b".repeat(64),
+                treeDigest: "c".repeat(64),
+                evaluatorRevision: "eval-v1",
+                publisherVerified: true,
+                publisherKeyId: "pub-1",
+                publisherStatus: "verified publisher",
+                disposition: "ACCEPTED",
+                accepted: true,
+                checksRun: ["appspec_v1_validation"],
+                summary: "PASSED",
+                verdictPath: "/tmp/v-1.json",
+                webviewVerified: false,
+              };
+            }
+            if (cmd === "studio_install_package") {
+              reinstalled = true;
+              return {
+                ok: true,
+                status: "succeeded",
+                operationId: req.operationId,
+                requestHash: req.requestHash ?? "h",
+                installedApp: {
+                  installId: req.installId,
+                  appId: appXId,
+                  displayName: "Retained AppX",
+                  sanitizedName: "Retained AppX",
+                  launcherPath: "~/Applications/Retained AppX.app",
+                  version: "1.0.0",
+                  activeDigest: "sha256:rel-x-1",
+                  mutationWatermark: 2,
+                  capabilities: ["records.read", "records.write"],
+                  installedAt: "2026-11-29T00:00:00Z",
+                  pinned: false,
+                  recordCount: 7,
+                  backupTimestamp: "",
+                  specJson,
+                  installState: "ACTIVE",
+                },
+              };
+            }
+            if (cmd === "studio_update_installed_app") {
+              throw new Error("studio_update_installed_app must not be called for retained reinstall");
+            }
+            return { ok: true };
+          },
+        };
+      },
+      { appXId, appYId, specJson },
+    );
+
+    await page.goto(prodUrl, { waitUntil: "networkidle" });
+    await page.click('[data-testid="nav-history-recovery"]');
+    await page.locator(`[data-testid="reinstall-retained-${appXId}"]`).waitFor();
+    await page.click(`[data-testid="reinstall-retained-${appXId}"]`);
+
+    await page.click('[data-testid="nav-create-spreadsheet"]');
+    await page.click('[data-testid="generate-appspec-btn"]');
+    await page.locator('[data-testid="privacy-receipt-modal"]').waitFor();
+    await page.click('[data-testid="approve-receipt-btn"]');
+    await page.locator('[data-testid="privacy-receipt-modal"]').waitFor({ state: "detached" });
+
+    await page.click('[data-testid="nav-draft-preview"]');
+    await page.locator('[data-testid="preview-install-btn"]').waitFor();
+    await page.click('[data-testid="preview-install-btn"]');
+
+    const signBtn = page.locator('[data-testid="sign-install-btn"]');
+    await signBtn.waitFor();
+    expect(await signBtn.innerText()).toBe("Sign & Install");
+    await signBtn.click();
+
+    await page.waitForFunction(() =>
+      /Installed Retained AppX/i.test(document.body?.innerText ?? ""),
+    );
+
+    const calls = await page.evaluate(
+      () => (window as unknown as { __TAURI_CALLS__: Array<{ cmd: string; args: { request?: Record<string, unknown> } }> }).__TAURI_CALLS__,
+    );
+    const previewCalls = calls.filter((c) => c.cmd === "studio_privacy_preview");
+    const genCalls = calls.filter((c) => c.cmd === "studio_generate_or_edit");
+    const updateCalls = calls.filter((c) => c.cmd === "studio_update_installed_app");
+    const installCalls = calls.filter((c) => c.cmd === "studio_install_package");
+
+    expect(previewCalls).toHaveLength(1);
+    expect(previewCalls[0]?.args?.request?.installId).toBeUndefined();
+    expect(genCalls).toHaveLength(1);
+    expect(genCalls[0]?.args?.request?.installId).toBeUndefined();
+    expect(genCalls[0]?.args?.request?.appId).toBe(appXId);
+    expect(updateCalls).toHaveLength(0);
+    expect(installCalls).toHaveLength(1);
+    expect(installCalls[0]?.args?.request?.installId).toBe(appXId);
+
+    await context.close();
+  }, 45000);
+
+  it("isolates In-App AI endpoint from Builder endpoint across distinct providers and handles Screen 4 CAS_CONFLICT", async () => {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+    const page = await context.newPage();
+
+    const appYId = "22222222-2222-4222-8222-222222222222";
+    const specJson = JSON.stringify({
+      specVersion: 1,
+      archetype: "review-table",
+      entity: "records",
+      fields: [
+        { id: "category", type: "text" },
+        { id: "amountMinor", type: "money", currency: "USD", scale: 2 },
+        { id: "status", type: "enum", values: ["new", "approved", "hold"] },
+        { id: "note", type: "text", editable: true },
+      ],
+      views: [
+        {
+          id: "ledger",
+          component: "ReviewTable",
+          columns: ["category", "amountMinor", "status", "note"],
+          filter: { field: "category", operator: "equals", optional: true },
+          footer: { aggregate: "sum", field: "amountMinor", scope: "all" },
+        },
+      ],
+      actions: [
+        { id: "save-review", kind: "update", fields: ["status", "note"] },
+        { id: "ai-review", kind: "ai.suggest", purpose: "review-anomaly", fields: ["category", "amountMinor"] },
+      ],
+    });
+
+    await page.addInitScript(
+      ({ appYId, specJson }) => {
+        const calls: Array<{ cmd: string; args: unknown }> = [];
+        let activeDigest = "sha256:digest-y-v1";
+        (window as unknown as { __TAURI_CALLS__: typeof calls }).__TAURI_CALLS__ = calls;
+        (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__ = {
+          invoke: async (cmd: string, args?: unknown) => {
+            calls.push({ cmd, args });
+            const req = (args as { request?: Record<string, unknown> } | undefined)?.request ?? {};
+            if (cmd === "studio_get_bootstrap") {
+              return {
+                ok: true,
+                schemaVersion: 6,
+                dataRoot: "/tmp/dr",
+                offline: false,
+                strictLocalOnly: false,
+                activeInstalledId: appYId,
+                installedApps: [
+                  {
+                    installId: appYId,
+                    appId: appYId,
+                    displayName: "Active AppY",
+                    sanitizedName: "Active AppY",
+                    launcherPath: "~/Applications/Active AppY.app",
+                    version: "1.0.0",
+                    activeDigest,
+                    mutationWatermark: 0,
+                    capabilities: ["records.read", "records.write"],
+                    installedAt: "2026-11-29T00:00:00Z",
+                    pinned: false,
+                    recordCount: 1,
+                    backupTimestamp: "",
+                    specJson,
+                    installState: "ACTIVE",
+                  },
+                ],
+                retainedUninstalledApps: [],
+                activeInstallHistory: [],
+                grants: [],
+                recentReceipts: [],
+                keychain: {
+                  backend: "mock",
+                  unlocked: true,
+                  builderConfigured: true,
+                  inAppConfigured: true,
+                },
+                legacyLaunchEntries: [],
+              };
+            }
+            if (cmd === "studio_list_backups") {
+              return { ok: true, installId: req.installId, liveRowCount: 1, liveMutationWatermark: 0, backups: [] };
+            }
+            if (cmd === "studio_list_installed_records") {
+              return {
+                ok: true,
+                installId: req.installId,
+                activeDigest,
+                rows: [
+                  {
+                    id: "R01",
+                    category: "Parts",
+                    amountMinor: "1050",
+                    currency: "USD",
+                    status: "new",
+                    note: "check",
+                    revision: 0,
+                  },
+                ],
+                totalRowCount: 1,
+                filteredTotalMinor: "1050",
+              };
+            }
+            if (cmd === "studio_set_in_app_ai_config") {
+              return {
+                ok: true,
+                status: "succeeded",
+                config: {
+                  provider: req.provider,
+                  model: "qwen2.5-coder:3b",
+                  endpoint: req.endpoint ?? "",
+                  destinationLabel: req.destinationLabel ?? "",
+                  updatedAt: "2026-11-29T00:00:00Z",
+                },
+                keychain: {
+                  backend: "mock",
+                  unlocked: true,
+                  builderConfigured: true,
+                  inAppConfigured: false,
+                },
+              };
+            }
+            if (cmd === "studio_in_app_ai_suggest") {
+              return {
+                ok: true,
+                status: "succeeded",
+                canceled: false,
+                suggestion: "ok",
+                route: "local",
+                settledMicroUsd: 0,
+                dailyTokensUsed: 10,
+                message: "Local suggestion ok",
+              };
+            }
+            if (cmd === "studio_privacy_preview") {
+              return {
+                ok: true,
+                canceled: false,
+                receiptId: "rcpt-cas-1",
+                provider: "openai",
+                model: "gpt-4o-mini",
+                destination: "https://api.openai.com/v1",
+                destinationDisplay: "OpenAI",
+                purpose: "builder-edit",
+                route: "cloud",
+                dataCategories: ["goal"],
+                realRowsIncluded: 0,
+                estimatedTokens: 100,
+                estimatedCostUsd: "$0.0001",
+                sanitizedPayload: { goal: req.goal ?? "" },
+                payloadText: "{}",
+                payloadDigest: "d".repeat(64),
+                expiresAt: "2026-11-30T00:00:00Z",
+              };
+            }
+            if (cmd === "studio_generate_or_edit") {
+              return {
+                ok: true,
+                jobId: "job-cas-1",
+                operationId: req.operationId ?? "op-cas-1",
+                status: "succeeded",
+                mode: "edit",
+                installId: appYId,
+                candidateId: "cand-cas-1",
+                candidateDir: "/tmp/cand-cas-1",
+                candidatePackagePath: "/tmp/cand-cas-1.deskpkg",
+                releaseDigest: "sha256:rel-cas-2",
+                specHash: "e".repeat(64),
+                treeDigest: "f".repeat(64),
+                spec: JSON.parse(specJson),
+                provider: "openai",
+                model: "gpt-4o-mini",
+                endpoint: "https://api.openai.com/v1",
+                settledMicroUsd: 0,
+                reservationHeld: false,
+                costStatus: "final",
+              };
+            }
+            if (cmd === "studio_evaluate_candidate") {
+              return {
+                ok: true,
+                verdictId: "verd-cas-1",
+                candidateId: req.candidateId,
+                releaseDigest: "sha256:rel-cas-2",
+                specHash: "e".repeat(64),
+                treeDigest: "f".repeat(64),
+                evaluatorRevision: "eval-v1",
+                publisherVerified: true,
+                publisherKeyId: "pub-1",
+                publisherStatus: "verified publisher",
+                disposition: "ACCEPTED",
+                accepted: true,
+                checksRun: ["appspec_v1_validation"],
+                summary: "PASSED",
+                verdictPath: "/tmp/v-cas-1.json",
+                webviewVerified: false,
+              };
+            }
+            if (cmd === "studio_update_installed_app") {
+              activeDigest = "sha256:digest-y-v2-winner";
+              return {
+                ok: false,
+                status: "failed",
+                operationId: req.operationId,
+                requestHash: req.requestHash ?? "h",
+                installId: appYId,
+                oldDigest: "sha256:digest-y-v1",
+                newDigest: activeDigest,
+                version: "1.1.0",
+                recordCount: 1,
+                mutationWatermark: 0,
+                activeInstallHistory: [],
+                error: {
+                  code: "CAS_CONFLICT",
+                  category: "Conflict",
+                  retryable: false,
+                  requestId: "req-cas-1",
+                  reason: "CAS_CONFLICT",
+                  message: "Base digest changed concurrently; rebase required.",
+                },
+              };
+            }
+            return { ok: true };
+          },
+        };
+      },
+      { appYId, specJson },
+    );
+
+    await page.goto(prodUrl, { waitUntil: "networkidle" });
+    await page.fill('[data-testid="builder-endpoint-input"]', "https://api.openai.com/v1");
+    await page.selectOption('[data-testid="inapp-provider-select"]', "ollama");
+
+    await page.click('[data-testid="nav-ai-privacy"]');
+    await page.click('[data-testid="ai-send-once-btn"]');
+    await page.waitForFunction(() =>
+      /Local suggestion ok/i.test(document.body?.innerText ?? ""),
+    );
+
+    const aiCalls = await page.evaluate(
+      () => (window as unknown as { __TAURI_CALLS__: Array<{ cmd: string; args: { request?: Record<string, unknown> } }> }).__TAURI_CALLS__,
+    );
+    const setCfgCalls = aiCalls.filter((c) => c.cmd === "studio_set_in_app_ai_config");
+    const suggestCalls = aiCalls.filter((c) => c.cmd === "studio_in_app_ai_suggest");
+    expect(setCfgCalls.length).toBeGreaterThanOrEqual(1);
+    for (const c of setCfgCalls) {
+      expect(c.args?.request?.endpoint).not.toBe("https://api.openai.com/v1");
+    }
+    expect(suggestCalls).toHaveLength(1);
+    expect(suggestCalls[0]?.args?.request?.endpoint).not.toBe("https://api.openai.com/v1");
+
+    // Screen 4 CAS_CONFLICT refresh & updateConflictState check
+    await page.click('[data-testid="nav-history-recovery"]');
+    await page.click('[data-testid="edit-in-draft-preview-btn"]');
+    await page.click('[data-testid="nav-create-spreadsheet"]');
+    await page.fill('[data-testid="goal-prompt-input"]', "Update AppY");
+    await page.click('[data-testid="generate-appspec-btn"]');
+    await page.locator('[data-testid="privacy-receipt-modal"]').waitFor();
+    await page.click('[data-testid="approve-receipt-btn"]');
+    await page.locator('[data-testid="privacy-receipt-modal"]').waitFor({ state: "detached" });
+
+    await page.click('[data-testid="nav-draft-preview"]');
+    await page.click('[data-testid="preview-install-btn"]');
+    await page.click('[data-testid="sign-install-btn"]');
+
+    await page.waitForFunction(() =>
+      /rebase required/i.test(document.body?.innerText ?? ""),
+    );
+    await page.click('[data-testid="nav-history-recovery"]');
+    expect(
+      await page.locator('[data-testid="apply-nl-update-btn"]').innerText(),
+    ).toBe("Rebase & Re-evaluate");
+
+    const postCasBootstrapCount = await page.evaluate(
+      () =>
+        (window as unknown as { __TAURI_CALLS__: Array<{ cmd: string }> }).__TAURI_CALLS__.filter(
+          (c) => c.cmd === "studio_get_bootstrap",
+        ).length,
+    );
+    expect(postCasBootstrapCount).toBeGreaterThanOrEqual(2);
+
+    await context.close();
   }, 45000);
 });

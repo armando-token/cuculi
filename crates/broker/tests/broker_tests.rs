@@ -1643,3 +1643,66 @@ fn macos_keychain_missing_explicit_path_returns_storage_error() {
         );
     }
 }
+
+#[test]
+fn studio_origin_auth_accepts_tauri_localhost_and_rejects_untrusted_origins() {
+    use antropic_broker::WindowRole;
+    let env = TestEnv::new("studio_origin_auth");
+    let broker = BrokerService::open(Some(&env.data_root)).unwrap();
+
+    // Allowed Studio origins: tauri://localhost, https://tauri.localhost, antropic-studio://localhost
+    let s1 = broker
+        .open_window_session(
+            "studio",
+            Some(WindowRole::Studio),
+            None,
+            Some("tauri://localhost"),
+        )
+        .unwrap();
+    assert_eq!(s1.registered_origin, "tauri://localhost");
+
+    let ok = broker
+        .invoke_as_window(
+            "studio",
+            "",
+            "studio_get_bootstrap",
+            None,
+            Some("tauri://localhost"),
+            None,
+        )
+        .unwrap();
+    assert_eq!(ok["allowed"], true);
+
+    // Mismatched origin must fail closed
+    let mismatch = broker.invoke_as_window(
+        "studio",
+        "",
+        "studio_get_bootstrap",
+        None,
+        Some("antropic-studio://localhost"),
+        None,
+    );
+    assert!(mismatch.is_err());
+
+    // Untrusted studio origin must be rejected on open_window_session
+    assert!(
+        broker
+            .open_window_session(
+                "studio-evil",
+                Some(WindowRole::Studio),
+                None,
+                Some("https://evil.com"),
+            )
+            .is_err()
+    );
+    assert!(
+        broker
+            .open_window_session(
+                "studio-file",
+                Some(WindowRole::Studio),
+                None,
+                Some("file:///etc/passwd"),
+            )
+            .is_err()
+    );
+}

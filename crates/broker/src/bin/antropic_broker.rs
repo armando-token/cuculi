@@ -477,6 +477,8 @@ fn execute_cli(cli: Cli) -> Result<Value, BrokerError> {
             } else {
                 let req = RecordsListRequest {
                     category,
+                    filter_field: None,
+                    filter_value: None,
                     cursor,
                     limit: limit.unwrap_or(50),
                 };

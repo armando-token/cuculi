@@ -16,12 +16,14 @@ path = "src/bin/antropic_launcher.rs"
 
 [features]
 default = []
-e2e = []
+e2e = ["antropic-broker/e2e", "antropic-installer/e2e", "antropic-model-router/e2e"]
 
 [dependencies]
 antropic-contract = { path = "../../../crates/contract" }
 antropic-storage = { path = "../../../crates/storage" }
 antropic-broker = { path = "../../../crates/broker" }
+antropic-installer = { path = "../../../crates/installer" }
+antropic-model-router = { path = "../../../crates/model_router" }
 clap = { version = "4.6.7", features = ["derive"] }
 hex.workspace = true
 nix = { version = "0.32.0", default-features = false, features = ["fs", "signal"] }
@@ -32,6 +34,7 @@ tauri = { version = "2.12", features = ["custom-protocol"] }
 tauri-plugin-dialog = "2.8"
 thiserror.workspace = true
 time = { version = "0.3.55", features = ["formatting", "parsing"] }
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "sync", "time"] }
 uuid.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

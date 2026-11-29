@@ -13,9 +13,9 @@ use antropic_installer::error::InstallerError;
 use antropic_installer::export::{export_package, export_source};
 use antropic_installer::reconcile::reconcile_installs;
 use antropic_installer::recovery::{
-    create_checkpoint_for_install, delete_app_data, recreate_launcher, reindex_runtime,
-    restore_backup, restore_external_backup, rollback_code_only, selective_repair_inspect,
-    uninstall_app, write_atomic_bytes,
+    create_checkpoint_for_install, delete_app_data, recreate_launcher_with_options,
+    reindex_runtime, restore_backup, restore_external_backup, rollback_code_only,
+    selective_repair_inspect, uninstall_app, write_atomic_bytes,
 };
 use antropic_installer::retention::{DEFAULT_MAX_CHECKPOINTS, prune_install_artifacts};
 use antropic_installer::tx::{
@@ -102,6 +102,8 @@ struct InstallArgs {
     #[arg(long)]
     verdict: Option<PathBuf>,
     #[arg(long)]
+    expected_base_digest: Option<String>,
+    #[arg(long)]
     capabilities: Option<String>,
     #[arg(long)]
     approve: bool,
@@ -137,6 +139,10 @@ struct UpdateArgs {
     install_id: String,
     #[arg(long)]
     package: PathBuf,
+    #[arg(long)]
+    expected_base_digest: Option<String>,
+    #[arg(long)]
+    verdict: Option<PathBuf>,
     #[arg(long)]
     approve: bool,
     #[arg(long)]
@@ -418,6 +424,7 @@ fn dispatch(cli: &Cli) -> Result<Value, InstallerError> {
                 display_name: args.name.clone(),
                 applications_dir: args.applications_dir.clone(),
                 verdict_path: args.verdict.clone(),
+                expected_base_digest: args.expected_base_digest.clone(),
                 capabilities_csv: args.capabilities.clone(),
                 approve: args.approve,
                 reject: args.reject,
@@ -441,6 +448,8 @@ fn dispatch(cli: &Cli) -> Result<Value, InstallerError> {
             let req = UpdateRequest {
                 install_id: args.install_id.clone(),
                 package_path: args.package.clone(),
+                expected_base_digest: args.expected_base_digest.clone(),
+                verdict_path: args.verdict.clone(),
                 approve: args.approve,
                 deny_new_caps: args.deny_new_caps,
                 rotation_proof_path: args.rotation_proof.clone(),
@@ -758,11 +767,13 @@ fn dispatch(cli: &Cli) -> Result<Value, InstallerError> {
         }
         Commands::RecreateLauncher(args) => {
             let reg = InstallerRegistry::open(&data_root)?;
-            let report = recreate_launcher(
+            let report = recreate_launcher_with_options(
                 &reg,
                 &args.install_id,
                 args.applications_dir.as_deref(),
                 args.launcher_bin.as_deref(),
+                Some(data_root.root()),
+                None,
             )?;
             serde_json::to_value(report).map_err(|e| InstallerError::InvalidInput(e.to_string()))
         }

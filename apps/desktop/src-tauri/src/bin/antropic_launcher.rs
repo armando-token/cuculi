@@ -8,8 +8,8 @@ use antropic_broker::{WindowRole, canonical_app_origin};
 use antropic_desktop::isolation::{derive_webkit_store_id, store_id_to_u64};
 use antropic_desktop::launcher::{
     LauncherError, find_running_guest_pid, focus_pid_mac, is_exclusive_lock_held,
-    reconcile_stale_guest_session, resolve_host_binary, validate_uuid_install_id,
-    verify_host_binary,
+    read_plist_string_value, reconcile_stale_guest_session, resolve_host_binary_with_hint,
+    validate_uuid_install_id, verify_host_binary,
 };
 use antropic_storage::{DataRoot, RegistryDb};
 use clap::Parser;
@@ -23,6 +23,9 @@ use serde_json::json;
 struct Cli {
     /// Positional install UUID (strict UUID-only validation)
     install_id: Option<String>,
+
+    #[arg(long = "install-id")]
+    install_id_flag: Option<String>,
 
     #[arg(long)]
     host_bin: Option<PathBuf>,
@@ -57,12 +60,44 @@ fn write_json_file(path: &PathBuf, val: &serde_json::Value) -> Result<(), Launch
         .map_err(|e| LauncherError::Io(format!("write json file failed: {e}")))
 }
 
+fn bundle_info_plist_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name().and_then(|s| s.to_str()) != Some("MacOS") {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    let plist = contents_dir.join("Info.plist");
+    plist.is_file().then_some(plist)
+}
+
+fn filter_launchservices_args() -> Vec<std::ffi::OsString> {
+    std::env::args_os()
+        .enumerate()
+        .filter(|(idx, arg)| *idx == 0 || !arg.to_string_lossy().starts_with("-psn_"))
+        .map(|(_, arg)| arg)
+        .collect()
+}
+
 fn run() -> Result<(), LauncherError> {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(filter_launchservices_args());
+    let plist_path = bundle_info_plist_path();
+    let plist_install_id = plist_path
+        .as_deref()
+        .and_then(|p| read_plist_string_value(p, "AntropicInstallId"));
+    let plist_data_root = plist_path
+        .as_deref()
+        .and_then(|p| read_plist_string_value(p, "AntropicDataRoot"))
+        .map(PathBuf::from);
+    let plist_host_path = plist_path
+        .as_deref()
+        .and_then(|p| read_plist_string_value(p, "AntropicHostPath"))
+        .map(PathBuf::from);
 
     if let Some(ref target_uuid) = cli.verify_host_only {
         let uuid = validate_uuid_install_id(target_uuid)?;
-        let host = resolve_host_binary(cli.host_bin.as_deref())?;
+        let host =
+            resolve_host_binary_with_hint(cli.host_bin.as_deref(), plist_host_path.as_deref())?;
         let verify_info = verify_host_binary(&host)?;
         let out = json!({
             "uuidValid": true,
@@ -121,18 +156,48 @@ fn run() -> Result<(), LauncherError> {
         return Ok(());
     }
 
-    let raw_id = cli.install_id.as_deref().ok_or_else(|| {
-        LauncherError::InvalidInstallId("missing required <install-id> UUID argument".to_owned())
-    })?;
+    let raw_id = cli
+        .install_id
+        .as_deref()
+        .or(cli.install_id_flag.as_deref())
+        .or(plist_install_id.as_deref())
+        .ok_or_else(|| {
+            LauncherError::InvalidInstallId(
+                "missing required <install-id> UUID argument and Info.plist AntropicInstallId"
+                    .to_owned(),
+            )
+        })?;
     let uuid = validate_uuid_install_id(raw_id)?;
     let iid = uuid.to_string();
 
-    let host = resolve_host_binary(cli.host_bin.as_deref())?;
+    let host = resolve_host_binary_with_hint(cli.host_bin.as_deref(), plist_host_path.as_deref())?;
     let _verify = verify_host_binary(&host)?;
 
-    let data_root = DataRoot::resolve(cli.data_root.as_deref())
-        .map_err(|e| LauncherError::Io(e.to_string()))?;
+    let env_data_root = std::env::var_os("ANTROPIC_DATA_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let effective_data_root = cli
+        .data_root
+        .as_deref()
+        .or(env_data_root.as_deref())
+        .or(plist_data_root.as_deref());
+    let data_root =
+        DataRoot::resolve(effective_data_root).map_err(|e| LauncherError::Io(e.to_string()))?;
     is_exclusive_lock_held(&data_root, &iid)?;
+    let reg = RegistryDb::open(&data_root).map_err(|e| LauncherError::Io(e.to_string()))?;
+    let install_rec = reg
+        .get_install(&iid)
+        .map_err(|e| LauncherError::Io(e.to_string()))?
+        .ok_or_else(|| {
+            LauncherError::Io(format!(
+                "install '{iid}' is not registered in registry.sqlite"
+            ))
+        })?;
+    if install_rec.install_state == "UNINSTALLED" {
+        return Err(LauncherError::Io(format!(
+            "install '{iid}' is marked UNINSTALLED"
+        )));
+    }
 
     let existing_pid = find_running_guest_pid(&iid);
     if let Some(pid) = existing_pid {

@@ -69,6 +69,10 @@ pub struct RecordsListRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     pub limit: u32,
 }
@@ -96,6 +100,10 @@ pub struct FilesImportTableResult {
 pub struct FilesExportViewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_value: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,7 +264,66 @@ impl VersionHandshake {
     }
 }
 
+fn resolve_filter_fields<'a>(
+    ctx: &str,
+    category: Option<&'a str>,
+    filter_field: Option<&'a str>,
+    filter_value: Option<&'a str>,
+) -> Result<Option<(&'a str, &'a str)>, ContractError> {
+    if filter_field.is_some() ^ filter_value.is_some() {
+        return Err(ContractError::InvalidDesktopHost(format!(
+            "{ctx} filterField and filterValue must be provided together"
+        )));
+    }
+    if category.is_some() && filter_field.is_some() {
+        return Err(ContractError::InvalidDesktopHost(format!(
+            "{ctx} cannot specify both category and filterField"
+        )));
+    }
+    if let Some(cat) = category {
+        if cat.is_empty() || cat.len() > 256 {
+            return Err(ContractError::InvalidDesktopHost(format!(
+                "{ctx} category must be 1..=256 bytes"
+            )));
+        }
+        return Ok(Some(("category", cat)));
+    }
+    if let (Some(field), Some(val)) = (filter_field, filter_value) {
+        if val.is_empty() || val.len() > 256 {
+            return Err(ContractError::InvalidDesktopHost(format!(
+                "{ctx} filterValue must be 1..=256 bytes"
+            )));
+        }
+        match field {
+            "category" => return Ok(Some(("category", val))),
+            "status" => {
+                if !matches!(val, "new" | "approved" | "hold") {
+                    return Err(ContractError::InvalidDesktopHost(format!(
+                        "{ctx} status filterValue '{val}' must be one of new|approved|hold"
+                    )));
+                }
+                return Ok(Some(("status", val)));
+            }
+            other => {
+                return Err(ContractError::InvalidDesktopHost(format!(
+                    "{ctx} unknown filterField '{other}' (expected category|status)"
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
 impl RecordsListRequest {
+    pub fn resolved_filter(&self) -> Result<Option<(&str, &str)>, ContractError> {
+        resolve_filter_fields(
+            "records.list",
+            self.category.as_deref(),
+            self.filter_field.as_deref(),
+            self.filter_value.as_deref(),
+        )
+    }
+
     pub fn validate(&self) -> Result<(), ContractError> {
         if self.limit == 0 || self.limit > MAX_LIST_LIMIT {
             return Err(ContractError::InvalidDesktopHost(format!(
@@ -264,13 +331,7 @@ impl RecordsListRequest {
                 self.limit
             )));
         }
-        if let Some(cat) = &self.category
-            && (cat.is_empty() || cat.len() > 256)
-        {
-            return Err(ContractError::InvalidDesktopHost(
-                "records.list category must be 1..=256 bytes".to_owned(),
-            ));
-        }
+        let _ = self.resolved_filter()?;
         if let Some(cur) = &self.cursor
             && (cur.is_empty() || cur.len() > 1024)
         {
@@ -316,14 +377,17 @@ impl RecordsUpdateRequest {
 }
 
 impl FilesExportViewRequest {
+    pub fn resolved_filter(&self) -> Result<Option<(&str, &str)>, ContractError> {
+        resolve_filter_fields(
+            "files.exportView",
+            self.category.as_deref(),
+            self.filter_field.as_deref(),
+            self.filter_value.as_deref(),
+        )
+    }
+
     pub fn validate(&self) -> Result<(), ContractError> {
-        if let Some(cat) = &self.category
-            && (cat.is_empty() || cat.len() > 256)
-        {
-            return Err(ContractError::InvalidDesktopHost(
-                "files.exportView category must be 1..=256 bytes".to_owned(),
-            ));
-        }
+        let _ = self.resolved_filter()?;
         Ok(())
     }
 }

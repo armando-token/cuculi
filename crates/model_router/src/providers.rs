@@ -70,12 +70,45 @@ pub struct GenerateOptions {
     pub endpoint: Option<String>,
     pub model: Option<String>,
     pub app_id: Option<String>,
+    pub base_spec: Option<AppSpecV1>,
+    pub base_digest: Option<String>,
     pub work_class: Option<String>,
     pub deadline_ms: Option<u64>,
     pub max_attempts: u32,
     pub no_repair: bool,
     pub stream: bool,
     pub cancel_after_ms: Option<u64>,
+    pub keychain_account: Option<String>,
+}
+
+pub fn default_endpoint_for_provider(provider: &str) -> Result<&'static str, RouterError> {
+    match normalize_provider_key(provider).as_str() {
+        "openai" => Ok("https://api.openai.com"),
+        "google" => Ok("https://generativelanguage.googleapis.com"),
+        "anthropic" => Ok("https://api.anthropic.com"),
+        "openrouter" => Ok("https://openrouter.ai/api"),
+        "ollama" => Ok("http://127.0.0.1:11434"),
+        "mlx" => Ok("http://127.0.0.1:8080"),
+        "openai-compat" => Err(RouterError::validation(
+            "openai-compat provider requires an explicit endpoint URL",
+        )),
+        other => Err(RouterError::validation(format!(
+            "unknown provider '{other}' has no default endpoint"
+        ))),
+    }
+}
+
+fn bound_diagnostic_msg(raw: &str) -> String {
+    let scrubbed = crate::privacy::scrub_diagnostic_text(raw);
+    let trimmed = scrubbed.trim();
+    if trimmed.len() <= 512 {
+        return trimmed.to_owned();
+    }
+    let mut end = 509;
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &trimmed[..end])
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +128,53 @@ pub struct ProviderCallOutcome {
     pub attempts_made: u32,
 }
 
+pub fn normalize_provider_key(provider: &str) -> String {
+    let lower = provider.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "openai-compatible" | "openai_compatible" | "openai_compat" => "openai-compat".to_owned(),
+        _ => lower,
+    }
+}
+
+pub fn vault_service_for_provider(provider: &str) -> String {
+    format!("antropic.provider.{}", normalize_provider_key(provider))
+}
+
+pub fn keychain_account_for_scope(
+    scope: &str,
+    provider: &str,
+    destination_label: Option<&str>,
+) -> Result<String, RouterError> {
+    let norm_provider = normalize_provider_key(provider);
+    let norm_scope = scope.trim().to_ascii_lowercase();
+    let dest = destination_label.map(str::trim).unwrap_or("");
+    if norm_provider == "openai-compat" && norm_scope != "default" && dest.is_empty() {
+        return Err(RouterError::validation(
+            "custom openai-compatible provider requires non-empty destinationLabel",
+        ));
+    }
+    match norm_scope.as_str() {
+        "builder" => {
+            if norm_provider == "openai-compat" {
+                Ok(format!("builder:{dest}"))
+            } else {
+                Ok("builder".to_owned())
+            }
+        }
+        "inapp" | "in_app" | "in-app" => {
+            if norm_provider == "openai-compat" {
+                Ok(format!("in_app:{dest}"))
+            } else {
+                Ok("in_app".to_owned())
+            }
+        }
+        "default" => Ok("default".to_owned()),
+        other => Err(RouterError::validation(format!(
+            "invalid keychain scope '{other}' (expected builder|inapp)"
+        ))),
+    }
+}
+
 pub fn is_isolated_vault_active() -> bool {
     env::var_os("ANTROPIC_VAULT_FILE").is_some_and(|v| !v.is_empty())
         || env::var("ANTROPIC_KEYCHAIN_MODE")
@@ -104,13 +184,37 @@ pub fn is_isolated_vault_active() -> bool {
         || env::var("E2E_KEYCHAIN_ACTIVE").as_deref() == Ok("1")
 }
 
-pub fn lookup_provider_api_key(provider: &str) -> Option<String> {
-    if !is_isolated_vault_active() {
-        return None;
-    }
+pub fn lookup_provider_api_key_strict(
+    provider: &str,
+    account: &str,
+) -> Result<Option<String>, RouterError> {
+    let svc = vault_service_for_provider(provider);
     let vault = resolve_default_vault();
-    let svc = format!("antropic.provider.{}", provider.to_ascii_lowercase());
-    vault.get_secret(&svc, "default").ok().flatten()
+    vault.get_secret(&svc, account).map_err(RouterError::from)
+}
+
+pub fn lookup_provider_api_key(provider: &str) -> Option<String> {
+    lookup_provider_api_key_strict(provider, "default")
+        .ok()
+        .flatten()
+}
+
+pub fn lookup_provider_api_key_for_call(
+    provider: &str,
+    account: &str,
+) -> Result<Option<String>, RouterError> {
+    let norm = normalize_provider_key(provider);
+    if is_local_provider(&norm) {
+        match lookup_provider_api_key_strict(&norm, account) {
+            Ok(opt) => Ok(opt),
+            Err(err) if err.code() == crate::error::RouterErrorCode::CapabilityUnavailable => {
+                Ok(None)
+            }
+            Err(err) => Err(err),
+        }
+    } else {
+        lookup_provider_api_key_strict(&norm, account)
+    }
 }
 
 pub fn build_no_proxy_client(timeout_ms: u64) -> Result<Client, RouterError> {
@@ -169,17 +273,18 @@ pub fn check_local_only_endpoint(
     provider: &str,
     endpoint: &str,
 ) -> Result<(), RouterError> {
+    let norm_provider = normalize_provider_key(provider);
     let (enabled, engines) = load_local_only_state(data_root, scope)?;
     if !enabled {
         return Ok(());
     }
-    if is_cloud_provider(provider) {
+    if is_cloud_provider(&norm_provider) {
         return Err(RouterError::local_only_unverified(format!(
             "strict local-only policy blocks cloud provider '{provider}'"
         )));
     }
     let norm_ep = normalize_url_base(endpoint);
-    if provider.eq_ignore_ascii_case("openai-compat") {
+    if norm_provider == "openai-compat" {
         let is_verified = engines
             .iter()
             .any(|e| normalize_url_base(&e.endpoint) == norm_ep);
@@ -188,7 +293,7 @@ pub fn check_local_only_endpoint(
                 "endpoint '{endpoint}' is unverified under strict local-only policy"
             )));
         }
-    } else if is_local_provider(provider) {
+    } else if is_local_provider(&norm_provider) {
         let parsed = Url::parse(endpoint).map_err(|e| {
             RouterError::local_only_unverified(format!(
                 "invalid local endpoint URL '{endpoint}' under strict local-only policy: {e}"
@@ -227,20 +332,36 @@ pub async fn discover_models(
     provider: &str,
     endpoint: &str,
 ) -> Result<Value, RouterError> {
-    check_local_only_endpoint(data_root, None, provider, endpoint)?;
+    discover_models_for_account(data_root, provider, endpoint, "default", None).await
+}
+
+pub async fn discover_models_for_account(
+    data_root: &DataRoot,
+    provider: &str,
+    endpoint: &str,
+    account: &str,
+    pending_secret: Option<&str>,
+) -> Result<Value, RouterError> {
+    let norm_provider = normalize_provider_key(provider);
+    check_local_only_endpoint(data_root, None, &norm_provider, endpoint)?;
     let client = build_no_proxy_client(15_000)?;
     let base = normalize_url_base(endpoint);
-    let url = if provider.eq_ignore_ascii_case("ollama") {
+    let url = if norm_provider == "ollama" {
         format!("{base}/api/tags")
-    } else if provider.eq_ignore_ascii_case("google") {
+    } else if norm_provider == "google" {
         format!("{base}/v1beta/models")
     } else {
         format!("{base}/v1/models")
     };
 
+    let api_key = match pending_secret.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(secret) => Some(secret.to_owned()),
+        None => lookup_provider_api_key_for_call(&norm_provider, account)?,
+    };
+
     let mut req = client.get(&url);
-    if let Some(key) = lookup_provider_api_key(provider) {
-        req = apply_auth_header(req, provider, &key);
+    if let Some(key) = api_key {
+        req = apply_auth_header(req, &norm_provider, &key);
     }
 
     let resp = req.send().await.map_err(|e| {
@@ -279,7 +400,7 @@ pub async fn discover_models(
     Ok(json!({
         "ok": true,
         "status": "probed",
-        "provider": provider,
+        "provider": norm_provider,
         "endpoint": endpoint,
         "models": models,
     }))
@@ -290,7 +411,20 @@ pub async fn probe_endpoint(
     provider: &str,
     endpoint: &str,
 ) -> Result<Value, RouterError> {
-    let disc = discover_models(data_root, provider, endpoint).await?;
+    probe_endpoint_for_account(data_root, provider, endpoint, "default", None).await
+}
+
+pub async fn probe_endpoint_for_account(
+    data_root: &DataRoot,
+    provider: &str,
+    endpoint: &str,
+    account: &str,
+    pending_secret: Option<&str>,
+) -> Result<Value, RouterError> {
+    let norm_provider = normalize_provider_key(provider);
+    let disc =
+        discover_models_for_account(data_root, &norm_provider, endpoint, account, pending_secret)
+            .await?;
     let model = disc
         .get("models")
         .and_then(Value::as_array)
@@ -300,13 +434,18 @@ pub async fn probe_endpoint(
                 .or_else(|| m.get("name"))
                 .and_then(Value::as_str)
         })
-        .unwrap_or_else(|| default_model_for_provider(provider))
+        .unwrap_or_else(|| default_model_for_provider(&norm_provider))
         .to_owned();
 
+    let api_key = match pending_secret.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(secret) => Some(secret.to_owned()),
+        None => lookup_provider_api_key_for_call(&norm_provider, account)?,
+    };
+
     let client = build_no_proxy_client(15_000)?;
-    let _outcome = dispatch_inference_request(
+    let _outcome = dispatch_inference_request_with_key(
         &client,
-        provider,
+        &norm_provider,
         endpoint,
         &model,
         "probe capabilities",
@@ -314,13 +453,14 @@ pub async fn probe_endpoint(
         None,
         10_000,
         1,
+        api_key,
     )
     .await?;
 
     Ok(json!({
         "ok": true,
         "qualified": true,
-        "provider": provider,
+        "provider": norm_provider,
         "endpoint": endpoint,
         "model": model,
         "capabilities": {
@@ -338,7 +478,9 @@ fn apply_auth_header(
     api_key: &str,
 ) -> reqwest::RequestBuilder {
     match provider.to_ascii_lowercase().as_str() {
-        "anthropic" => req.header("x-api-key", api_key),
+        "anthropic" => req
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01"),
         "google" => req.header("x-goog-api-key", api_key),
         _ => req.bearer_auth(api_key),
     }
@@ -495,12 +637,41 @@ pub async fn dispatch_inference_request(
     deadline_ms: u64,
     max_attempts: u32,
 ) -> Result<ProviderCallOutcome, RouterError> {
+    let norm_provider = normalize_provider_key(provider);
+    let api_key = lookup_provider_api_key_for_call(&norm_provider, "default")?;
+    dispatch_inference_request_with_key(
+        client,
+        &norm_provider,
+        endpoint,
+        model,
+        prompt,
+        stream,
+        cancel_after_ms,
+        deadline_ms,
+        max_attempts,
+        api_key,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn dispatch_inference_request_with_key(
+    client: &Client,
+    provider: &str,
+    endpoint: &str,
+    model: &str,
+    prompt: &str,
+    stream: bool,
+    cancel_after_ms: Option<u64>,
+    deadline_ms: u64,
+    max_attempts: u32,
+    api_key: Option<String>,
+) -> Result<ProviderCallOutcome, RouterError> {
     let url = inference_endpoint_url(provider, endpoint, model);
     let body_json = build_provider_request_body(provider, model, prompt, stream);
     let start = Instant::now();
     let request_deadline = start + Duration::from_millis(deadline_ms.max(1));
     let max_attempts = max_attempts.max(1);
-    let api_key = lookup_provider_api_key(provider);
 
     for attempt in 1..=max_attempts {
         let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -520,6 +691,7 @@ pub async fn dispatch_inference_request(
         {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => {
+                let is_timeout = e.is_timeout();
                 let now_elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let rem = deadline_ms.saturating_sub(now_elapsed);
                 if attempt < max_attempts && rem > 0 {
@@ -529,18 +701,23 @@ pub async fn dispatch_inference_request(
                     }
                     continue;
                 }
-                return Err(RouterError::new(
+                let mut err = RouterError::new(
                     crate::error::RouterErrorCode::ProviderError,
-                    format!("provider transport error: {e}"),
+                    bound_diagnostic_msg(&format!("provider transport error: {e}")),
                 )
-                .with_retryable(true));
+                .with_retryable(true);
+                if is_timeout {
+                    err = err.with_reason("TIMEOUT");
+                }
+                return Err(err);
             }
             Err(_) => {
                 return Err(RouterError::new(
                     crate::error::RouterErrorCode::ProviderError,
                     format!("provider request timed out after {deadline_ms}ms deadline"),
                 )
-                .with_retryable(true));
+                .with_retryable(true)
+                .with_reason("TIMEOUT"));
             }
         };
 
@@ -568,9 +745,14 @@ pub async fn dispatch_inference_request(
             let now_elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
             let rem = deadline_ms.saturating_sub(now_elapsed);
             if wait_ms > rem || attempt >= max_attempts {
-                return Err(RouterError::validation(format!(
-                    "HTTP 429 Retry-After ({wait_ms}ms) exceeds remaining deadline ({rem}ms)"
-                )));
+                return Err(RouterError::new(
+                    crate::error::RouterErrorCode::ProviderError,
+                    format!(
+                        "HTTP 429 rate limited (Retry-After {wait_ms}ms exceeds remaining deadline {rem}ms)"
+                    ),
+                )
+                .with_retryable(true)
+                .with_reason("RATE_LIMITED"));
             }
             sleep(Duration::from_millis(wait_ms)).await;
             continue;
@@ -625,37 +807,47 @@ pub async fn dispatch_inference_request(
                 crate::error::RouterErrorCode::ProviderError,
                 format!("provider body read timed out after {deadline_ms}ms deadline"),
             )
-            .with_retryable(true));
+            .with_retryable(true)
+            .with_reason("TIMEOUT"));
         }
         let body_rem_ms = deadline_ms.saturating_sub(body_elapsed).max(1);
         let text = match tokio::time::timeout(Duration::from_millis(body_rem_ms), resp.text()).await
         {
             Ok(Ok(t)) => t,
             Ok(Err(e)) => {
-                return Err(RouterError::new(
+                let is_timeout = e.is_timeout();
+                let mut err = RouterError::new(
                     crate::error::RouterErrorCode::ProviderError,
-                    format!("failed to read provider body: {e}"),
-                ));
+                    bound_diagnostic_msg(&format!("failed to read provider body: {e}")),
+                );
+                if is_timeout {
+                    err = err.with_retryable(true).with_reason("TIMEOUT");
+                }
+                return Err(err);
             }
             Err(_) => {
                 return Err(RouterError::new(
                     crate::error::RouterErrorCode::ProviderError,
                     format!("provider body read timed out after {deadline_ms}ms deadline"),
                 )
-                .with_retryable(true));
+                .with_retryable(true)
+                .with_reason("TIMEOUT"));
             }
         };
         let body: Value = serde_json::from_str(&text).map_err(|e| {
-            RouterError::schema_error(format!("provider returned invalid JSON: {e}"))
+            RouterError::schema_error(bound_diagnostic_msg(&format!(
+                "provider returned invalid JSON: {e}"
+            )))
         })?;
 
+        let usage = parse_usage_from_body(provider, &body);
         let content_text = extract_content_from_body(provider, &body).ok_or_else(|| {
             RouterError::schema_error("provider JSON missing expected response content field")
+                .with_billed_usage(usage.clone())
         })?;
         let provider_request_id = header_req_id
             .or_else(|| body.get("id").and_then(Value::as_str).map(str::to_owned))
             .unwrap_or_else(|| format!("req-{}", Uuid::new_v4()));
-        let usage = parse_usage_from_body(provider, &body);
 
         return Ok(ProviderCallOutcome {
             content_text,
@@ -858,11 +1050,16 @@ pub async fn generate_appspec(
                 opts.model.clone().unwrap_or_else(|| eng.model.clone()),
             )
         } else {
-            let p = opts.provider.clone().unwrap_or_else(|| "openai".to_owned());
-            let ep = opts
+            let p = normalize_provider_key(opts.provider.as_deref().unwrap_or("openai"));
+            let ep = match opts
                 .endpoint
-                .clone()
-                .unwrap_or_else(|| "http://127.0.0.1:11434".to_owned());
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(ep) => ep.to_owned(),
+                None => default_endpoint_for_provider(&p)?.to_owned(),
+            };
             let m = opts
                 .model
                 .clone()
@@ -871,6 +1068,9 @@ pub async fn generate_appspec(
         };
 
     check_local_only_endpoint(data_root, opts.app_id.as_deref(), &provider, &endpoint)?;
+
+    let account = opts.keychain_account.as_deref().unwrap_or("default");
+    let api_key = lookup_provider_api_key_for_call(&provider, account)?;
 
     let tariff = lookup_tariff(&provider, &model)?;
     let work_class = resolve_work_class(opts.work_class.as_deref())?;
@@ -907,12 +1107,21 @@ pub async fn generate_appspec(
     )?;
 
     let client = build_no_proxy_client(deadline_ms.max(1))?;
-    let prompt = format!(
-        "Generate an AppSpecV1 JSON document (specVersion=1, archetype=review-table, entity=records) for goal: {}",
-        opts.goal
-    );
+    let prompt = if let Some(ref base_spec) = opts.base_spec {
+        let base_json = serde_json::to_string(base_spec).unwrap_or_default();
+        let digest_label = opts.base_digest.as_deref().unwrap_or("unknown");
+        format!(
+            "Edit an existing AppSpecV1 JSON document (specVersion=1, archetype=review-table, entity=records, baseDigest={digest_label}) according to goal: {}\nBase AppSpecV1 JSON:\n{base_json}",
+            opts.goal
+        )
+    } else {
+        format!(
+            "Generate an AppSpecV1 JSON document (specVersion=1, archetype=review-table, entity=records) for goal: {}",
+            opts.goal
+        )
+    };
 
-    let call_res = dispatch_inference_request(
+    let call_res = dispatch_inference_request_with_key(
         &client,
         &provider,
         &endpoint,
@@ -922,13 +1131,39 @@ pub async fn generate_appspec(
         opts.cancel_after_ms,
         deadline_ms,
         if opts.no_repair { 1 } else { opts.max_attempts },
+        api_key,
     )
     .await;
 
     let outcome = match call_res {
         Ok(o) => o,
         Err(e) => {
-            if e.is_canceled() {
+            if let Some(ref raw_u) = e.0.billed_usage {
+                let cache_read = raw_u.cache_read_tokens.unwrap_or(0);
+                let cache_write = raw_u.cache_write_tokens.unwrap_or(0);
+                let uncached = raw_u.prompt_tokens.saturating_sub(cache_read);
+                match price_from_tariff(
+                    &tariff,
+                    uncached,
+                    cache_read,
+                    cache_write,
+                    raw_u.completion_tokens,
+                    raw_u.reasoning_tokens,
+                ) {
+                    Ok(settled) => {
+                        let _ = settle_reservation(
+                            data_root,
+                            &reservation_id,
+                            settled,
+                            i64::try_from(raw_u.prompt_tokens).unwrap_or(i64::MAX),
+                            i64::try_from(raw_u.completion_tokens).unwrap_or(i64::MAX),
+                        );
+                    }
+                    Err(_) => {
+                        let _ = hold_unknown_reservation(data_root, &reservation_id);
+                    }
+                }
+            } else if e.is_canceled() {
                 let _ = hold_unknown_reservation(data_root, &reservation_id);
             } else {
                 let _ = release_reservation(data_root, &reservation_id);
@@ -937,81 +1172,81 @@ pub async fn generate_appspec(
         }
     };
 
-    let spec = match normalize_app_spec_json(&outcome.content_text) {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = release_reservation(data_root, &reservation_id);
-            return Err(e);
-        }
-    };
+    // Settle or hold confirmed upstream billing BEFORE validating/normalizing AppSpec output!
+    let (settled_micro_usd, reservation_held, cost_status, norm_usage, ledger) =
+        if let Some(raw_u) = outcome.usage {
+            let cache_read = raw_u.cache_read_tokens.unwrap_or(0);
+            let cache_write = raw_u.cache_write_tokens.unwrap_or(0);
+            let uncached = raw_u.prompt_tokens.saturating_sub(cache_read);
+            let settled = price_from_tariff(
+                &tariff,
+                uncached,
+                cache_read,
+                cache_write,
+                raw_u.completion_tokens,
+                raw_u.reasoning_tokens,
+            )?;
+            settle_reservation(
+                data_root,
+                &reservation_id,
+                settled,
+                i64::try_from(raw_u.prompt_tokens).unwrap_or(i64::MAX),
+                i64::try_from(raw_u.completion_tokens).unwrap_or(i64::MAX),
+            )?;
+            (
+                settled,
+                false,
+                "final".to_owned(),
+                NormalizedUsage {
+                    is_final: true,
+                    provider_request_id: outcome.provider_request_id,
+                    tariff_version: TARIFF_VERSION.to_owned(),
+                    cache_read_tokens: raw_u.cache_read_tokens,
+                    cache_write_tokens: raw_u.cache_write_tokens,
+                    prompt_tokens: Some(raw_u.prompt_tokens),
+                    completion_tokens: Some(raw_u.completion_tokens),
+                    reasoning_tokens: Some(raw_u.reasoning_tokens),
+                },
+                LedgerSummary {
+                    reserved_micro_usd: reserve_micro_usd,
+                    settled_micro_usd: Some(settled),
+                },
+            )
+        } else {
+            hold_unknown_reservation(data_root, &reservation_id)?;
+            (
+                reserve_micro_usd,
+                true,
+                "estimated".to_owned(),
+                NormalizedUsage {
+                    is_final: false,
+                    provider_request_id: outcome.provider_request_id,
+                    tariff_version: TARIFF_VERSION.to_owned(),
+                    cache_read_tokens: None,
+                    cache_write_tokens: None,
+                    prompt_tokens: None,
+                    completion_tokens: None,
+                    reasoning_tokens: None,
+                },
+                LedgerSummary {
+                    reserved_micro_usd: reserve_micro_usd,
+                    settled_micro_usd: None,
+                },
+            )
+        };
 
-    if let Some(raw_u) = outcome.usage {
-        let cache_read = raw_u.cache_read_tokens.unwrap_or(0);
-        let cache_write = raw_u.cache_write_tokens.unwrap_or(0);
-        let uncached = raw_u.prompt_tokens.saturating_sub(cache_read);
-        let settled = price_from_tariff(
-            &tariff,
-            uncached,
-            cache_read,
-            cache_write,
-            raw_u.completion_tokens,
-            raw_u.reasoning_tokens,
-        )?;
-        settle_reservation(
-            data_root,
-            &reservation_id,
-            settled,
-            i64::try_from(raw_u.prompt_tokens).unwrap_or(i64::MAX),
-            i64::try_from(raw_u.completion_tokens).unwrap_or(i64::MAX),
-        )?;
+    let spec = normalize_app_spec_json(&outcome.content_text)?;
 
-        Ok(GenerateResult {
-            ok: true,
-            output: spec,
-            usage: NormalizedUsage {
-                is_final: true,
-                provider_request_id: outcome.provider_request_id,
-                tariff_version: TARIFF_VERSION.to_owned(),
-                cache_read_tokens: raw_u.cache_read_tokens,
-                cache_write_tokens: raw_u.cache_write_tokens,
-                prompt_tokens: Some(raw_u.prompt_tokens),
-                completion_tokens: Some(raw_u.completion_tokens),
-                reasoning_tokens: Some(raw_u.reasoning_tokens),
-            },
-            settled_micro_usd: settled,
-            reservation_held: false,
-            cost_status: "final".to_owned(),
-            disposition: "ACCEPTED".to_owned(),
-            ledger: LedgerSummary {
-                reserved_micro_usd: reserve_micro_usd,
-                settled_micro_usd: Some(settled),
-            },
-        })
-    } else {
-        hold_unknown_reservation(data_root, &reservation_id)?;
-        Ok(GenerateResult {
-            ok: true,
-            output: spec,
-            usage: NormalizedUsage {
-                is_final: false,
-                provider_request_id: outcome.provider_request_id,
-                tariff_version: TARIFF_VERSION.to_owned(),
-                cache_read_tokens: None,
-                cache_write_tokens: None,
-                prompt_tokens: None,
-                completion_tokens: None,
-                reasoning_tokens: None,
-            },
-            settled_micro_usd: reserve_micro_usd,
-            reservation_held: true,
-            cost_status: "estimated".to_owned(),
-            disposition: "ACCEPTED".to_owned(),
-            ledger: LedgerSummary {
-                reserved_micro_usd: reserve_micro_usd,
-                settled_micro_usd: None,
-            },
-        })
-    }
+    Ok(GenerateResult {
+        ok: true,
+        output: spec,
+        usage: norm_usage,
+        settled_micro_usd,
+        reservation_held,
+        cost_status,
+        disposition: "ACCEPTED".to_owned(),
+        ledger,
+    })
 }
 
 pub fn serialize_normalized_usage_map(u: &NormalizedUsage) -> Map<String, Value> {

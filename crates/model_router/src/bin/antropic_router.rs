@@ -522,12 +522,15 @@ fn execute_cli(cli: Cli) -> Result<OutputMode, RouterError> {
                     endpoint,
                     model,
                     app_id,
+                    base_spec: None,
+                    base_digest: None,
                     work_class,
                     deadline_ms,
                     max_attempts,
                     no_repair,
                     stream,
                     cancel_after_ms,
+                    keychain_account: None,
                 },
             ))?;
             if let Some(ref spec_out) = out {
@@ -664,6 +667,7 @@ fn execute_cli(cli: Cli) -> Result<OutputMode, RouterError> {
                     mock_response_kind,
                     remaining_budget_micro_usd,
                     distinct_failures,
+                    keychain_account: None,
                 },
             ))?;
             Ok(OutputMode::Json(v))

@@ -48,6 +48,10 @@ pub struct InstallerService {
 impl InstallerService {
     pub fn open(root: &Path) -> Result<Self, InstallerError> {
         let data_root = DataRoot::from_path(root)?;
+        Self::from_data_root(data_root)
+    }
+
+    pub fn from_data_root(data_root: DataRoot) -> Result<Self, InstallerError> {
         let registry = InstallerRegistry::open(&data_root)?;
         Ok(Self {
             data_root,
@@ -224,6 +228,76 @@ impl InstallerService {
         category: Option<&str>,
     ) -> Result<FilesExportViewResult, InstallerError> {
         export::export_csv(&self.data_root, install_id, out_path, category)
+    }
+
+    pub fn export_csv_filtered(
+        &self,
+        install_id: &str,
+        out_path: &Path,
+        filter_field: Option<&str>,
+        filter_value: Option<&str>,
+    ) -> Result<FilesExportViewResult, InstallerError> {
+        export::export_csv_filtered(
+            &self.data_root,
+            install_id,
+            out_path,
+            filter_field,
+            filter_value,
+        )
+    }
+
+    pub fn uninstall_app(
+        &self,
+        install_id: &str,
+        delete_data: bool,
+        applications_dir: Option<&Path>,
+    ) -> Result<UninstallReport, InstallerError> {
+        recovery::uninstall_app(
+            &self.data_root,
+            &self.registry,
+            install_id,
+            delete_data,
+            applications_dir,
+        )
+    }
+
+    pub fn pin_version(
+        &self,
+        install_id: &str,
+        digest: &str,
+        version: &str,
+        reason: &str,
+    ) -> Result<PinnedDigestRecord, InstallerError> {
+        self.registry
+            .pin_digest(install_id, digest, version, reason)
+    }
+
+    pub fn unpin_version(&self, install_id: &str, digest: &str) -> Result<bool, InstallerError> {
+        self.registry.unpin_digest(install_id, digest)
+    }
+
+    pub fn list_pinned_digests(
+        &self,
+        install_id: &str,
+    ) -> Result<Vec<PinnedDigestRecord>, InstallerError> {
+        self.registry.list_pinned_digests(install_id)
+    }
+
+    pub fn recreate_launcher(
+        &self,
+        install_id: &str,
+        applications_dir: Option<&Path>,
+        launcher_bin: Option<&Path>,
+        host_bin: Option<&Path>,
+    ) -> Result<LauncherRepairReport, InstallerError> {
+        recovery::recreate_launcher_with_options(
+            &self.registry,
+            install_id,
+            applications_dir,
+            launcher_bin,
+            Some(self.data_root.root()),
+            host_bin,
+        )
     }
 
     pub fn export_source(

@@ -100,6 +100,22 @@ fn main() {
     }
 
     #[cfg(feature = "e2e")]
+    let skip_startup_reconcile = cli.e2e.needs_webview_runner();
+    #[cfg(not(feature = "e2e"))]
+    let skip_startup_reconcile = false;
+
+    if !skip_startup_reconcile && matches!(state.mode, HostMode::Studio) {
+        if let Err(err) = state.installer.reconcile(None, false) {
+            eprintln!("warning: startup installer reconcile failed: {err}");
+        }
+    } else if !skip_startup_reconcile
+        && let HostMode::Guest { ref install_id } = state.mode
+        && let Err(err) = state.installer.reconcile(Some(install_id), false)
+    {
+        eprintln!("warning: startup guest reconcile for '{install_id}' skipped: {err}");
+    }
+
+    #[cfg(feature = "e2e")]
     let e2e_flags = cli.e2e.clone();
 
     let state_setup = Arc::clone(&state);
@@ -122,7 +138,32 @@ fn main() {
             antropic_desktop::commands::guest_lifecycle_ready,
             antropic_desktop::commands::guest_view_pref_set,
             antropic_desktop::commands::studio_get_status,
+            antropic_desktop::commands::studio_get_bootstrap,
+            antropic_desktop::commands::studio_keychain_set,
+            antropic_desktop::commands::studio_keychain_delete,
+            antropic_desktop::commands::studio_keychain_status,
+            antropic_desktop::commands::studio_probe_endpoint,
+            antropic_desktop::commands::studio_list_installed_records,
+            antropic_desktop::commands::studio_cancel_operation,
+            antropic_desktop::commands::studio_set_local_only_policy,
             antropic_desktop::commands::studio_install_package,
+            antropic_desktop::commands::studio_open_installed_app,
+            antropic_desktop::commands::studio_recreate_launcher,
+            antropic_desktop::commands::studio_privacy_preview,
+            antropic_desktop::commands::studio_generate_or_edit,
+            antropic_desktop::commands::studio_job_status,
+            antropic_desktop::commands::studio_evaluate_candidate,
+            antropic_desktop::commands::studio_update_installed_app,
+            antropic_desktop::commands::studio_rollback_installed_app,
+            antropic_desktop::commands::studio_list_backups,
+            antropic_desktop::commands::studio_restore_data_backup,
+            antropic_desktop::commands::studio_pin_version,
+            antropic_desktop::commands::studio_uninstall_app,
+            antropic_desktop::commands::studio_export_package,
+            antropic_desktop::commands::studio_export_records_csv,
+            antropic_desktop::commands::studio_export_source,
+            antropic_desktop::commands::studio_set_in_app_ai_config,
+            antropic_desktop::commands::studio_in_app_ai_suggest,
         ])
         .setup(move |app| {
             #[cfg(feature = "e2e")]
@@ -143,7 +184,7 @@ fn main() {
                     let (binding, view_prefs) =
                         prepare_guest_binding(&state_setup, install_id, &label)
                             .map_err(std::io::Error::other)?;
-                    let _ = build_isolated_webview_window(
+                    let win = build_isolated_webview_window(
                         handle,
                         &state_setup,
                         &binding,
@@ -151,6 +192,8 @@ fn main() {
                         true,
                     )
                     .map_err(std::io::Error::other)?;
+                    antropic_desktop::webkit_mac::activate_app_mac();
+                    let _ = win.set_focus();
                 }
                 HostMode::Preview { candidate } => {
                     let label = "preview-main";

@@ -31,6 +31,7 @@ export const COMPONENT_REGISTRY_CATALOG: ComponentRegistryCatalog = {
         '[data-testid="review-table-body"]',
         '[data-testid="totals-footer"]',
         '[data-testid="category-filter"]',
+        '[data-testid="status-filter"]',
         '[data-testid="clear-filter-btn"]',
         '[data-testid="row-status-select"]',
         '[data-testid="row-note-input"]',

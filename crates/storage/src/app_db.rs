@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -9,11 +9,11 @@ use antropic_contract::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::cursor::{SortKey, decode_cursor, encode_cursor};
+use crate::cursor::{SortKey, decode_cursor_filtered, encode_cursor_filtered};
 use crate::error::StorageError;
 use crate::locks::utc_now_rfc3339;
 use crate::money::CurrencyAccumulator;
-use crate::paths::DataRoot;
+use crate::paths::{DataRoot, validate_safe_id};
 use crate::sqlite_env::{EffectivePragmas, open_readonly, open_writer, verify_effective_pragmas};
 
 pub const APP_DB_SCHEMA_VERSION: u32 = 1;
@@ -50,7 +50,7 @@ pub struct AppTotalsSnapshot {
     pub totals_by_currency: BTreeMap<String, i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SeedRecord {
     pub id: String,
     pub external_id: Option<String>,
@@ -131,12 +131,9 @@ impl AppDatabase {
 
     pub fn records_list(&self, req: &RecordsListRequest) -> Result<Page, StorageError> {
         req.validate()?;
+        let filter = req.resolved_filter()?;
         let cursor_key = match req.cursor.as_deref() {
-            Some(tok) => Some(decode_cursor(
-                tok,
-                &self.install_id,
-                req.category.as_deref(),
-            )?),
+            Some(tok) => Some(decode_cursor_filtered(tok, &self.install_id, filter)?),
             None => None,
         };
 
@@ -378,6 +375,105 @@ impl AppDatabase {
         }
     }
 
+    pub fn prevalidate_seed_batch_at_path(
+        db_path: &Path,
+        rows: &[SeedRecord],
+        batch_id: &str,
+    ) -> Result<(), StorageError> {
+        prevalidate_seed_batch_at_path(db_path, rows, batch_id)
+    }
+
+    pub fn seed_records_with_batch(
+        &self,
+        rows: &[SeedRecord],
+        batch_id: &str,
+    ) -> Result<Vec<Row>, StorageError> {
+        let input_hash = validate_and_hash_seed_batch(rows, batch_id)?;
+        let mapping_hash = sha256_hex(b"studio-seed-batch-v1");
+
+        let conn = self.writer_lock()?;
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let res = (|| -> Result<(Vec<Row>, bool), StorageError> {
+            let existing: Option<String> = conn
+                .query_row(
+                    "SELECT input_hash FROM import_batches WHERE batch_id = ?1",
+                    params![batch_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(prev_hash) = existing {
+                if prev_hash == input_hash {
+                    return Ok((Vec::new(), true));
+                }
+                return Err(StorageError::OperationConflict(format!(
+                    "import batch_id '{batch_id}' already exists with a different payload"
+                )));
+            }
+
+            let now = utc_now_rfc3339();
+            let row_count_i64 = i64::try_from(rows.len())
+                .map_err(|_| StorageError::NumericOverflow("row_count overflow".to_owned()))?;
+            conn.execute(
+                "INSERT INTO import_batches (batch_id, input_hash, mapping_hash, row_count, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![batch_id, input_hash, mapping_hash, row_count_i64, now],
+            )?;
+
+            let mut out = Vec::with_capacity(rows.len());
+            let max_sort: i64 = conn.query_row(
+                "SELECT COALESCE(MAX(sort_order), 0) FROM records",
+                [],
+                |r| r.get(0),
+            )?;
+
+            for (idx, item) in rows.iter().enumerate() {
+                let sort_order = max_sort + i64::try_from(idx + 1).unwrap_or(i64::MAX);
+                conn.execute(
+                    "INSERT INTO records (id, external_id, batch_id, sort_order, source_fields_json, category, amount_minor, currency, review_status, reviewer_note, revision, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11)",
+                    params![
+                        item.id,
+                        item.external_id,
+                        batch_id,
+                        sort_order,
+                        item.source_fields_json,
+                        item.category,
+                        item.amount_minor,
+                        item.currency,
+                        status_to_str(item.status),
+                        item.note,
+                        now,
+                    ],
+                )?;
+
+                out.push(Row {
+                    id: item.id.clone(),
+                    category: item.category.clone(),
+                    amount_minor: item.amount_minor.to_string(),
+                    currency: item.currency.clone(),
+                    status: item.status,
+                    note: item.note.clone(),
+                    revision: 0,
+                });
+            }
+            Ok((out, false))
+        })();
+
+        match res {
+            Ok((v, deduplicated)) => {
+                if deduplicated {
+                    let _ = conn.execute_batch("ROLLBACK");
+                } else {
+                    conn.execute_batch("COMMIT")?;
+                }
+                Ok(v)
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
     pub fn get_record(&self, id: &str) -> Result<Option<Row>, StorageError> {
         let reader = self.checkout_reader()?;
         let res = reader
@@ -538,13 +634,14 @@ fn records_list_with_conn(
     req: &RecordsListRequest,
     cursor: Option<&SortKey>,
 ) -> Result<Page, StorageError> {
+    let filter = req.resolved_filter()?;
     conn.execute_batch("BEGIN DEFERRED")?;
     let res = (|| -> Result<Page, StorageError> {
         let fetch_limit = i64::from(req.limit) + 1;
         let mut page_rows: Vec<(SortKey, Row)> = Vec::new();
 
-        match (req.category.as_deref(), cursor) {
-            (Some(cat), Some(cur)) => {
+        match (filter, cursor) {
+            (Some(("category", cat)), Some(cur)) => {
                 let mut stmt = conn.prepare(
                     "SELECT sort_order, id, category, amount_minor, currency, review_status, reviewer_note, revision
                      FROM records
@@ -557,7 +654,7 @@ fn records_list_with_conn(
                     page_rows.push(extract_row(r)?);
                 }
             }
-            (Some(cat), None) => {
+            (Some(("category", cat)), None) => {
                 let mut stmt = conn.prepare(
                     "SELECT sort_order, id, category, amount_minor, currency, review_status, reviewer_note, revision
                      FROM records
@@ -569,6 +666,37 @@ fn records_list_with_conn(
                 while let Some(r) = qrows.next()? {
                     page_rows.push(extract_row(r)?);
                 }
+            }
+            (Some(("status", st)), Some(cur)) => {
+                let mut stmt = conn.prepare(
+                    "SELECT sort_order, id, category, amount_minor, currency, review_status, reviewer_note, revision
+                     FROM records
+                     WHERE review_status = ?1 AND (sort_order > ?2 OR (sort_order = ?2 AND id > ?3))
+                     ORDER BY sort_order ASC, id ASC
+                     LIMIT ?4",
+                )?;
+                let mut qrows = stmt.query(params![st, cur.sort_order, cur.id, fetch_limit])?;
+                while let Some(r) = qrows.next()? {
+                    page_rows.push(extract_row(r)?);
+                }
+            }
+            (Some(("status", st)), None) => {
+                let mut stmt = conn.prepare(
+                    "SELECT sort_order, id, category, amount_minor, currency, review_status, reviewer_note, revision
+                     FROM records
+                     WHERE review_status = ?1
+                     ORDER BY sort_order ASC, id ASC
+                     LIMIT ?2",
+                )?;
+                let mut qrows = stmt.query(params![st, fetch_limit])?;
+                while let Some(r) = qrows.next()? {
+                    page_rows.push(extract_row(r)?);
+                }
+            }
+            (Some((other, _)), _) => {
+                return Err(StorageError::InvalidData(format!(
+                    "unsupported filterField '{other}'"
+                )));
             }
             (None, Some(cur)) => {
                 let mut stmt = conn.prepare(
@@ -606,7 +734,7 @@ fn records_list_with_conn(
         let next = if has_next {
             page_rows
                 .last()
-                .map(|(sk, _)| encode_cursor(install_id, req.category.as_deref(), sk))
+                .map(|(sk, _)| encode_cursor_filtered(install_id, filter, sk))
                 .transpose()?
         } else {
             None
@@ -614,22 +742,41 @@ fn records_list_with_conn(
 
         // Compute exact filtered totals across the ENTIRE filtered result set in the same snapshot.
         let mut acc = CurrencyAccumulator::new();
-        if let Some(cat) = req.category.as_deref() {
-            let mut stmt =
-                conn.prepare("SELECT currency, amount_minor FROM records WHERE category = ?1")?;
-            let mut trows = stmt.query(params![cat])?;
-            while let Some(r) = trows.next()? {
-                let cur: String = r.get(0)?;
-                let amt: i64 = r.get(1)?;
-                acc.add(&cur, amt)?;
+        match filter {
+            Some(("category", cat)) => {
+                let mut stmt =
+                    conn.prepare("SELECT currency, amount_minor FROM records WHERE category = ?1")?;
+                let mut trows = stmt.query(params![cat])?;
+                while let Some(r) = trows.next()? {
+                    let cur: String = r.get(0)?;
+                    let amt: i64 = r.get(1)?;
+                    acc.add(&cur, amt)?;
+                }
             }
-        } else {
-            let mut stmt = conn.prepare("SELECT currency, amount_minor FROM records")?;
-            let mut trows = stmt.query([])?;
-            while let Some(r) = trows.next()? {
-                let cur: String = r.get(0)?;
-                let amt: i64 = r.get(1)?;
-                acc.add(&cur, amt)?;
+            Some(("status", st)) => {
+                let mut stmt = conn.prepare(
+                    "SELECT currency, amount_minor FROM records WHERE review_status = ?1",
+                )?;
+                let mut trows = stmt.query(params![st])?;
+                while let Some(r) = trows.next()? {
+                    let cur: String = r.get(0)?;
+                    let amt: i64 = r.get(1)?;
+                    acc.add(&cur, amt)?;
+                }
+            }
+            Some((other, _)) => {
+                return Err(StorageError::InvalidData(format!(
+                    "unsupported filterField '{other}'"
+                )));
+            }
+            None => {
+                let mut stmt = conn.prepare("SELECT currency, amount_minor FROM records")?;
+                let mut trows = stmt.query([])?;
+                while let Some(r) = trows.next()? {
+                    let cur: String = r.get(0)?;
+                    let amt: i64 = r.get(1)?;
+                    acc.add(&cur, amt)?;
+                }
             }
         }
 
@@ -753,6 +900,102 @@ pub(crate) fn migrate_app_schema(conn: &Connection) -> Result<(), StorageError> 
     }
 }
 
+fn validate_and_hash_seed_batch(
+    rows: &[SeedRecord],
+    batch_id: &str,
+) -> Result<String, StorageError> {
+    validate_safe_id(batch_id, "batch_id")?;
+    let mut seen_ids = HashSet::with_capacity(rows.len());
+    let mut seen_external_ids = HashSet::with_capacity(rows.len());
+    for item in rows {
+        if !seen_ids.insert(item.id.as_str()) {
+            return Err(StorageError::InvalidData(format!(
+                "duplicate record id '{}' in seed batch",
+                item.id
+            )));
+        }
+        if let Some(ref ext) = item.external_id
+            && !seen_external_ids.insert(ext.as_str())
+        {
+            return Err(StorageError::InvalidData(format!(
+                "duplicate external_id '{}' in seed batch",
+                ext
+            )));
+        }
+        validate_iso4217_currency(&item.currency)?;
+        let row = Row {
+            id: item.id.clone(),
+            category: item.category.clone(),
+            amount_minor: item.amount_minor.to_string(),
+            currency: item.currency.clone(),
+            status: item.status,
+            note: item.note.clone(),
+            revision: 0,
+        };
+        row.validate()?;
+    }
+    let input_bytes = serde_json::to_vec(rows)
+        .map_err(|e| StorageError::InvalidData(format!("seed_records serialize: {e}")))?;
+    Ok(sha256_hex(&input_bytes))
+}
+
+pub fn prevalidate_seed_batch_at_path(
+    db_path: &Path,
+    rows: &[SeedRecord],
+    batch_id: &str,
+) -> Result<(), StorageError> {
+    let input_hash = validate_and_hash_seed_batch(rows, batch_id)?;
+    if !db_path.is_file() {
+        return Ok(());
+    }
+    let conn = open_readonly(db_path)?;
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT input_hash FROM import_batches WHERE batch_id = ?1",
+            params![batch_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(prev_hash) = existing {
+        if prev_hash == input_hash {
+            return Ok(());
+        }
+        return Err(StorageError::OperationConflict(format!(
+            "import batch_id '{batch_id}' already exists with a different payload"
+        )));
+    }
+    for item in rows {
+        let id_exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM records WHERE id = ?1 LIMIT 1",
+                params![item.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if id_exists.is_some() {
+            return Err(StorageError::InvalidData(format!(
+                "record id '{}' already exists in app database",
+                item.id
+            )));
+        }
+        if let Some(ref ext) = item.external_id {
+            let ext_exists: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM records WHERE external_id = ?1 LIMIT 1",
+                    params![ext],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if ext_exists.is_some() {
+                return Err(StorageError::InvalidData(format!(
+                    "external_id '{ext}' already exists in app database"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn ensure_app_tables(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(
         "
@@ -787,6 +1030,7 @@ fn ensure_app_tables(conn: &Connection) -> Result<(), StorageError> {
         ) STRICT;
         CREATE INDEX IF NOT EXISTS idx_records_sort ON records(sort_order, id);
         CREATE INDEX IF NOT EXISTS idx_records_category_sort ON records(category, sort_order, id);
+        CREATE INDEX IF NOT EXISTS idx_records_status_sort ON records(review_status, sort_order, id);
         CREATE INDEX IF NOT EXISTS idx_records_batch ON records(batch_id);
 
         CREATE TABLE IF NOT EXISTS mutations (

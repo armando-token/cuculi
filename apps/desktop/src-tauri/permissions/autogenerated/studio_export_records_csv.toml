@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-studio-export-records-csv"
+description = "Enables the studio_export_records_csv command without any pre-configured scope."
+commands.allow = ["studio_export_records_csv"]
+
+[[permission]]
+identifier = "deny-studio-export-records-csv"
+description = "Denies the studio_export_records_csv command without any pre-configured scope."
+commands.deny = ["studio_export_records_csv"]

@@ -531,7 +531,7 @@ async function runCase(caseId, env) {
 
         const fileInput = page.locator('input[type="file"]').first();
         await fileInput.setInputFiles(csvPath);
-        await page.waitForTimeout(300);
+        await page.locator('[data-testid="review-table"]').waitFor({ state: 'visible', timeout: 5000 });
 
         await verifyScreenPass(page, AxeBuilder, screenshotsDir, 'during', { requireTable: true });
         await assertBodyContains(page, /10\.50/, 'Preview must render row 1 amount 10.50');
@@ -552,6 +552,7 @@ async function runCase(caseId, env) {
 
         await page.locator('input[type="file"]').first().setInputFiles(tsvPath);
         await selectFirst(page, ['[data-testid="delimiter-select"]', (p) => p.getByLabel(/delimiter/i)], 'tab', 'Select Tab delimiter');
+        await page.locator('[data-testid="map-col-Dept"]').waitFor({ state: 'visible', timeout: 5000 });
         await selectFirst(page, ['[data-testid="map-col-Dept"]', (p) => p.getByLabel(/map.*Dept/i)], 'category', 'Map Dept -> category');
         await selectFirst(page, ['[data-testid="map-col-Cost"]', (p) => p.getByLabel(/map.*Cost/i)], 'amountMinor', 'Map Cost -> amountMinor');
         await selectFirst(page, ['[data-testid="map-col-State"]', (p) => p.getByLabel(/map.*State/i)], 'status', 'Map State -> status');
@@ -571,6 +572,7 @@ async function runCase(caseId, env) {
         await waitForStudioReady(page, srvInfo.url);
         await clickFirst(page, ['[data-testid="nav-create-spreadsheet"]', (p) => p.getByRole('button', { name: /create from spreadsheet/i })], 'Navigate to Create from Spreadsheet');
         await page.locator('input[type="file"]').first().setInputFiles(csvPath);
+        await page.locator('[data-testid="review-table"]').waitFor({ state: 'visible', timeout: 5000 });
         await captureScreenshot(page, screenshotsDir, 'before');
 
         await fillFirst(
@@ -597,6 +599,7 @@ async function runCase(caseId, env) {
         await clickFirst(page, ['[data-testid="nav-create-spreadsheet"]', (p) => p.getByRole('button', { name: /create from spreadsheet/i })], 'Navigate to Create from Spreadsheet');
         await page.locator('input[type="file"]').first().setInputFiles(tsvPath);
         await selectFirst(page, ['[data-testid="delimiter-select"]', (p) => p.getByLabel(/delimiter/i)], 'tab', 'Select Tab delimiter');
+        await page.locator('[data-testid="map-col-Dept"]').waitFor({ state: 'visible', timeout: 5000 });
         await captureScreenshot(page, screenshotsDir, 'before');
 
         // Reload simulates closing/reopening Studio mid-mapping
@@ -636,6 +639,7 @@ async function runCase(caseId, env) {
         await waitForStudioReady(page, srvInfo.url);
         await clickFirst(page, ['[data-testid="nav-create-spreadsheet"]', (p) => p.getByRole('button', { name: /create from spreadsheet/i })], 'Navigate to Create from Spreadsheet');
         await page.locator('input[type="file"]').first().setInputFiles(csvPath);
+        await page.locator('[data-testid="review-table"]').waitFor({ state: 'visible', timeout: 5000 });
         await fillFirst(page, ['[data-testid="goal-prompt-input"]', 'textarea'], 'Partial mapping goal', 'Partial goal');
         await captureScreenshot(page, screenshotsDir, 'before');
 
@@ -655,6 +659,7 @@ async function runCase(caseId, env) {
         await waitForStudioReady(page, srvInfo.url);
         await clickFirst(page, ['[data-testid="nav-create-spreadsheet"]', (p) => p.getByRole('button', { name: /create from spreadsheet/i })], 'Navigate to Create from Spreadsheet');
         await page.locator('input[type="file"]').first().setInputFiles(csvPath);
+        await page.locator('[data-testid="review-table"]').waitFor({ state: 'visible', timeout: 5000 });
         await captureScreenshot(page, screenshotsDir, 'before');
 
         await clickFirst(page, ['[data-testid="inspect-builder-payload-btn"]', (p) => p.getByRole('button', { name: /inspect payload|privacy preview|preview builder/i })], 'Inspect outgoing Builder payload');
@@ -678,7 +683,7 @@ async function runCase(caseId, env) {
         await captureScreenshot(page, screenshotsDir, 'before');
 
         await page.locator('input[type="file"]').first().setInputFiles(edgeCsv);
-        await page.waitForTimeout(250);
+        await page.locator('[data-testid="review-table"]').waitFor({ state: 'visible', timeout: 5000 });
         await verifyScreenPass(page, AxeBuilder, screenshotsDir, 'during', { requireTable: true });
         await assertBodyContains(page, /Café Müller/, 'UTF-8 BOM + accented name must survive mapping preview');
         await clickFirst(page, ['[data-testid="confirm-mapping-import-btn"]', (p) => p.getByRole('button', { name: /confirm.*import/i })], 'Confirm import');
@@ -699,6 +704,7 @@ async function runCase(caseId, env) {
         await waitForStudioReady(page, srvInfo.url);
         await clickFirst(page, ['[data-testid="nav-create-spreadsheet"]', (p) => p.getByRole('button', { name: /create from spreadsheet/i })], 'Create from Spreadsheet');
         await page.locator('input[type="file"]').first().setInputFiles(csvPath);
+        await page.locator('[data-testid="review-table"]').waitFor({ state: 'visible', timeout: 5000 });
         await fillFirst(page, ['[data-testid="goal-prompt-input"]', 'textarea'], 'Build an invoice review table', 'Goal');
         await captureScreenshot(page, screenshotsDir, 'before');
 
@@ -1129,7 +1135,10 @@ async function main() {
     e2eRoot: process.env.E2E_ROOT || path.resolve(new URL('../../', import.meta.url).pathname),
     caseDir: process.env.E2E_CASE_DIR || process.cwd(),
     dataRoot: process.env.ANTROPIC_DATA_ROOT || path.join(process.cwd(), 'data_root'),
-    studioDist: process.env.ANTROPIC_STUDIO_DIST || '',
+    studioDist:
+      process.env.ANTROPIC_STUDIO_BROWSER_DIST ||
+      process.env.ANTROPIC_STUDIO_DIST ||
+      '',
     routerCli: process.env.ANTROPIC_ROUTER_CLI || '',
     brokerCli: process.env.ANTROPIC_BROKER_CLI || '',
     installerCli: process.env.ANTROPIC_INSTALLER_CLI || '',
