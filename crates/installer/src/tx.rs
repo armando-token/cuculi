@@ -647,6 +647,7 @@ fn project_launcher_after_commit(
             host_bin: req_host_bin,
             icon_icns_bytes: None,
             existing_launcher_path,
+            ..AppBundleOptions::default()
         },
     );
     match outcome {

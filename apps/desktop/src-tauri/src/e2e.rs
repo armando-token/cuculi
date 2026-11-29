@@ -21,7 +21,8 @@ use uuid::Uuid;
 use crate::isolation::{HostMode, derive_webkit_store_id, store_id_to_u64};
 use crate::state::{
     HostState, WindowBinding, build_isolated_webview_window, format_broker_error_json,
-    handle_antropic_app_protocol, prepare_guest_binding, prepare_preview_binding,
+    handle_antropic_app_protocol, load_view_prefs_json, prepare_guest_binding,
+    prepare_preview_binding,
 };
 use crate::webkit_mac::{eval_wkwebview_json_sync, read_wkwebview_store_uuid};
 
@@ -1078,7 +1079,54 @@ pub fn spawn_webview_e2e_worker(
             _ => return Err(format!("{tname} requires --mode guest")),
         };
         let l = format!("guest-{iid}-mat");
-        let (b, vp) = prepare_guest_binding(state, &iid, &l)?;
+        let (b, vp) = match prepare_guest_binding(state, &iid, &l) {
+            Ok(res) => res,
+            Err(orig_err) => {
+                // Broker-only E2E fixtures (`antropic-broker init-app`) have no installed version_dir on disk.
+                let install = state
+                    .broker
+                    .registry()
+                    .get_install(&iid)
+                    .map_err(|e| format!("registry error for '{iid}': {e}"))?
+                    .ok_or(orig_err)?;
+                let has_version_dir = install
+                    .active_digest
+                    .as_deref()
+                    .and_then(|d| state.data_root.app_version_dir(&iid, d).ok())
+                    .is_some_and(|p| p.is_dir());
+                if has_version_dir {
+                    return Err(format!(
+                        "installed revision exists for '{iid}' but failed loading assets"
+                    ));
+                }
+                state.acquire_shared_install_lock(&iid)?;
+                let store_bytes = derive_webkit_store_id(&iid, install.webkit_store_id);
+                let store_u64 = store_id_to_u64(&store_bytes);
+                let origin = canonical_app_origin(&iid);
+                state
+                    .broker
+                    .open_window_session(&l, Some(WindowRole::Guest), Some(&iid), Some(&origin))
+                    .map_err(|e| format!("failed to open guest window session: {e}"))?;
+                let binding = WindowBinding {
+                    label: l.clone(),
+                    role: WindowRole::Guest,
+                    install_id: iid.clone(),
+                    origin,
+                    webkit_store_id: store_bytes,
+                    webkit_store_u64: store_u64,
+                    asset_source: Arc::new(crate::assets::GuestAssetSource::EmbeddedFallback {
+                        title: install.display_name,
+                        spec_json: install
+                            .spec_json
+                            .unwrap_or_else(|| crate::assets::DEFAULT_SPEC_JSON.to_owned()),
+                    }),
+                    preview_db: None,
+                    active_digest: install.active_digest,
+                };
+                state.register_window_binding(binding.clone());
+                (binding, load_view_prefs_json(&state.broker, &iid))
+            }
+        };
         let _w = build_isolated_webview_window(&app_handle, state, &b, &vp, false)?;
         prepared_labels.push(l);
     }

@@ -522,7 +522,7 @@ fn spawn_broadcast_listener(
     });
 }
 
-fn load_view_prefs_json(broker: &BrokerService, install_id: &str) -> String {
+pub fn load_view_prefs_json(broker: &BrokerService, install_id: &str) -> String {
     let Ok(app_db) = broker.open_app_db(install_id) else {
         return "{}".to_owned();
     };

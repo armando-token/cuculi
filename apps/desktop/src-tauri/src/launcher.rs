@@ -217,6 +217,7 @@ pub fn create_app_bundle(
             host_bin: None,
             icon_icns_bytes,
             existing_launcher_path: None,
+            ..AppBundleOptions::default()
         },
     ) {
         Ok(LauncherBundleOutcome::Created(app_dir)) => Ok(app_dir),

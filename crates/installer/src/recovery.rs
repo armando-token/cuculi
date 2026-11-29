@@ -104,6 +104,7 @@ pub enum LauncherBundleOutcome {
 #[derive(Debug, Clone, Default)]
 pub struct AppBundleOptions<'a> {
     pub explicit_launcher_bin: Option<&'a Path>,
+    pub force_shell_fallback: bool,
     pub data_root: Option<&'a Path>,
     pub host_bin: Option<&'a Path>,
     pub icon_icns_bytes: Option<&'a [u8]>,
@@ -338,7 +339,11 @@ pub fn create_app_bundle_with_options(
     }
 
     let target_bin = macos_dir.join("antropic-launcher");
-    let resolved_launcher = find_launcher_binary(opts.explicit_launcher_bin);
+    let resolved_launcher = if opts.force_shell_fallback {
+        None
+    } else {
+        find_launcher_binary(opts.explicit_launcher_bin)
+    };
     if let Some(src_bin) = resolved_launcher {
         if let Err(err) = fs::copy(&src_bin, &target_bin) {
             if is_unwritable_dir_error(&err) {
@@ -566,6 +571,7 @@ pub fn recreate_launcher_with_options(
             host_bin,
             icon_icns_bytes: None,
             existing_launcher_path: existing_path.as_deref(),
+            ..AppBundleOptions::default()
         },
     )? {
         LauncherBundleOutcome::Created(bundle) => {

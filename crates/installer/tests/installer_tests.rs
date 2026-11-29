@@ -2021,6 +2021,7 @@ fn test_shell_fallback_strips_psn_and_passes_data_root() {
         "Shell Fallback App",
         &antropic_installer::recovery::AppBundleOptions {
             explicit_launcher_bin: None,
+            force_shell_fallback: true,
             data_root: Some(&non_default_dr),
             host_bin: Some(&echo_host),
             icon_icns_bytes: None,
