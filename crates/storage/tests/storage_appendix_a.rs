@@ -847,6 +847,135 @@ fn seed_records_with_batch_idempotent_and_conflict() {
 }
 
 #[test]
+fn seed_records_with_batch_rejects_intra_batch_duplicates_and_prevalidates_existing_db() {
+    let td = TestDir::new("seed_prevalidate_dup");
+    let data_root = DataRoot::resolve(Some(td.path())).unwrap();
+    let missing_db = td.path().join("nonexistent-app.sqlite");
+
+    let dup_id_rows = vec![
+        SeedRecord {
+            id: "DUP1".to_owned(),
+            external_id: Some("EXT-1".to_owned()),
+            category: "Parts".to_owned(),
+            amount_minor: 100,
+            currency: "USD".to_owned(),
+            status: Status::New,
+            note: String::new(),
+            source_fields_json: "{}".to_owned(),
+        },
+        SeedRecord {
+            id: "DUP1".to_owned(),
+            external_id: Some("EXT-2".to_owned()),
+            category: "Labor".to_owned(),
+            amount_minor: 200,
+            currency: "USD".to_owned(),
+            status: Status::New,
+            note: String::new(),
+            source_fields_json: "{}".to_owned(),
+        },
+    ];
+    let dup_ext_rows = vec![
+        SeedRecord {
+            id: "U1".to_owned(),
+            external_id: Some("EXT-SAME".to_owned()),
+            category: "Parts".to_owned(),
+            amount_minor: 100,
+            currency: "USD".to_owned(),
+            status: Status::New,
+            note: String::new(),
+            source_fields_json: "{}".to_owned(),
+        },
+        SeedRecord {
+            id: "U2".to_owned(),
+            external_id: Some("EXT-SAME".to_owned()),
+            category: "Labor".to_owned(),
+            amount_minor: 200,
+            currency: "USD".to_owned(),
+            status: Status::New,
+            note: String::new(),
+            source_fields_json: "{}".to_owned(),
+        },
+    ];
+
+    // Pre-validation on missing DB rejects intra-batch duplicates and never creates app.sqlite
+    assert!(matches!(
+        antropic_storage::prevalidate_seed_batch_at_path(&missing_db, &dup_id_rows, "batch-dup-id"),
+        Err(StorageError::InvalidData(_))
+    ));
+    assert!(matches!(
+        antropic_storage::prevalidate_seed_batch_at_path(
+            &missing_db,
+            &dup_ext_rows,
+            "batch-dup-ext"
+        ),
+        Err(StorageError::InvalidData(_))
+    ));
+    assert!(
+        !missing_db.exists(),
+        "prevalidate must not create app.sqlite"
+    );
+
+    let app_db = AppDatabase::open(&data_root, "seed-dup-app").unwrap();
+    let app_db_path = data_root.app_db_path("seed-dup-app").unwrap();
+    assert!(matches!(
+        app_db.seed_records_with_batch(&dup_id_rows, "batch-dup-id"),
+        Err(StorageError::InvalidData(_))
+    ));
+    assert!(matches!(
+        app_db.seed_records_with_batch(&dup_ext_rows, "batch-dup-ext"),
+        Err(StorageError::InvalidData(_))
+    ));
+    assert_eq!(app_db.compute_totals_snapshot().unwrap().row_count, 0);
+
+    // Seed valid rows under batch-1
+    let valid_rows = vec![SeedRecord {
+        id: "R-EXISTING".to_owned(),
+        external_id: Some("EXT-EXISTING".to_owned()),
+        category: "Parts".to_owned(),
+        amount_minor: 500,
+        currency: "USD".to_owned(),
+        status: Status::New,
+        note: "Existing".to_owned(),
+        source_fields_json: "{}".to_owned(),
+    }];
+    app_db
+        .seed_records_with_batch(&valid_rows, "batch-1")
+        .unwrap();
+
+    // Idempotent replay passes prevalidate_seed_batch_at_path
+    antropic_storage::prevalidate_seed_batch_at_path(&app_db_path, &valid_rows, "batch-1")
+        .expect("identical replay must pass prevalidation");
+
+    // Reused batch_id with modified payload returns OperationConflict
+    let mut modified_batch = valid_rows.clone();
+    modified_batch[0].amount_minor = 777;
+    assert!(matches!(
+        antropic_storage::prevalidate_seed_batch_at_path(&app_db_path, &modified_batch, "batch-1"),
+        Err(StorageError::OperationConflict(_))
+    ));
+
+    // New batch_id colliding with existing record id or external_id returns InvalidData
+    assert!(matches!(
+        antropic_storage::prevalidate_seed_batch_at_path(&app_db_path, &valid_rows, "batch-2"),
+        Err(StorageError::InvalidData(_))
+    ));
+    let ext_collision = vec![SeedRecord {
+        id: "R-NEW".to_owned(),
+        external_id: Some("EXT-EXISTING".to_owned()),
+        category: "Parts".to_owned(),
+        amount_minor: 500,
+        currency: "USD".to_owned(),
+        status: Status::New,
+        note: String::new(),
+        source_fields_json: "{}".to_owned(),
+    }];
+    assert!(matches!(
+        antropic_storage::prevalidate_seed_batch_at_path(&app_db_path, &ext_collision, "batch-3"),
+        Err(StorageError::InvalidData(_))
+    ));
+}
+
+#[test]
 fn status_hold_and_category_filtering_with_seven_row_totals_and_csv_export() {
     let td = TestDir::new("status_hold_filter");
     let data_root = DataRoot::resolve(Some(td.path())).unwrap();

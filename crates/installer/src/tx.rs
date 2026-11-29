@@ -574,6 +574,20 @@ fn execute_fresh_install(
         && !matches!(err, InstallerError::PausedAtState(_))
         && !states_visited.iter().any(|s| s == "COMMITTED")
     {
+        if !states_visited.is_empty() {
+            let _ = reg.upsert_tx_journal(&format_tx_journal_entry(
+                &txn_id,
+                install_id,
+                TxState::Aborted,
+                None,
+                &verified.release_digest,
+                None,
+                None,
+                None,
+                None,
+                Some(&err.to_string()),
+            ));
+        }
         let _ = fs::remove_dir_all(&staging_dir);
         let _ = reg.delete_incomplete_install(install_id);
         if !is_rebind
@@ -1136,6 +1150,10 @@ fn run_probation_checks(
             )));
         }
         let start = Instant::now();
+        // `--health-check-exit` is intentionally `#[cfg(feature = "e2e")]`-only on
+        // `antropic-desktop` so the sealed release CLI stays minimal; Studio passes
+        // `host_bin: None` after `studio_evaluate_candidate_core`, while CLI/E2E
+        // probation passes an e2e-enabled host binary.
         let output = Command::new(host)
             .args([
                 "--mode",

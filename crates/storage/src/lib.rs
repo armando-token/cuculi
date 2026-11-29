@@ -13,7 +13,7 @@ pub mod sqlite_env;
 
 pub use app_db::{
     APP_DB_SCHEMA_VERSION, AppDatabase, AppTotalsSnapshot, MutationRecord, SeedRecord,
-    UpdateOutcome,
+    UpdateOutcome, prevalidate_seed_batch_at_path,
 };
 pub use backup::{
     BackupReceipt, BackupVerifyReport, RecoveryInspection, compute_records_content_digest,

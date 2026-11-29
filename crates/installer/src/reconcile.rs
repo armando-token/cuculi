@@ -301,7 +301,12 @@ fn find_priority_tx_journal(
             "SELECT txn_id, state, old_digest, new_digest, checkpoint_id, checkpoint_sha256,
                     mutation_watermark, migration_id, error_detail, created_at, updated_at
              FROM tx_journal
-             WHERE install_id = ?1 AND state NOT IN ('COMMITTED', 'PINNED_BLOCKED', 'ABORTED')
+             WHERE install_id = ?1
+               AND state NOT IN ('COMMITTED', 'PINNED_BLOCKED', 'ABORTED')
+               AND rowid > COALESCE(
+                   (SELECT MAX(rowid) FROM tx_journal WHERE install_id = ?1 AND state = 'COMMITTED'),
+                   0
+               )
              ORDER BY rowid DESC LIMIT 1",
             params![install_id],
             |r| {

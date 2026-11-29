@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -375,29 +375,20 @@ impl AppDatabase {
         }
     }
 
+    pub fn prevalidate_seed_batch_at_path(
+        db_path: &Path,
+        rows: &[SeedRecord],
+        batch_id: &str,
+    ) -> Result<(), StorageError> {
+        prevalidate_seed_batch_at_path(db_path, rows, batch_id)
+    }
+
     pub fn seed_records_with_batch(
         &self,
         rows: &[SeedRecord],
         batch_id: &str,
     ) -> Result<Vec<Row>, StorageError> {
-        validate_safe_id(batch_id, "batch_id")?;
-        for item in rows {
-            validate_iso4217_currency(&item.currency)?;
-            let row = Row {
-                id: item.id.clone(),
-                category: item.category.clone(),
-                amount_minor: item.amount_minor.to_string(),
-                currency: item.currency.clone(),
-                status: item.status,
-                note: item.note.clone(),
-                revision: 0,
-            };
-            row.validate()?;
-        }
-
-        let input_bytes = serde_json::to_vec(rows)
-            .map_err(|e| StorageError::InvalidData(format!("seed_records serialize: {e}")))?;
-        let input_hash = sha256_hex(&input_bytes);
+        let input_hash = validate_and_hash_seed_batch(rows, batch_id)?;
         let mapping_hash = sha256_hex(b"studio-seed-batch-v1");
 
         let conn = self.writer_lock()?;
@@ -907,6 +898,102 @@ pub(crate) fn migrate_app_schema(conn: &Connection) -> Result<(), StorageError> 
             Err(e)
         }
     }
+}
+
+fn validate_and_hash_seed_batch(
+    rows: &[SeedRecord],
+    batch_id: &str,
+) -> Result<String, StorageError> {
+    validate_safe_id(batch_id, "batch_id")?;
+    let mut seen_ids = HashSet::with_capacity(rows.len());
+    let mut seen_external_ids = HashSet::with_capacity(rows.len());
+    for item in rows {
+        if !seen_ids.insert(item.id.as_str()) {
+            return Err(StorageError::InvalidData(format!(
+                "duplicate record id '{}' in seed batch",
+                item.id
+            )));
+        }
+        if let Some(ref ext) = item.external_id
+            && !seen_external_ids.insert(ext.as_str())
+        {
+            return Err(StorageError::InvalidData(format!(
+                "duplicate external_id '{}' in seed batch",
+                ext
+            )));
+        }
+        validate_iso4217_currency(&item.currency)?;
+        let row = Row {
+            id: item.id.clone(),
+            category: item.category.clone(),
+            amount_minor: item.amount_minor.to_string(),
+            currency: item.currency.clone(),
+            status: item.status,
+            note: item.note.clone(),
+            revision: 0,
+        };
+        row.validate()?;
+    }
+    let input_bytes = serde_json::to_vec(rows)
+        .map_err(|e| StorageError::InvalidData(format!("seed_records serialize: {e}")))?;
+    Ok(sha256_hex(&input_bytes))
+}
+
+pub fn prevalidate_seed_batch_at_path(
+    db_path: &Path,
+    rows: &[SeedRecord],
+    batch_id: &str,
+) -> Result<(), StorageError> {
+    let input_hash = validate_and_hash_seed_batch(rows, batch_id)?;
+    if !db_path.is_file() {
+        return Ok(());
+    }
+    let conn = open_readonly(db_path)?;
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT input_hash FROM import_batches WHERE batch_id = ?1",
+            params![batch_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(prev_hash) = existing {
+        if prev_hash == input_hash {
+            return Ok(());
+        }
+        return Err(StorageError::OperationConflict(format!(
+            "import batch_id '{batch_id}' already exists with a different payload"
+        )));
+    }
+    for item in rows {
+        let id_exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM records WHERE id = ?1 LIMIT 1",
+                params![item.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if id_exists.is_some() {
+            return Err(StorageError::InvalidData(format!(
+                "record id '{}' already exists in app database",
+                item.id
+            )));
+        }
+        if let Some(ref ext) = item.external_id {
+            let ext_exists: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM records WHERE external_id = ?1 LIMIT 1",
+                    params![ext],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if ext_exists.is_some() {
+                return Err(StorageError::InvalidData(format!(
+                    "external_id '{ext}' already exists in app database"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn ensure_app_tables(conn: &Connection) -> Result<(), StorageError> {

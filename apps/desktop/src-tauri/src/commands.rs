@@ -1775,7 +1775,18 @@ fn execute_studio_install_inner(
             }
             None => format!("install-{}", &sha256_hex(op_id.as_bytes())[..16]),
         };
+        let mut seen_ids = std::collections::HashSet::with_capacity(initial_rows.len());
         for r in initial_rows {
+            if !seen_ids.insert(r.id.as_str()) {
+                return Err(fail(
+                    "VALIDATION_ERROR",
+                    StudioErrorCategory::Compatibility,
+                    false,
+                    Some("INVALID_DATA"),
+                    &format!("duplicate initial row id '{}'", r.id),
+                    "failed",
+                ));
+            }
             r.validate().map_err(|e| {
                 fail(
                     "VALIDATION_ERROR",
@@ -1816,6 +1827,61 @@ fn execute_studio_install_inner(
                 note: r.note.clone(),
                 source_fields_json: "{}".to_owned(),
             });
+        }
+        let target_install_id = if let Some(iid) = req
+            .install_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(iid.to_owned())
+        } else {
+            state
+                .installer
+                .registry()
+                .find_installs_by_app_id(&verified_pkg.manifest.app_id)
+                .map_err(|e| {
+                    (
+                        serde_json::to_string(&map_installer_err_to_studio_dto(&e))
+                            .unwrap_or_default(),
+                        "failed",
+                    )
+                })?
+                .into_iter()
+                .find(|r| r.install_state != "UNINSTALLED" && r.active_digest.is_some())
+                .map(|r| r.install_id)
+        };
+        if let Some(ref target_iid) = target_install_id
+            && let Ok(app_db_path) = state.data_root.app_db_path(target_iid)
+            && app_db_path.is_file()
+        {
+            antropic_storage::prevalidate_seed_batch_at_path(
+                &app_db_path,
+                &prevalidated_seed_rows,
+                &batch_id,
+            )
+            .map_err(|err| match err {
+                antropic_storage::StorageError::OperationConflict(msg) => fail(
+                    "OPERATION_CONFLICT",
+                    StudioErrorCategory::Conflict,
+                    false,
+                    None,
+                    &msg,
+                    "failed",
+                ),
+                antropic_storage::StorageError::InvalidData(msg) => fail(
+                    "VALIDATION_ERROR",
+                    StudioErrorCategory::Compatibility,
+                    false,
+                    Some("INVALID_DATA"),
+                    &msg,
+                    "failed",
+                ),
+                other => (
+                    format_broker_error_json(&BrokerError::from(other)),
+                    "failed",
+                ),
+            })?;
         }
         effective_batch_id = Some(batch_id);
     }
@@ -2120,6 +2186,35 @@ fn studio_open_installed_app_with_options(
     host_bin_override: Option<&std::path::Path>,
     wait_timeout_ms: u64,
 ) -> Result<StudioOpenInstalledAppResult, String> {
+    studio_open_installed_app_with_probes(
+        state,
+        binding,
+        actual_origin,
+        req,
+        applications_dir_override,
+        host_bin_override,
+        wait_timeout_ms,
+        find_running_guest_pid,
+        |pid, iid| verify_guest_process_identity(pid, iid).unwrap_or(false),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn studio_open_installed_app_with_probes<F, V>(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioOpenInstalledAppRequest,
+    applications_dir_override: Option<&std::path::Path>,
+    host_bin_override: Option<&std::path::Path>,
+    wait_timeout_ms: u64,
+    find_running_guest: F,
+    verify_guest_proc: V,
+) -> Result<StudioOpenInstalledAppResult, String>
+where
+    F: Fn(&str) -> Option<u32>,
+    V: Fn(u32, &str) -> bool,
+{
     authenticate_studio_admin(state, binding, actual_origin, "studio_open_installed_app")?;
     let uuid = validate_uuid_install_id(req.install_id.trim()).map_err(|e| {
         format_studio_error_json(
@@ -2302,11 +2397,49 @@ fn studio_open_installed_app_with_options(
         .map_err(|e| {
             serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
         })?;
-    let running_pid = find_running_guest_pid(&iid);
+    let running_pid = find_running_guest(&iid);
+
+    if let (Some(lpid), Some(rpid)) = (leased_pid, running_pid)
+        && lpid != rpid
+    {
+        return Ok(fail_open(
+            "WRONG_PROCESS",
+            StudioErrorCategory::Policy,
+            false,
+            Some("WRONG_PROCESS"),
+            bundle_str,
+            None,
+            format!(
+                "Session lease pid {lpid} conflicts with running guest process pid {rpid} for '{iid}'."
+            ),
+        ));
+    }
+
+    if leased_pid.is_none() {
+        let leased_digests = state
+            .installer
+            .registry()
+            .active_session_leased_digests(&iid)
+            .map_err(|e| {
+                serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+            })?;
+        if let Some(other_digest) = leased_digests.into_iter().find(|d| d != &expected_digest) {
+            return Ok(fail_open(
+                "WRONG_PROCESS",
+                StudioErrorCategory::Policy,
+                false,
+                Some("WRONG_PROCESS"),
+                bundle_str,
+                None,
+                format!(
+                    "Active session lease for '{iid}' holds digest {other_digest} instead of expected active digest {expected_digest}."
+                ),
+            ));
+        }
+    }
 
     if let Some(candidate_pid) = leased_pid.or(running_pid) {
-        let valid_proc = verify_guest_process_identity(candidate_pid, &iid).unwrap_or(false);
-        if !valid_proc {
+        if !verify_guest_proc(candidate_pid, &iid) {
             return Ok(fail_open(
                 "WRONG_PROCESS",
                 StudioErrorCategory::Policy,
@@ -2319,48 +2452,113 @@ fn studio_open_installed_app_with_options(
                 ),
             ));
         }
-        let win_open = state
-            .broker
-            .registry()
-            .get_window(&guest_label)
-            .ok()
-            .flatten()
-            .is_some_and(|w| w.is_open && w.registered_origin == expected_origin);
-        if leased_pid == Some(candidate_pid) && win_open {
-            focus_pid_mac(candidate_pid);
-            return Ok(StudioOpenInstalledAppResult {
-                ok: true,
-                status: StudioOpStatus::Succeeded,
-                install_id: iid,
-                action: "focused".to_owned(),
-                pid: candidate_pid,
-                bundle_path: bundle_str.clone(),
-                active_digest: expected_digest,
-                active_version,
-                origin: expected_origin,
-                window_label: guest_label,
-                readiness_verified: true,
-                message: format!(
-                    "Focused running guest process (pid {candidate_pid}) for {} via {bundle_str}.",
-                    install.display_name
-                ),
-                offer_repair: None,
-                error: None,
-            });
-        }
-        // Running guest PID exists without matching ready lease for active_digest -> wrong revision/process
-        if leased_pid.is_none() {
-            return Ok(fail_open(
-                "WRONG_PROCESS",
-                StudioErrorCategory::Policy,
-                false,
-                Some("WRONG_PROCESS"),
-                bundle_str,
-                None,
-                format!(
-                    "Running process pid {candidate_pid} for '{iid}' does not hold a readiness lease for active digest {expected_digest}."
-                ),
-            ));
+
+        let deadline = std::time::Instant::now() + Duration::from_millis(wait_timeout_ms.max(100));
+        loop {
+            let ready_pid = state
+                .installer
+                .registry()
+                .find_ready_guest_session(&iid, &expected_digest)
+                .ok()
+                .flatten();
+            if let Some(other_pid) = ready_pid
+                && other_pid != candidate_pid
+            {
+                return Ok(fail_open(
+                    "WRONG_PROCESS",
+                    StudioErrorCategory::Policy,
+                    false,
+                    Some("WRONG_PROCESS"),
+                    bundle_str,
+                    None,
+                    format!(
+                        "Session lease moved to pid {other_pid} (expected pid {candidate_pid}) for '{iid}'."
+                    ),
+                ));
+            }
+            if ready_pid.is_none()
+                && let Ok(leased_digests) = state
+                    .installer
+                    .registry()
+                    .active_session_leased_digests(&iid)
+                && let Some(other_digest) =
+                    leased_digests.into_iter().find(|d| d != &expected_digest)
+            {
+                return Ok(fail_open(
+                    "WRONG_PROCESS",
+                    StudioErrorCategory::Policy,
+                    false,
+                    Some("WRONG_PROCESS"),
+                    bundle_str,
+                    None,
+                    format!(
+                        "Active session lease for '{iid}' holds digest {other_digest} instead of expected active digest {expected_digest}."
+                    ),
+                ));
+            }
+
+            let win_open = state
+                .broker
+                .registry()
+                .get_window(&guest_label)
+                .ok()
+                .flatten()
+                .is_some_and(|w| w.is_open && w.registered_origin == expected_origin);
+
+            if ready_pid == Some(candidate_pid) && win_open {
+                focus_pid_mac(candidate_pid);
+                return Ok(StudioOpenInstalledAppResult {
+                    ok: true,
+                    status: StudioOpStatus::Succeeded,
+                    install_id: iid,
+                    action: "focused".to_owned(),
+                    pid: candidate_pid,
+                    bundle_path: bundle_str.clone(),
+                    active_digest: expected_digest,
+                    active_version,
+                    origin: expected_origin,
+                    window_label: guest_label,
+                    readiness_verified: true,
+                    message: format!(
+                        "Focused running guest process (pid {candidate_pid}) for {} via {bundle_str}.",
+                        install.display_name
+                    ),
+                    offer_repair: None,
+                    error: None,
+                });
+            }
+
+            if !verify_guest_proc(candidate_pid, &iid) {
+                break;
+            }
+
+            if std::time::Instant::now() >= deadline {
+                if ready_pid == Some(candidate_pid) {
+                    return Ok(fail_open(
+                        "WRONG_PROCESS",
+                        StudioErrorCategory::Policy,
+                        true,
+                        Some("WINDOW_NOT_OPEN"),
+                        bundle_str,
+                        None,
+                        format!(
+                            "Guest process pid {candidate_pid} holds session lease for '{iid}' but window session '{guest_label}' is not open for origin '{expected_origin}'."
+                        ),
+                    ));
+                }
+                return Ok(fail_open(
+                    "LAUNCH_TIMEOUT",
+                    StudioErrorCategory::NativeBridge,
+                    true,
+                    Some("TIMEOUT"),
+                    bundle_str,
+                    None,
+                    format!(
+                        "Timed out after {wait_timeout_ms}ms waiting for running guest process pid {candidate_pid} for '{iid}' to reach lifecycle readiness."
+                    ),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -5787,6 +5985,903 @@ mod tests {
                 }
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn m4_f15_prevalidation_and_guard_branches() {
+        let tmp = TmpRoot::new("m4_f15_guards");
+        let dr_path = tmp.0.join("data_root");
+        let apps_dir = tmp.0.join("Applications");
+        fs::create_dir_all(&apps_dir).unwrap();
+
+        let state = Arc::new(HostState::open(Some(&dr_path), HostMode::Studio, false).unwrap());
+        let binding = studio_binding_for(&state, "studio", "tauri://localhost");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let prev = studio_privacy_preview_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioPrivacyPreviewRequest {
+                goal: "Build supplier review app".to_owned(),
+                provider: Some("openai".to_owned()),
+                model: Some("gpt-4o-mini".to_owned()),
+                endpoint: None,
+                destination_label: Some("OpenAI".to_owned()),
+                install_id: None,
+                purpose: None,
+                fields: vec![],
+                ttl_seconds: Some(300),
+                cancel: false,
+            },
+        )
+        .unwrap();
+
+        let spec_val = serde_json::from_str::<Value>(crate::assets::DEFAULT_SPEC_JSON).unwrap();
+        let gen_res = rt
+            .block_on(studio_generate_or_edit_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioGenerateOrEditRequest {
+                    receipt_id: prev.receipt_id.clone(),
+                    payload_digest: prev.payload_digest.clone(),
+                    goal: "Build supplier review app".to_owned(),
+                    provider: Some("openai".to_owned()),
+                    model: Some("gpt-4o-mini".to_owned()),
+                    endpoint: None,
+                    destination_label: Some("OpenAI".to_owned()),
+                    install_id: None,
+                    app_name: Some("Guard Test App".to_owned()),
+                    next_version: Some("1.0.0".to_owned()),
+                    work_class: None,
+                    operation_id: Some("op-f15-guard-gen-1".to_owned()),
+                    deadline_ms: None,
+                    fields: vec![],
+                    spec_override: Some(spec_val.clone()),
+                    expected_columns: None,
+                    expected_filter_field: None,
+                    expected_footer_scope: None,
+                },
+            ))
+            .unwrap();
+
+        let eval_ok = studio_evaluate_candidate_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            None,
+            &StudioEvaluateCandidateRequest {
+                candidate_id: gen_res.candidate_id.clone(),
+                candidate_package_path: gen_res.candidate_package_path.clone(),
+                install_id: Some(gen_res.install_id.clone()),
+                expected_columns: None,
+                expected_filter_field: None,
+                expected_footer_scope: None,
+                expected_spec_hash: Some(gen_res.spec_hash.clone()),
+            },
+        )
+        .unwrap();
+        assert!(eval_ok.accepted);
+
+        // Defect #2a: Intra-batch duplicate Row.id in import_initial_rows fails before install
+        let dup_row_err = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-f15-dup-row-id".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("Guard Test App".to_owned()),
+                install_id: None,
+                candidate_id: Some(gen_res.candidate_id.clone()),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen_res.release_digest.clone()),
+                verdict_path: None,
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: Some(vec![
+                    Row {
+                        id: "DUP-1".to_owned(),
+                        category: "Parts".to_owned(),
+                        amount_minor: "100".to_owned(),
+                        currency: "USD".to_owned(),
+                        status: Status::New,
+                        note: String::new(),
+                        revision: 0,
+                    },
+                    Row {
+                        id: "DUP-1".to_owned(),
+                        category: "Labor".to_owned(),
+                        amount_minor: "200".to_owned(),
+                        currency: "USD".to_owned(),
+                        status: Status::Hold,
+                        note: String::new(),
+                        revision: 0,
+                    },
+                ]),
+                import_batch_id: Some("batch-dup-row".to_owned()),
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap_err();
+        assert!(dup_row_err.contains("VALIDATION_ERROR"));
+        assert!(
+            state
+                .broker
+                .registry()
+                .list_all_installs()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            state
+                .broker
+                .registry()
+                .get_studio_op(&binding.label, "op-f15-dup-row-id")
+                .unwrap()
+                .unwrap()
+                .status,
+            "failed"
+        );
+
+        // Guard branch 1 (commands.rs:1447): valid candidate_id + mismatched package_path -> SIGNING_REJECTED + blocked
+        let other_pkg = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../templates/csv-review/dist/csv-review-1.0.0.deskpkg")
+            .canonicalize()
+            .unwrap();
+        let pkg_mismatch_err = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-f15-pkg-mismatch".to_owned(),
+                request_hash: String::new(),
+                package_path: Some(other_pkg.display().to_string()),
+                display_name: Some("Guard Test App".to_owned()),
+                install_id: None,
+                candidate_id: Some(gen_res.candidate_id.clone()),
+                candidate_path: None,
+                expected_candidate_digest: None,
+                verdict_path: None,
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap_err();
+        assert!(pkg_mismatch_err.contains("SIGNING_REJECTED"));
+        assert_eq!(
+            state
+                .broker
+                .registry()
+                .get_studio_op(&binding.label, "op-f15-pkg-mismatch")
+                .unwrap()
+                .unwrap()
+                .status,
+            "blocked"
+        );
+
+        // Guard branch 3 (commands.rs:1613): wrong db_verdict.candidate_id for same release_digest
+        let mut job_b = state
+            .broker
+            .registry()
+            .get_generation_job_by_candidate_id(&gen_res.candidate_id)
+            .unwrap()
+            .unwrap();
+        let cand_b_id = "cand-wrong-verdict-owner".to_owned();
+        job_b.job_id = "job-wrong-verdict-owner".to_owned();
+        job_b.operation_id = "op-wrong-verdict-owner".to_owned();
+        job_b.candidate_id = Some(cand_b_id.clone());
+        state
+            .broker
+            .registry()
+            .upsert_generation_job(&job_b)
+            .unwrap();
+
+        let wrong_cand_verdict_err = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-f15-wrong-verdict-cid".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("Guard Test App".to_owned()),
+                install_id: None,
+                candidate_id: Some(cand_b_id),
+                candidate_path: None,
+                expected_candidate_digest: None,
+                verdict_path: None,
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap_err();
+        assert!(wrong_cand_verdict_err.contains("CAPABILITY_UNAVAILABLE"));
+        assert!(wrong_cand_verdict_err.contains("BEHAVIORAL_EVAL_REQUIRED"));
+        assert_eq!(
+            state
+                .broker
+                .registry()
+                .get_studio_op(&binding.label, "op-f15-wrong-verdict-cid")
+                .unwrap()
+                .unwrap()
+                .status,
+            "failed"
+        );
+
+        // Install v1 cleanly with initial row R01 under batch-v1-init
+        let v1_row = Row {
+            id: "R01".to_owned(),
+            category: "Parts".to_owned(),
+            amount_minor: "1234".to_owned(),
+            currency: "USD".to_owned(),
+            status: Status::New,
+            note: "Initial row".to_owned(),
+            revision: 0,
+        };
+        let v1_install = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-f15-v1-install".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("Guard Test App".to_owned()),
+                install_id: Some(gen_res.install_id.clone()),
+                candidate_id: Some(gen_res.candidate_id.clone()),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen_res.release_digest.clone()),
+                verdict_path: None,
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: Some(vec![v1_row.clone()]),
+                import_batch_id: Some("batch-v1-init".to_owned()),
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap();
+        let app_v1 = v1_install.installed_app.unwrap();
+        assert_eq!(app_v1.record_count, 1);
+
+        // Generate + evaluate v2 for the same install_id
+        let prev2 = studio_privacy_preview_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioPrivacyPreviewRequest {
+                goal: "Update supplier review app to v2".to_owned(),
+                provider: Some("openai".to_owned()),
+                model: Some("gpt-4o-mini".to_owned()),
+                endpoint: None,
+                destination_label: Some("OpenAI".to_owned()),
+                install_id: Some(app_v1.install_id.clone()),
+                purpose: Some("builder-edit".to_owned()),
+                fields: vec![],
+                ttl_seconds: Some(300),
+                cancel: false,
+            },
+        )
+        .unwrap();
+        let gen_v2 = rt
+            .block_on(studio_generate_or_edit_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioGenerateOrEditRequest {
+                    receipt_id: prev2.receipt_id,
+                    payload_digest: prev2.payload_digest,
+                    goal: "Update supplier review app to v2".to_owned(),
+                    provider: Some("openai".to_owned()),
+                    model: Some("gpt-4o-mini".to_owned()),
+                    endpoint: None,
+                    destination_label: Some("OpenAI".to_owned()),
+                    install_id: Some(app_v1.install_id.clone()),
+                    app_name: Some("Guard Test App".to_owned()),
+                    next_version: Some("1.0.1".to_owned()),
+                    work_class: None,
+                    operation_id: Some("op-f15-guard-gen-2".to_owned()),
+                    deadline_ms: None,
+                    fields: vec![],
+                    spec_override: Some(spec_val),
+                    expected_columns: None,
+                    expected_filter_field: None,
+                    expected_footer_scope: None,
+                },
+            ))
+            .unwrap();
+        let eval_v2 = studio_evaluate_candidate_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            None,
+            &StudioEvaluateCandidateRequest {
+                candidate_id: gen_v2.candidate_id.clone(),
+                candidate_package_path: gen_v2.candidate_package_path.clone(),
+                install_id: Some(app_v1.install_id.clone()),
+                expected_columns: None,
+                expected_filter_field: None,
+                expected_footer_scope: None,
+                expected_spec_hash: Some(gen_v2.spec_hash.clone()),
+            },
+        )
+        .unwrap();
+        assert!(eval_v2.accepted);
+
+        // Guard branch 4 (commands.rs:1743): mismatched expected_base_digest -> OPERATION_CONFLICT
+        let wrong_base_err = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-f15-wrong-base".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("Guard Test App".to_owned()),
+                install_id: Some(app_v1.install_id.clone()),
+                candidate_id: Some(gen_v2.candidate_id.clone()),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen_v2.release_digest.clone()),
+                verdict_path: None,
+                update_mode: true,
+                expected_base_digest: Some("00".repeat(32)),
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap_err();
+        assert!(wrong_base_err.contains("OPERATION_CONFLICT"));
+        assert!(wrong_base_err.contains("expectedBaseDigest mismatch"));
+        assert_eq!(
+            state
+                .installer
+                .get_install(&app_v1.install_id)
+                .unwrap()
+                .unwrap()
+                .active_digest
+                .as_deref(),
+            Some(app_v1.active_digest.as_str())
+        );
+
+        // Defect #2b: Reused import_batch_id with modified rows on existing install -> OPERATION_CONFLICT before install
+        let mut modified_row = v1_row.clone();
+        modified_row.amount_minor = "9999".to_owned();
+        let batch_conflict_err = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-f15-existing-batch-conflict".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("Guard Test App".to_owned()),
+                install_id: Some(app_v1.install_id.clone()),
+                candidate_id: Some(gen_v2.candidate_id.clone()),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen_v2.release_digest.clone()),
+                verdict_path: None,
+                update_mode: true,
+                expected_base_digest: Some(app_v1.active_digest.clone()),
+                import_initial_rows: Some(vec![modified_row]),
+                import_batch_id: Some("batch-v1-init".to_owned()),
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap_err();
+        assert!(batch_conflict_err.contains("OPERATION_CONFLICT"));
+        assert_eq!(
+            state
+                .installer
+                .get_install(&app_v1.install_id)
+                .unwrap()
+                .unwrap()
+                .active_digest
+                .as_deref(),
+            Some(app_v1.active_digest.as_str())
+        );
+        assert_eq!(
+            state
+                .broker
+                .registry()
+                .get_studio_op(&binding.label, "op-f15-existing-batch-conflict")
+                .unwrap()
+                .unwrap()
+                .status,
+            "failed"
+        );
+
+        // Defect #2c: New batch_id with existing record ID in app.sqlite -> VALIDATION_ERROR before install
+        let existing_id_err = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-f15-existing-row-collision".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("Guard Test App".to_owned()),
+                install_id: Some(app_v1.install_id.clone()),
+                candidate_id: Some(gen_v2.candidate_id.clone()),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen_v2.release_digest.clone()),
+                verdict_path: None,
+                update_mode: true,
+                expected_base_digest: Some(app_v1.active_digest.clone()),
+                import_initial_rows: Some(vec![v1_row.clone()]),
+                import_batch_id: Some("batch-new-colliding-id".to_owned()),
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap_err();
+        assert!(existing_id_err.contains("VALIDATION_ERROR"));
+        assert_eq!(
+            state
+                .installer
+                .get_install(&app_v1.install_id)
+                .unwrap()
+                .unwrap()
+                .active_digest
+                .as_deref(),
+            Some(app_v1.active_digest.as_str())
+        );
+
+        // Defect #2d: Identical (import_batch_id, import_initial_rows) replay succeeds idempotently
+        let replay_ok = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-f15-existing-batch-replay".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("Guard Test App".to_owned()),
+                install_id: Some(app_v1.install_id.clone()),
+                candidate_id: Some(gen_v2.candidate_id.clone()),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen_v2.release_digest.clone()),
+                verdict_path: None,
+                update_mode: true,
+                expected_base_digest: Some(app_v1.active_digest),
+                import_initial_rows: Some(vec![v1_row]),
+                import_batch_id: Some("batch-v1-init".to_owned()),
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap();
+        assert!(replay_ok.ok);
+        let app_v2 = replay_ok.installed_app.unwrap();
+        assert_eq!(app_v2.active_digest, gen_v2.release_digest);
+        assert_eq!(app_v2.record_count, 1);
+
+        // Guard branch 2 (commands.rs:1543): altered .deskpkg bytes at job.candidate_path -> SIGNING_REJECTED + blocked
+        fs::copy(&other_pkg, &gen_res.candidate_package_path).unwrap();
+        let altered_bytes_err = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-f15-altered-cand-bytes".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("Guard Test App".to_owned()),
+                install_id: None,
+                candidate_id: Some(gen_res.candidate_id),
+                candidate_path: None,
+                expected_candidate_digest: None,
+                verdict_path: None,
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap_err();
+        assert!(altered_bytes_err.contains("SIGNING_REJECTED"));
+        assert!(altered_bytes_err.contains("Digest mismatch"));
+        assert_eq!(
+            state
+                .broker
+                .registry()
+                .get_studio_op(&binding.label, "op-f15-altered-cand-bytes")
+                .unwrap()
+                .unwrap()
+                .status,
+            "blocked"
+        );
+    }
+
+    #[test]
+    fn m4_f17_open_installed_app_launch_denials_timeouts_and_preview_role() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TmpRoot::new("m4_f17_hardened");
+        let dr_path = tmp.0.join("data_root");
+        let apps_dir = tmp.0.join("Applications");
+        fs::create_dir_all(&apps_dir).unwrap();
+
+        let state = Arc::new(HostState::open(Some(&dr_path), HostMode::Studio, false).unwrap());
+        let binding = studio_binding_for(&state, "studio", "tauri://localhost");
+
+        let pkg_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../templates/csv-review/dist/csv-review-1.0.0.deskpkg")
+            .canonicalize()
+            .unwrap();
+        let eval_res = studio_evaluate_candidate_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            None,
+            &StudioEvaluateCandidateRequest {
+                candidate_id: "cand-f17-hardened".to_owned(),
+                candidate_package_path: pkg_path.display().to_string(),
+                install_id: None,
+                expected_columns: None,
+                expected_filter_field: None,
+                expected_footer_scope: None,
+                expected_spec_hash: None,
+            },
+        )
+        .unwrap();
+        let installed = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-f17-hardened".to_owned(),
+                request_hash: String::new(),
+                package_path: Some(pkg_path.display().to_string()),
+                display_name: Some("Open Hardened App".to_owned()),
+                install_id: None,
+                candidate_id: None,
+                candidate_path: None,
+                expected_candidate_digest: None,
+                verdict_path: Some(eval_res.verdict_path),
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap();
+        let app = installed.installed_app.unwrap();
+        let expected_origin = antropic_broker::canonical_app_origin(&app.install_id);
+        let guest_label = format!("guest-{}", app.install_id);
+
+        // 1. WindowRole::Preview denial + capabilities/preview.json static check
+        let preview_id = Uuid::new_v4().hyphenated().to_string();
+        let preview_origin = antropic_broker::canonical_app_origin(&preview_id);
+        let preview_db = Arc::new(AppDatabase::open(&state.data_root, &preview_id).unwrap());
+        let preview_binding = WindowBinding {
+            label: "preview-denied-m4".to_owned(),
+            role: WindowRole::Preview,
+            install_id: preview_id,
+            origin: preview_origin.clone(),
+            webkit_store_id: [0x11; 16],
+            webkit_store_u64: 17,
+            asset_source: Arc::new(GuestAssetSource::EmbeddedFallback {
+                title: "Preview".to_owned(),
+                spec_json: crate::assets::DEFAULT_SPEC_JSON.to_owned(),
+            }),
+            preview_db: Some(preview_db),
+            active_digest: None,
+        };
+        let prev_open_err = studio_open_installed_app_core(
+            &state,
+            &preview_binding,
+            &preview_origin,
+            &StudioOpenInstalledAppRequest {
+                install_id: app.install_id.clone(),
+            },
+        )
+        .unwrap_err();
+        assert!(prev_open_err.contains("CAPABILITY_UNAVAILABLE"));
+        assert!(
+            prev_open_err.contains("USER_DENIED") || prev_open_err.contains("denied"),
+            "unexpected error: {prev_open_err}"
+        );
+
+        let prev_repair_err = studio_recreate_launcher_core(
+            &state,
+            &preview_binding,
+            &preview_origin,
+            &StudioRecreateLauncherRequest {
+                install_id: app.install_id.clone(),
+            },
+        )
+        .unwrap_err();
+        assert!(prev_repair_err.contains("CAPABILITY_UNAVAILABLE"));
+        assert!(
+            prev_repair_err.contains("USER_DENIED") || prev_repair_err.contains("denied"),
+            "unexpected error: {prev_repair_err}"
+        );
+
+        let preview_cap = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities/preview.json"),
+        )
+        .unwrap();
+        assert!(preview_cap.contains("deny-studio-open-installed-app"));
+        assert!(preview_cap.contains("deny-studio-recreate-launcher"));
+
+        let sign_script = |path: &Path, body: &str| {
+            fs::write(path, body).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            let out = std::process::Command::new("codesign")
+                .args(["-f", "-s", "-", "--identifier", "com.antropic.test.host"])
+                .arg(path)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "codesign failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        let exit_host = tmp.0.join("exit-host");
+        sign_script(&exit_host, "#!/bin/sh\nexit 1\n");
+
+        // 2. OS_LAUNCH_DENIED (LOCK_HELD)
+        let maint_lock = antropic_storage::try_acquire_lock(
+            &state.data_root,
+            &app.install_id,
+            antropic_storage::LockMode::ExclusiveMaintenance,
+        )
+        .unwrap();
+        let lock_res = studio_open_installed_app_with_options(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioOpenInstalledAppRequest {
+                install_id: app.install_id.clone(),
+            },
+            Some(&apps_dir),
+            Some(&exit_host),
+            300,
+        )
+        .unwrap();
+        maint_lock.release().unwrap();
+        assert!(!lock_res.ok);
+        let lock_err = lock_res.error.unwrap();
+        assert_eq!(lock_err.code, "OS_LAUNCH_DENIED");
+        assert_eq!(lock_err.reason.as_deref(), Some("LOCK_HELD"));
+        assert!(lock_err.retryable);
+
+        // 3. OS_LAUNCH_DENIED (premature child exit)
+        let exit_res = studio_open_installed_app_with_options(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioOpenInstalledAppRequest {
+                install_id: app.install_id.clone(),
+            },
+            Some(&apps_dir),
+            Some(&exit_host),
+            300,
+        )
+        .unwrap();
+        assert!(!exit_res.ok);
+        let exit_err = exit_res.error.unwrap();
+        assert_eq!(exit_err.code, "OS_LAUNCH_DENIED");
+        assert_eq!(exit_err.reason.as_deref(), Some("OS_LAUNCH_DENIED"));
+
+        // 4. LAUNCH_TIMEOUT
+        let sleep_host = tmp.0.join("sleep-host");
+        sign_script(&sleep_host, "#!/bin/sh\nsleep 5\n");
+        let timeout_res = studio_open_installed_app_with_options(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioOpenInstalledAppRequest {
+                install_id: app.install_id.clone(),
+            },
+            Some(&apps_dir),
+            Some(&sleep_host),
+            150,
+        )
+        .unwrap();
+        assert!(!timeout_res.ok);
+        let timeout_err = timeout_res.error.unwrap();
+        assert_eq!(timeout_err.code, "LAUNCH_TIMEOUT");
+        assert!(timeout_err.retryable);
+        assert_eq!(timeout_err.reason.as_deref(), Some("TIMEOUT"));
+
+        // 5. Finding 1: Mid-boot poll -> focus
+        let mut boot_child = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let boot_pid = boot_child.id();
+        let state_bg = Arc::clone(&state);
+        let iid_bg = app.install_id.clone();
+        let digest_bg = app.active_digest.clone();
+        let origin_bg = expected_origin.clone();
+        let label_bg = guest_label.clone();
+        let lease_handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            let lid = state_bg
+                .installer
+                .registry()
+                .acquire_session_lease(&iid_bg, &digest_bg, boot_pid, 60_000)
+                .unwrap();
+            state_bg
+                .broker
+                .registry()
+                .open_window(&label_bg, "guest", Some(&iid_bg), &origin_bg)
+                .unwrap();
+            lid
+        });
+        let midboot_res = studio_open_installed_app_with_probes(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioOpenInstalledAppRequest {
+                install_id: app.install_id.clone(),
+            },
+            Some(&apps_dir),
+            Some(&exit_host),
+            1500,
+            |_| Some(boot_pid),
+            |p, _| p == boot_pid,
+        )
+        .unwrap();
+        let boot_lease_id = lease_handle.join().unwrap();
+        state
+            .installer
+            .registry()
+            .release_session_lease(&boot_lease_id)
+            .unwrap();
+        let _ = state.broker.registry().close_window(&guest_label);
+        let _ = boot_child.kill();
+        let _ = boot_child.wait();
+        assert!(midboot_res.ok, "expected focus, got {midboot_res:?}");
+        assert_eq!(midboot_res.action, "focused");
+        assert_eq!(midboot_res.pid, boot_pid);
+        assert!(midboot_res.readiness_verified);
+
+        // 6. Finding 1: Wrong-digest lease with running guest -> WRONG_PROCESS
+        let mut wrong_dig_child = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let wrong_dig_pid = wrong_dig_child.id();
+        let wrong_dig_lease = state
+            .installer
+            .registry()
+            .acquire_session_lease(&app.install_id, &"ff".repeat(32), wrong_dig_pid, 60_000)
+            .unwrap();
+        let wrong_dig_res = studio_open_installed_app_with_probes(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioOpenInstalledAppRequest {
+                install_id: app.install_id.clone(),
+            },
+            Some(&apps_dir),
+            Some(&exit_host),
+            300,
+            |_| Some(wrong_dig_pid),
+            |p, _| p == wrong_dig_pid,
+        )
+        .unwrap();
+        state
+            .installer
+            .registry()
+            .release_session_lease(&wrong_dig_lease)
+            .unwrap();
+        let _ = wrong_dig_child.kill();
+        let _ = wrong_dig_child.wait();
+        assert!(!wrong_dig_res.ok);
+        assert_eq!(wrong_dig_res.error.unwrap().code, "WRONG_PROCESS");
+
+        // 7. Finding 1: Conflicting PIDs (leased_pid != running_pid) -> WRONG_PROCESS
+        let mut child_a = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let mut child_b = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let pid_a = child_a.id();
+        let pid_b = child_b.id();
+        let lease_a = state
+            .installer
+            .registry()
+            .acquire_session_lease(&app.install_id, &app.active_digest, pid_a, 60_000)
+            .unwrap();
+        let conflict_pid_res = studio_open_installed_app_with_probes(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioOpenInstalledAppRequest {
+                install_id: app.install_id.clone(),
+            },
+            Some(&apps_dir),
+            Some(&exit_host),
+            300,
+            |_| Some(pid_b),
+            |_, _| true,
+        )
+        .unwrap();
+        state
+            .installer
+            .registry()
+            .release_session_lease(&lease_a)
+            .unwrap();
+        let _ = child_a.kill();
+        let _ = child_a.wait();
+        let _ = child_b.kill();
+        let _ = child_b.wait();
+        assert!(!conflict_pid_res.ok);
+        assert_eq!(conflict_pid_res.error.unwrap().code, "WRONG_PROCESS");
+
+        // 8. Finding 1: leased_pid && !win_open -> WRONG_PROCESS (WINDOW_NOT_OPEN) with ZERO duplicate spawn
+        let mut no_win_child = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let no_win_pid = no_win_child.id();
+        let no_win_lease = state
+            .installer
+            .registry()
+            .acquire_session_lease(&app.install_id, &app.active_digest, no_win_pid, 60_000)
+            .unwrap();
+        let spawn_marker = tmp.0.join("duplicate-spawn-marker");
+        let marker_host = tmp.0.join("marker-host");
+        sign_script(
+            &marker_host,
+            &format!("#!/bin/sh\ntouch '{}'\nexit 0\n", spawn_marker.display()),
+        );
+        let no_win_res = studio_open_installed_app_with_probes(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioOpenInstalledAppRequest {
+                install_id: app.install_id,
+            },
+            Some(&apps_dir),
+            Some(&marker_host),
+            150,
+            |_| Some(no_win_pid),
+            |p, _| p == no_win_pid,
+        )
+        .unwrap();
+        state
+            .installer
+            .registry()
+            .release_session_lease(&no_win_lease)
+            .unwrap();
+        let _ = no_win_child.kill();
+        let _ = no_win_child.wait();
+        assert!(!no_win_res.ok);
+        let no_win_err = no_win_res.error.unwrap();
+        assert_eq!(no_win_err.code, "WRONG_PROCESS");
+        assert_eq!(no_win_err.reason.as_deref(), Some("WINDOW_NOT_OPEN"));
+        assert!(
+            !spawn_marker.exists(),
+            "leased_pid && !win_open must NOT fall through to spawn a duplicate guest process"
         );
     }
 }

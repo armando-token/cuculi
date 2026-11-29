@@ -343,10 +343,40 @@ pub fn create_app_bundle_with_options(
             .host_bin
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(find_host_binary_str);
+        let quoted_host = posix_shell_quote(&host_bin);
+        let quoted_uuid = posix_shell_quote(&uuid_str);
+        let data_root_exec = match opts.data_root.filter(|dr| !is_default_data_root_path(dr)) {
+            Some(dr) => {
+                let quoted_dr = posix_shell_quote(&dr.to_string_lossy());
+                format!(
+                    "if [ -n \"${{ANTROPIC_DATA_ROOT:-}}\" ]; then\n  \
+                       exec {quoted_host} --mode guest --install-id {quoted_uuid} --data-root \"$ANTROPIC_DATA_ROOT\" \"$@\"\n\
+                     fi\n\
+                     exec {quoted_host} --mode guest --install-id {quoted_uuid} --data-root {quoted_dr} \"$@\"\n"
+                )
+            }
+            None => format!(
+                "if [ -n \"${{ANTROPIC_DATA_ROOT:-}}\" ]; then\n  \
+                   exec {quoted_host} --mode guest --install-id {quoted_uuid} --data-root \"$ANTROPIC_DATA_ROOT\" \"$@\"\n\
+                 fi\n\
+                 exec {quoted_host} --mode guest --install-id {quoted_uuid} \"$@\"\n"
+            ),
+        };
         let script = format!(
-            "#!/bin/sh\nexec \"{}\" --mode guest --install-id \"{}\" \"$@\"\n",
-            host_bin.replace('"', "\\\""),
-            uuid_str
+            "#!/bin/sh\n\
+             set -eu\n\
+             first=1\n\
+             for a in \"$@\"; do\n  \
+               if [ \"$first\" -eq 1 ]; then\n    \
+                 set --\n    \
+                 first=0\n  \
+               fi\n  \
+               case \"$a\" in\n    \
+                 -psn_*) ;;\n    \
+                 *) set -- \"$@\" \"$a\" ;;\n  \
+               esac\n\
+             done\n\
+             {data_root_exec}"
         );
         if let Err(err) = fs::write(&target_bin, script) {
             if is_unwritable_dir_error(&err) {
@@ -435,6 +465,10 @@ pub fn create_app_bundle_with_options(
     }
 
     Ok(LauncherBundleOutcome::Created(app_dir))
+}
+
+fn posix_shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 fn is_unwritable_dir_error(err: &std::io::Error) -> bool {

@@ -1812,3 +1812,257 @@ fn test_collision_safe_bundle_projection_and_uninstall_isolation() {
     );
     assert_eq!(found_a, Some(bundle_a));
 }
+
+#[test]
+fn test_failed_probation_install_aborts_journal_and_does_not_corrupt_subsequent_install() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = TempHarness::new("failed_probation_abort");
+    let dr = h.data_root();
+    let reg = h.registry();
+    let key = deterministic_key(96);
+    let iid = Uuid::new_v4().hyphenated().to_string();
+
+    let pkg_v1 = h.write_deskpkg(
+        "probation-v1.deskpkg",
+        &key,
+        &Uuid::new_v4().to_string(),
+        "Probation Retry App",
+        "1.0.0",
+        vec![Capability::RecordsRead, Capability::RecordsWrite],
+        default_compat(),
+        ">=0.1.0 <0.2.0",
+        1,
+        None,
+    );
+
+    let bad_host = h.root.join("failing-host-bin");
+    fs::write(
+        &bad_host,
+        "#!/bin/sh\necho 'simulated probation fail' >&2\nexit 2\n",
+    )
+    .expect("write bad host");
+    fs::set_permissions(&bad_host, fs::Permissions::from_mode(0o755)).expect("chmod bad host");
+
+    let mut fail_req = install_req(pkg_v1.clone(), h.apps_dir.clone());
+    fail_req.install_id = Some(iid.clone());
+    fail_req.host_bin = Some(bad_host);
+    let err = install_package(&dr, &reg, &fail_req).expect_err("bad host must fail probation");
+    assert!(matches!(err, InstallerError::ProbationFailed(_)));
+
+    let journal = reg
+        .latest_tx_journal(&iid)
+        .expect("read journal")
+        .expect("tx_journal entry recorded");
+    assert_eq!(journal.state, TxState::Aborted);
+    assert!(
+        journal
+            .error_detail
+            .as_deref()
+            .is_some_and(|d| d.contains("PROBATION_FAILED"))
+    );
+    assert!(
+        reg.get_install(&iid).expect("get_install").is_none(),
+        "failed fresh install must clean up incomplete installs row"
+    );
+
+    // Subsequent clean install for the same install_id must stay ACTIVE after reconcile
+    let mut ok_req = install_req(pkg_v1, h.apps_dir.clone());
+    ok_req.install_id = Some(iid.clone());
+    let out = install_package(&dr, &reg, &ok_req).expect("clean retry install");
+    assert_eq!(out.install_id, iid);
+
+    let rep = reconcile_installs(&dr, &reg, Some(&iid), false).expect("reconcile after retry");
+    assert_eq!(rep.mode, "NORMAL");
+    assert_eq!(
+        reg.get_install(&iid)
+            .expect("get_install after reconcile")
+            .expect("install exists")
+            .install_state,
+        "ACTIVE"
+    );
+}
+
+#[test]
+fn test_reconcile_ignores_stale_probation_older_than_committed_and_preserves_crash_recovery() {
+    let h = TempHarness::new("reconcile_rowid_order");
+    let dr = h.data_root();
+    let reg = h.registry();
+    let key = deterministic_key(97);
+    let app_id = Uuid::new_v4().to_string();
+    let iid = Uuid::new_v4().hyphenated().to_string();
+
+    let pkg_v1 = h.write_deskpkg(
+        "reconcile-v1.deskpkg",
+        &key,
+        &app_id,
+        "Reconcile Order App",
+        "1.0.0",
+        vec![Capability::RecordsRead],
+        default_compat(),
+        ">=0.1.0 <0.2.0",
+        1,
+        None,
+    );
+    let pkg_v2 = h.write_deskpkg(
+        "reconcile-v2.deskpkg",
+        &key,
+        &app_id,
+        "Reconcile Order App",
+        "2.0.0",
+        vec![Capability::RecordsRead],
+        default_compat(),
+        ">=0.1.0 <0.2.0",
+        1,
+        None,
+    );
+
+    // 1. Pre-existing orphaned PROBATION row (older rowid) before a healthy COMMITTED install
+    reg.upsert_tx_journal(&TxJournalEntry {
+        txn_id: "txn-stale-precommit".to_owned(),
+        install_id: iid.clone(),
+        state: TxState::Probation,
+        old_digest: None,
+        new_digest: "aa".repeat(32),
+        checkpoint_id: None,
+        checkpoint_sha256: None,
+        mutation_watermark: None,
+        migration_id: None,
+        error_detail: None,
+        created_at: "2026-01-01T00:00:00Z".to_owned(),
+        updated_at: "2026-01-01T00:00:00Z".to_owned(),
+    })
+    .expect("seed stale pre-commit probation row");
+
+    let mut req = install_req(pkg_v1, h.apps_dir.clone());
+    req.install_id = Some(iid.clone());
+    let out_v1 = install_package(&dr, &reg, &req).expect("install v1");
+
+    let rep_normal = reconcile_installs(&dr, &reg, Some(&iid), false).expect("reconcile normal");
+    assert_eq!(rep_normal.mode, "NORMAL");
+    assert_eq!(
+        reg.get_install(&iid).unwrap().unwrap().install_state,
+        "ACTIVE"
+    );
+
+    // 2. Interrupted PROBATION update AFTER COMMITTED (newer rowid, valid staging + matching old_digest)
+    let verified_v2 = read_and_verify_deskpkg_file(&pkg_v2).expect("verify v2");
+    let crash_txn = "txn-crash-probation-after-commit";
+    let staging_crash = dr.staging_txn_dir(crash_txn).expect("staging dir");
+    fs::create_dir_all(&staging_crash).expect("mkdir crash staging");
+    fs::write(staging_crash.join("manifest.json"), b"{}").expect("write manifest placeholder");
+    reg.upsert_tx_journal(&TxJournalEntry {
+        txn_id: crash_txn.to_owned(),
+        install_id: iid.clone(),
+        state: TxState::Probation,
+        old_digest: Some(out_v1.active_digest.clone()),
+        new_digest: verified_v2.release_digest.clone(),
+        checkpoint_id: None,
+        checkpoint_sha256: None,
+        mutation_watermark: Some(0),
+        migration_id: None,
+        error_detail: None,
+        created_at: "2026-11-29T00:00:00Z".to_owned(),
+        updated_at: "2026-11-29T00:00:00Z".to_owned(),
+    })
+    .expect("seed post-commit crash probation row");
+
+    let rep_crash = reconcile_installs(&dr, &reg, Some(&iid), false).expect("reconcile crash");
+    assert_eq!(rep_crash.mode, "NORMAL");
+    assert!(!staging_crash.exists(), "crash staging must be cleaned");
+    let latest = reg.latest_tx_journal(&iid).unwrap().unwrap();
+    assert_eq!(latest.txn_id, crash_txn);
+    assert_eq!(latest.state, TxState::Aborted);
+    let inst = reg.get_install(&iid).unwrap().unwrap();
+    assert_eq!(inst.install_state, "ACTIVE");
+    assert_eq!(
+        inst.active_digest.as_deref(),
+        Some(out_v1.active_digest.as_str())
+    );
+}
+
+#[test]
+fn test_shell_fallback_strips_psn_and_passes_data_root() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = TempHarness::new("shell_fallback_hardened");
+    let non_default_dr = h.root.join("custom data root's dir");
+    fs::create_dir_all(&non_default_dr).expect("create non-default data root");
+
+    let echo_host = h.root.join("echo host.sh");
+    fs::write(&echo_host, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").expect("write echo host");
+    fs::set_permissions(&echo_host, fs::Permissions::from_mode(0o755)).expect("chmod echo host");
+
+    let iid = Uuid::new_v4().hyphenated().to_string();
+    let outcome = antropic_installer::recovery::create_app_bundle_with_options(
+        &h.apps_dir,
+        &iid,
+        "Shell Fallback App",
+        &antropic_installer::recovery::AppBundleOptions {
+            explicit_launcher_bin: None,
+            data_root: Some(&non_default_dr),
+            host_bin: Some(&echo_host),
+            icon_icns_bytes: None,
+            existing_launcher_path: None,
+        },
+    )
+    .expect("create bundle");
+
+    let bundle_dir = match outcome {
+        antropic_installer::recovery::LauncherBundleOutcome::Created(p) => p,
+        other => panic!("expected Created bundle, got {other:?}"),
+    };
+    let launcher_exe = bundle_dir.join("Contents/MacOS/antropic-launcher");
+    let script_body = fs::read_to_string(&launcher_exe).expect("read fallback shell script");
+    assert!(script_body.starts_with("#!/bin/sh\n"));
+
+    // Launch with -psn_0_12345 and --offline, ANTROPIC_DATA_ROOT unset
+    let out_psn = Command::new(&launcher_exe)
+        .env_remove("ANTROPIC_DATA_ROOT")
+        .args(["-psn_0_12345", "--offline"])
+        .output()
+        .expect("run fallback launcher with -psn");
+    assert!(
+        out_psn.status.success(),
+        "fallback launcher failed: {}",
+        String::from_utf8_lossy(&out_psn.stderr)
+    );
+    let lines_psn: Vec<String> = String::from_utf8_lossy(&out_psn.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        lines_psn,
+        vec![
+            "--mode".to_owned(),
+            "guest".to_owned(),
+            "--install-id".to_owned(),
+            iid.clone(),
+            "--data-root".to_owned(),
+            non_default_dr.to_string_lossy().into_owned(),
+            "--offline".to_owned(),
+        ]
+    );
+
+    // Launch with 0 arguments
+    let out_zero = Command::new(&launcher_exe)
+        .env_remove("ANTROPIC_DATA_ROOT")
+        .output()
+        .expect("run fallback launcher with 0 args");
+    assert!(out_zero.status.success());
+    let lines_zero: Vec<String> = String::from_utf8_lossy(&out_zero.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        lines_zero,
+        vec![
+            "--mode".to_owned(),
+            "guest".to_owned(),
+            "--install-id".to_owned(),
+            iid,
+            "--data-root".to_owned(),
+            non_default_dr.to_string_lossy().into_owned(),
+        ]
+    );
+}

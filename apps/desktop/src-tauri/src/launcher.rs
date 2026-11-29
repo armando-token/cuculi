@@ -64,6 +64,28 @@ pub fn resolve_host_binary_with_hint(
     explicit: Option<&Path>,
     plist_host_hint: Option<&Path>,
 ) -> Result<PathBuf, LauncherError> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+    resolve_host_binary_with_roots(
+        explicit,
+        plist_host_hint,
+        exe_dir.as_deref(),
+        home_dir.as_deref(),
+        Some(Path::new(
+            "/Applications/Studio.app/Contents/MacOS/antropic-desktop",
+        )),
+    )
+}
+
+pub fn resolve_host_binary_with_roots(
+    explicit: Option<&Path>,
+    plist_host_hint: Option<&Path>,
+    exe_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+    system_applications_host: Option<&Path>,
+) -> Result<PathBuf, LauncherError> {
     if let Some(p) = explicit {
         if is_executable_file(p) {
             return Ok(p.to_path_buf());
@@ -75,23 +97,19 @@ pub fn resolve_host_binary_with_hint(
     }
 
     let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
+    if let Some(dir) = exe_dir {
         candidates.push(dir.join("antropic-desktop"));
         // Inside .app/Contents/MacOS/antropic-launcher -> Studio.app sibling or Helpers
         candidates.push(dir.join("Studio.app/Contents/MacOS/antropic-desktop"));
     }
-    if let Ok(home) = std::env::var("HOME") {
-        candidates.push(
-            PathBuf::from(home).join("Applications/Studio.app/Contents/MacOS/antropic-desktop"),
-        );
-    }
-    candidates.push(PathBuf::from(
-        "/Applications/Studio.app/Contents/MacOS/antropic-desktop",
-    ));
     if let Some(hint) = plist_host_hint {
         candidates.push(hint.to_path_buf());
+    }
+    if let Some(home) = home_dir {
+        candidates.push(home.join("Applications/Studio.app/Contents/MacOS/antropic-desktop"));
+    }
+    if let Some(sys) = system_applications_host {
+        candidates.push(sys.to_path_buf());
     }
 
     for cand in candidates {
