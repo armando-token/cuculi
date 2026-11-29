@@ -102,6 +102,8 @@ struct InstallArgs {
     #[arg(long)]
     verdict: Option<PathBuf>,
     #[arg(long)]
+    expected_base_digest: Option<String>,
+    #[arg(long)]
     capabilities: Option<String>,
     #[arg(long)]
     approve: bool,
@@ -137,6 +139,10 @@ struct UpdateArgs {
     install_id: String,
     #[arg(long)]
     package: PathBuf,
+    #[arg(long)]
+    expected_base_digest: Option<String>,
+    #[arg(long)]
+    verdict: Option<PathBuf>,
     #[arg(long)]
     approve: bool,
     #[arg(long)]
@@ -418,6 +424,7 @@ fn dispatch(cli: &Cli) -> Result<Value, InstallerError> {
                 display_name: args.name.clone(),
                 applications_dir: args.applications_dir.clone(),
                 verdict_path: args.verdict.clone(),
+                expected_base_digest: args.expected_base_digest.clone(),
                 capabilities_csv: args.capabilities.clone(),
                 approve: args.approve,
                 reject: args.reject,
@@ -441,6 +448,8 @@ fn dispatch(cli: &Cli) -> Result<Value, InstallerError> {
             let req = UpdateRequest {
                 install_id: args.install_id.clone(),
                 package_path: args.package.clone(),
+                expected_base_digest: args.expected_base_digest.clone(),
+                verdict_path: args.verdict.clone(),
                 approve: args.approve,
                 deny_new_caps: args.deny_new_caps,
                 rotation_proof_path: args.rotation_proof.clone(),

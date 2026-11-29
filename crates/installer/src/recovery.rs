@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -7,6 +8,7 @@ use std::process;
 use antropic_contract::{
     PackageManifest, parse_and_validate_manifest, read_and_verify_deskpkg_file,
 };
+use antropic_storage::backup::totals_to_strings;
 use antropic_storage::{
     APP_DB_SCHEMA_VERSION, AppDatabase, DataRoot, LockMode, create_verified_backup,
     try_acquire_lock, verify_backup_file,
@@ -16,7 +18,10 @@ use uuid::Uuid;
 
 use crate::db::{InstallerRegistry, compute_grant_entries_for_rollback};
 use crate::error::InstallerError;
-use crate::preflight::{check_free_space, compute_restore_space_requirement};
+use crate::preflight::{
+    DEFAULT_HOST_VERSION, check_free_space, check_host_compatibility,
+    compute_restore_space_requirement,
+};
 use crate::tx::{InstallOutcome, InstallRequest, install_package};
 use crate::watchdog::find_compatible_prior_digest;
 
@@ -32,6 +37,7 @@ pub struct RollbackReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_digest: Option<String>,
     pub preserved_records_count: u64,
+    pub mutation_watermark: i64,
     pub summary: String,
     pub grant_epoch: u64,
 }
@@ -41,10 +47,12 @@ pub struct RollbackReport {
 pub struct RestoreReport {
     pub ok: bool,
     pub install_id: String,
+    pub rescue_checkpoint_id: String,
     pub rescue_backup_path: PathBuf,
     pub restored_from: PathBuf,
     pub row_count: u64,
     pub watermark_seq: i64,
+    pub totals_by_currency: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -600,6 +608,13 @@ pub fn rollback_code_only(
             "simulate_forward_schema_version is disabled in release builds".to_owned(),
         ));
     }
+    let open_windows = reg.list_open_windows_for_install(install_id)?;
+    if !open_windows.is_empty() {
+        return Err(InstallerError::SessionActive(format!(
+            "SESSION_ACTIVE: {} open guest window session(s) active for '{install_id}'",
+            open_windows.len()
+        )));
+    }
     let lock = try_acquire_lock(data_root, install_id, LockMode::ExclusiveMaintenance)?;
     let res = rollback_under_lock(
         data_root,
@@ -632,6 +647,21 @@ fn rollback_under_lock(
     })?;
 
     let (target_digest, target_manifest) = if let Some(explicit) = to_digest {
+        let explicit = explicit
+            .trim()
+            .strip_prefix("sha256:")
+            .unwrap_or(explicit.trim());
+        if explicit == current_digest {
+            return Err(InstallerError::InvalidInput(format!(
+                "target rollback digest '{explicit}' is already active"
+            )));
+        }
+        if let Some(blocked) = reg.is_digest_blocked(install_id, explicit)? {
+            return Err(InstallerError::DigestBlocked(format!(
+                "DIGEST_BLOCKED: digest '{}' is blocked ({})",
+                blocked.digest, blocked.reason
+            )));
+        }
         let vdir = data_root.app_version_dir(install_id, explicit)?;
         let raw = fs::read_to_string(vdir.join("manifest.json")).map_err(|e| {
             InstallerError::NotFound(format!(
@@ -639,6 +669,22 @@ fn rollback_under_lock(
             ))
         })?;
         let (m, _): (PackageManifest, _) = parse_and_validate_manifest(&raw)?;
+        if m.data.family != install.data_family {
+            return Err(InstallerError::CompatibilityFailed(format!(
+                "COMPATIBILITY_FAILED: target rollback data family '{}' != installed '{}'",
+                m.data.family, install.data_family
+            )));
+        }
+        check_host_compatibility(&m, DEFAULT_HOST_VERSION)?;
+        let pin_matches = reg
+            .get_publisher_pin(install_id)?
+            .is_some_and(|p| p.publisher_key_id == m.publisher_key_id);
+        if m.publisher_key_id != install.publisher_key_id && !pin_matches {
+            return Err(InstallerError::PublisherKeyMismatch(format!(
+                "PUBLISHER_KEY_MISMATCH: rollback target key '{}' does not match installed '{}'",
+                m.publisher_key_id, install.publisher_key_id
+            )));
+        }
         (explicit.to_owned(), m)
     } else if let Some((prior_dig, prior_m)) =
         find_compatible_prior_digest(data_root, reg, &install, &current_digest)?
@@ -672,16 +718,18 @@ fn rollback_under_lock(
     };
 
     let app_db_path = data_root.app_db_path(install_id)?;
-    let (live_schema_ver, preserved_records_count) = if app_db_path.exists() {
+    let (live_schema_ver, preserved_records_count, mutation_watermark) = if app_db_path.exists() {
         let app_db = AppDatabase::open(data_root, install_id)?;
         let snap = app_db.compute_totals_snapshot()?;
         (
             simulate_forward_schema_version.unwrap_or(snap.user_version),
             snap.row_count,
+            snap.mutation_watermark,
         )
     } else {
         (
             simulate_forward_schema_version.unwrap_or(APP_DB_SCHEMA_VERSION),
+            0,
             0,
         )
     };
@@ -701,12 +749,12 @@ fn rollback_under_lock(
     }
 
     if pin_target {
-        let _ = reg.pin_digest(
+        reg.pin_digest(
             install_id,
             &target_digest,
             &target_manifest.version,
             reason.unwrap_or("user-rollback"),
-        );
+        )?;
     }
 
     let existing_grants = reg.list_grants(install_id)?;
@@ -748,6 +796,7 @@ fn rollback_under_lock(
         active_digest: target_digest,
         previous_digest: Some(current_digest),
         preserved_records_count,
+        mutation_watermark,
         summary,
         grant_epoch,
     })
@@ -853,10 +902,15 @@ fn restore_backup_under_lock(
     // Reopen restored DB under WAL/FULL/FK and verify integrity
     let reopened = AppDatabase::open(data_root, install_id)?;
     let post_snap = reopened.compute_totals_snapshot()?;
-    if post_snap.row_count != target_verify.row_count {
+    let post_totals = totals_to_strings(&post_snap.totals_by_currency);
+    if post_snap.row_count != target_verify.row_count
+        || post_snap.mutation_watermark != target_verify.mutation_watermark
+        || post_totals != target_verify.totals_by_currency
+    {
         return Err(InstallerError::Storage(
             antropic_storage::StorageError::Corruption(
-                "restored DB row_count mismatch after swap".to_owned(),
+                "restored DB row_count, watermark, or totals_by_currency mismatch after swap"
+                    .to_owned(),
             ),
         ));
     }
@@ -864,10 +918,12 @@ fn restore_backup_under_lock(
     Ok(RestoreReport {
         ok: true,
         install_id: install_id.to_owned(),
+        rescue_checkpoint_id: rescue_id,
         rescue_backup_path: rescue_path,
         restored_from: backup_path.to_path_buf(),
         row_count: post_snap.row_count,
         watermark_seq: post_snap.mutation_watermark,
+        totals_by_currency: post_totals,
     })
 }
 
@@ -898,6 +954,7 @@ pub fn restore_external_backup(
             display_name: None,
             applications_dir: applications_dir.map(Path::to_path_buf),
             verdict_path: None,
+            expected_base_digest: None,
             capabilities_csv: None,
             approve,
             reject: false,

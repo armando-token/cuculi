@@ -913,4 +913,76 @@ describeBrowser("@antropic/studio 8-screen Chromium E2E & axe-core", () => {
     await context.close();
     await new Promise<void>((resolve) => slowServer.close(() => resolve()));
   }, 30000);
+
+  it("exercises Screen 7 recovery/restore-cancel/pin/uninstall and Screen 8 export actions cleanly", async () => {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+    const page = await context.newPage();
+    await page.goto(url, { waitUntil: "networkidle" });
+
+    // Screen 7: Update, Rollback, Restore Cancel (non-mutating), Restore Confirm, Recreate Launcher, Uninstall
+    await page.click('[data-testid="nav-history-recovery"]');
+    await page.click('[data-testid="apply-nl-update-btn"]');
+    await page.waitForFunction(() =>
+      /Applied bounded update/i.test(document.body?.innerText ?? ""),
+    );
+
+    await page.click('[data-testid="rollback-v1-btn"]');
+    await page.waitForFunction(() =>
+      /Restore version 1\.0 and keep all 40 current records\./i.test(
+        document.querySelector('[data-testid="recovery-status-banner"]')?.textContent ?? "",
+      ),
+    );
+
+    // Prepare restore -> Cancel -> must NOT mutate or emit rescue checkpoint
+    await page.click('[data-testid="restore-backup-btn"]');
+    await page.locator('[data-testid="restore-confirm-panel"]').waitFor();
+    await page.click('[data-testid="cancel-restore-btn"]');
+    await page.waitForFunction(() =>
+      /canceled/i.test(
+        document.querySelector('[data-testid="recovery-status-banner"]')?.textContent ?? "",
+      ),
+    );
+
+    // Prepare restore -> Confirm -> creates rescue snapshot
+    await page.click('[data-testid="restore-backup-btn"]');
+    await page.locator('[data-testid="confirm-restore-btn"]').waitFor();
+    await page.click('[data-testid="confirm-restore-btn"]');
+    await page.waitForFunction(() =>
+      /rescue-fixture-001/i.test(
+        document.querySelector('[data-testid="recovery-status-banner"]')?.textContent ?? "",
+      ),
+    );
+
+    await page.click('[data-testid="recreate-launcher-recovery-btn"]');
+    await page.waitForFunction(() =>
+      /Launcher repaired/i.test(
+        document.querySelector('[data-testid="recovery-status-banner"]')?.textContent ?? "",
+      ),
+    );
+
+    await page.click('[data-testid="uninstall-app-btn"]');
+    await page.waitForFunction(() =>
+      /Keep Data by default/i.test(
+        document.querySelector('[data-testid="recovery-status-banner"]')?.textContent ?? "",
+      ),
+    );
+
+    // Screen 8: Export .deskpkg, CSV, and Developer Source
+    await page.click('[data-testid="nav-share-export"]');
+    await page.click('[data-testid="export-deskpkg-btn"]');
+    await page.waitForFunction(() =>
+      /\.deskpkg/i.test(document.body?.innerText ?? "") &&
+      /0 (business|selected business) rows/i.test(document.body?.innerText ?? ""),
+    );
+    await page.click('[data-testid="export-records-csv-btn"]');
+    await page.waitForFunction(() =>
+      /CSV/i.test(document.body?.innerText ?? ""),
+    );
+    await page.click('[data-testid="export-dev-source-btn"]');
+    await page.waitForFunction(() =>
+      /source|Cargo\.toml/i.test(document.body?.innerText ?? ""),
+    );
+
+    await context.close();
+  }, 45000);
 });

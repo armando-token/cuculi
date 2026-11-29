@@ -604,4 +604,286 @@ describe("@antropic/studio unit tests", () => {
       else g.__TAURI_INTERNALS__ = prev;
     }
   });
+
+  it("maps all F18-F22 TauriStudioBridge IPC commands and preserves request/response contracts", async () => {
+    const g = globalThis as Record<string, unknown>;
+    const prev = g.__TAURI_INTERNALS__;
+    const calls: Array<{ cmd: string; args: unknown }> = [];
+    g.__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args: unknown) => {
+        calls.push({ cmd, args });
+        switch (cmd) {
+          case "studio_update_installed_app":
+            return {
+              ok: false,
+              status: "blocked",
+              operationId: "op-u1",
+              requestHash: "rh-u1",
+              installId: "inst-1",
+              oldDigest: "sha256:stale",
+              newDigest: "",
+              version: "1.0.0",
+              recordCount: 40,
+              mutationWatermark: 7,
+              activeInstallHistory: [],
+              refreshedStateOnConflict: {
+                installId: "inst-1",
+                displayName: "Supplier",
+                sanitizedName: "Supplier",
+                launcherPath: "/Applications/Supplier.app",
+                version: "1.1.0",
+                activeDigest: "sha256:fresh",
+                capabilities: ["records.read"],
+                installedAt: "2026-11-28T00:00:00Z",
+                pinned: false,
+                recordCount: 40,
+                backupTimestamp: "",
+                installState: "ACTIVE",
+              },
+              error: {
+                code: "CAS_CONFLICT",
+                category: "Conflict",
+                retryable: false,
+                requestId: "req-1",
+                reason: "CAS_CONFLICT",
+                message: "Expected base digest mismatch.",
+              },
+            };
+          case "studio_rollback_installed_app":
+            return {
+              ok: true,
+              status: "succeeded",
+              installId: "inst-1",
+              activeVersion: "1.0.0",
+              activeDigest: "sha256:v1",
+              previousDigest: "sha256:v2",
+              preservedRecordsCount: 41,
+              mutationWatermark: 8,
+              grantEpoch: 3,
+              pinned: true,
+              summary: "Rolled back to v1.0.0",
+              guestRelaunchRequired: true,
+            };
+          case "studio_list_backups":
+            return {
+              ok: true,
+              installId: "inst-1",
+              liveRowCount: 41,
+              liveMutationWatermark: 8,
+              backups: [
+                {
+                  checkpointPath: "/tmp/cp1.sqlite",
+                  checkpointName: "cp1.sqlite",
+                  sha256: "abc",
+                  watermarkSeq: 5,
+                  rowCount: 40,
+                  totalsByCurrency: { USD: "35.75" },
+                  createdAt: "2026-11-28T00:00:00Z",
+                  laterWritesAtRisk: 3,
+                },
+              ],
+            };
+          case "studio_restore_data_backup":
+            return {
+              ok: true,
+              status: "succeeded",
+              canceled: false,
+              installId: "inst-1",
+              rescueCheckpointId: "rescue-123",
+              rescueBackupPath: "/tmp/rescue-123.sqlite",
+              restoredFrom: "/tmp/cp1.sqlite",
+              rowCount: 40,
+              watermarkSeq: 5,
+              totalsByCurrency: { USD: "35.75" },
+              message: "Restored backup with rescue snapshot rescue-123.",
+            };
+          case "studio_pin_version":
+            return {
+              ok: true,
+              status: "succeeded",
+              installId: "inst-1",
+              digest: "sha256:v1",
+              pinned: true,
+              activeInstallHistory: [],
+              message: "Pinned sha256:v1",
+            };
+          case "studio_uninstall_app":
+            return {
+              ok: true,
+              status: "succeeded",
+              installId: "inst-1",
+              dataRetained: true,
+              dataDeleted: false,
+              launcherRemoved: true,
+              message: "Uninstalled launcher; data retained.",
+            };
+          case "studio_export_package":
+            return {
+              ok: true,
+              status: "succeeded",
+              canceled: false,
+              installId: "inst-1",
+              outPath: "/tmp/app.deskpkg",
+              releaseDigest: "sha256:v1",
+              archiveSha256: "sha256:arch",
+              selectedRowsCount: 0,
+              canaryClean: true,
+              fileCount: 4,
+              members: ["manifest.json"],
+              message: "Exported .deskpkg",
+            };
+          case "studio_export_records_csv":
+            return {
+              ok: true,
+              status: "succeeded",
+              canceled: false,
+              installId: "inst-1",
+              outPath: "/tmp/rows.csv",
+              written: 41,
+              fileSha256: "sha256:csv",
+              formulaNeutralized: true,
+              message: "Exported CSV",
+            };
+          case "studio_export_source":
+            return {
+              ok: true,
+              status: "succeeded",
+              canceled: false,
+              installId: "inst-1",
+              outDir: "/tmp/src-out",
+              canaryClean: true,
+              fileCount: 6,
+              lockfileSha256: "sha256:lock",
+              files: ["Cargo.toml"],
+              message: "Exported Source",
+            };
+          case "studio_set_in_app_ai_config":
+            return {
+              ok: true,
+              status: "succeeded",
+              config: {
+                scopeId: "default",
+                provider: "ollama",
+                model: "qwen3.5:4b",
+                endpoint: "http://127.0.0.1:11434",
+                destinationLabel: "ollama",
+                updatedAt: "2026-11-28T00:00:00Z",
+              },
+              keychain: {
+                backend: "file-vault",
+                unlocked: true,
+                builderConfigured: false,
+                inAppConfigured: true,
+              },
+            };
+          case "studio_in_app_ai_suggest":
+            return {
+              ok: true,
+              status: "succeeded",
+              canceled: false,
+              suggestion: "Categorize as Parts",
+              route: "local",
+              settledMicroUsd: 0,
+              dailyTokensUsed: 120,
+              message: "Local suggestion ready",
+            };
+          default:
+            throw new Error(`Unexpected invoke: ${cmd}`);
+        }
+      },
+    };
+    try {
+      const tb = new TauriStudioBridge();
+      const upd = await tb.updateInstalledApp({
+        operationId: "op-u1",
+        installId: "inst-1",
+        expectedBaseDigest: "sha256:stale",
+        approve: true,
+      });
+      expect(upd.error?.reason).toBe("CAS_CONFLICT");
+      expect(upd.refreshedStateOnConflict?.activeDigest).toBe("sha256:fresh");
+
+      const rb = await tb.rollbackInstalledApp({ installId: "inst-1", pinTarget: true });
+      expect(rb.guestRelaunchRequired).toBe(true);
+      expect(rb.preservedRecordsCount).toBe(41);
+
+      const backups = await tb.listBackups("inst-1");
+      expect(backups.backups).toHaveLength(1);
+
+      const rest = await tb.restoreDataBackup({
+        installId: "inst-1",
+        checkpointPath: "/tmp/cp1.sqlite",
+        confirm: true,
+      });
+      expect(rest.rescueCheckpointId).toBe("rescue-123");
+
+      const pin = await tb.pinVersion({
+        installId: "inst-1",
+        digest: "sha256:v1",
+        pinned: true,
+      });
+      expect(pin.pinned).toBe(true);
+
+      const uninst = await tb.uninstallApp({
+        installId: "inst-1",
+        keepData: true,
+        confirmDeleteData: false,
+      });
+      expect(uninst.dataRetained).toBe(true);
+
+      const pkg = await tb.exportPackage({ installId: "inst-1" });
+      expect(pkg.selectedRowsCount).toBe(0);
+      expect(pkg.canaryClean).toBe(true);
+
+      const csvRes = await tb.exportRecordsCsv({ installId: "inst-1" });
+      expect(csvRes.formulaNeutralized).toBe(true);
+
+      const srcRes = await tb.exportSource({ installId: "inst-1" });
+      expect(srcRes.canaryClean).toBe(true);
+
+      const cfgRes = await tb.setInAppAiConfig({ provider: "ollama" });
+      expect(cfgRes.config.provider).toBe("ollama");
+
+      const aiRes = await tb.runInAppAiSuggest({
+        operationId: "op-ai-1",
+        installId: "inst-1",
+        rowIds: ["R1"],
+        rows: [
+          {
+            id: "R1",
+            revision: 1,
+            category: "Parts",
+            amountMinor: "1234",
+            currency: "USD",
+            status: "new",
+            note: "valve",
+          },
+        ],
+        action: "use-local",
+        strictLocalOnly: false,
+        inAppProvider: "ollama",
+        endpoint: "http://127.0.0.1:11434",
+        destination: "ollama",
+        aiOfflineSimulated: false,
+      });
+      expect(aiRes.ok).toBe(true);
+      expect(aiRes.dailyTokensUsed).toBe(120);
+      expect(calls.map((c) => c.cmd)).toEqual([
+        "studio_update_installed_app",
+        "studio_rollback_installed_app",
+        "studio_list_backups",
+        "studio_restore_data_backup",
+        "studio_pin_version",
+        "studio_uninstall_app",
+        "studio_export_package",
+        "studio_export_records_csv",
+        "studio_export_source",
+        "studio_set_in_app_ai_config",
+        "studio_in_app_ai_suggest",
+      ]);
+    } finally {
+      if (prev === undefined) delete g.__TAURI_INTERNALS__;
+      else g.__TAURI_INTERNALS__ = prev;
+    }
+  });
 });

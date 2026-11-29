@@ -15,11 +15,12 @@ use crate::budget::{
     ensure_registry, hold_unknown_reservation, query_daily_tokens_used, release_reservation,
     reserve_for_run, resolve_work_class, settle_reservation, utc_now_rfc3339,
 };
-use crate::error::RouterError;
+use crate::error::{RouterError, RouterErrorCode};
 use crate::providers::{
     VerifiedLocalEngine, build_no_proxy_client, check_local_only_endpoint,
-    default_endpoint_for_provider, dispatch_inference_request, keychain_account_for_scope,
-    load_local_only_state, normalize_provider_key, vault_service_for_provider,
+    default_endpoint_for_provider, dispatch_inference_request, dispatch_inference_request_with_key,
+    keychain_account_for_scope, load_local_only_state, lookup_provider_api_key_for_call,
+    normalize_provider_key, vault_service_for_provider,
 };
 use crate::tariffs::{
     default_model_for_provider, estimate_worst_case, is_local_provider, lookup_tariff,
@@ -606,6 +607,22 @@ pub async fn privacy_dispatch(
     }))
 }
 
+#[derive(Debug, Clone)]
+pub struct InAppSuggestInput {
+    pub install_id: String,
+    pub row_ids: Vec<String>,
+    pub allowed_row_summaries: Vec<Value>,
+    pub purpose: String,
+    pub provider: String,
+    pub model: Option<String>,
+    pub endpoint: String,
+    pub destination_label: Option<String>,
+    pub keychain_account: Option<String>,
+    pub decision: String,
+    pub grant_epoch: Option<u64>,
+    pub require_cloud_key: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn in_app_suggest(
     data_root: &DataRoot,
@@ -617,11 +634,51 @@ pub async fn in_app_suggest(
     decision: &str,
     _secondary_endpoint: Option<&str>,
 ) -> Result<Value, RouterError> {
-    let first_row_id = row_ids_csv
+    let row_ids: Vec<String> = row_ids_csv
         .split(',')
         .map(str::trim)
-        .find(|s| !s.is_empty())
-        .unwrap_or("")
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    in_app_suggest_bound(
+        data_root,
+        InAppSuggestInput {
+            install_id: install_id.to_owned(),
+            row_ids,
+            allowed_row_summaries: Vec::new(),
+            purpose: purpose.to_owned(),
+            provider: provider.to_owned(),
+            model: None,
+            endpoint: endpoint.to_owned(),
+            destination_label: None,
+            keychain_account: Some("default".to_owned()),
+            decision: decision.to_owned(),
+            grant_epoch: None,
+            require_cloud_key: false,
+        },
+    )
+    .await
+}
+
+pub async fn in_app_suggest_bound(
+    data_root: &DataRoot,
+    input: InAppSuggestInput,
+) -> Result<Value, RouterError> {
+    let first_row_id = input.row_ids.first().cloned().unwrap_or_default();
+    let norm_provider = normalize_provider_key(&input.provider);
+    let model = input
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_model_for_provider(&norm_provider))
+        .to_owned();
+    let destination = input
+        .destination_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(input.endpoint.trim())
         .to_owned();
 
     let receipt_id = format!("rcpt-{}", Uuid::new_v4());
@@ -631,33 +688,43 @@ pub async fn in_app_suggest(
     let expires_at = (now + Duration::seconds(300))
         .format(&Rfc3339)
         .unwrap_or_else(|_| utc_now_rfc3339());
-    let payload_text = json!({
-        "installId": install_id,
-        "rowIds": row_ids_csv.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>(),
-        "purpose": purpose,
-    })
-    .to_string();
+
+    let payload_obj = if input.allowed_row_summaries.is_empty() {
+        json!({
+            "installId": input.install_id,
+            "rowIds": input.row_ids,
+            "purpose": input.purpose,
+        })
+    } else {
+        json!({
+            "installId": input.install_id,
+            "rowIds": input.row_ids,
+            "purpose": input.purpose,
+            "rows": input.allowed_row_summaries,
+        })
+    };
+    let payload_text = payload_obj.to_string();
     let payload_digest = sha256_hex(payload_text.as_bytes());
     let reg = ensure_registry(data_root)?;
 
-    if decision.eq_ignore_ascii_case("cancel") {
+    if input.decision.eq_ignore_ascii_case("cancel") {
         let rec = PrivacyReceiptRecord {
             receipt_id: receipt_id.clone(),
-            install_id: Some(install_id.to_owned()),
+            install_id: Some(input.install_id),
             request_id,
             scope: "in_app_ai".to_owned(),
-            provider: provider.to_owned(),
-            model: default_model_for_provider(provider).to_owned(),
-            destination: endpoint.to_owned(),
-            purpose: purpose.to_owned(),
+            provider: norm_provider,
+            model,
+            destination,
+            purpose: input.purpose,
             payload_digest,
             decision: "cancel".to_owned(),
             route: "none".to_owned(),
             expires_at,
             consumed: false,
             created_at,
-            grant_epoch: None,
-            payload_text: Some(payload_text.clone()),
+            grant_epoch: input.grant_epoch,
+            payload_text: Some(payload_text),
         };
         reg.record_privacy_receipt(&rec)?;
         return Ok(json!({
@@ -665,23 +732,77 @@ pub async fn in_app_suggest(
             "canceled": true,
             "selectedRowId": first_row_id,
             "receiptId": receipt_id,
+            "route": "none",
             "settledMicroUsd": 0,
             "dailyTokensUsed": 0,
         }));
     }
 
-    if !decision.eq_ignore_ascii_case("send-once") {
+    let is_use_local = input.decision.eq_ignore_ascii_case("use-local");
+    let is_send_once = input.decision.eq_ignore_ascii_case("send-once");
+    if !is_send_once && !is_use_local {
         return Err(RouterError::validation(format!(
-            "unsupported decision '{decision}' (expected send-once|cancel)"
+            "unsupported decision '{}' (expected send-once|use-local|cancel)",
+            input.decision
         )));
     }
+    if is_use_local && !is_local_provider(&norm_provider) {
+        return Err(RouterError::new(
+            RouterErrorCode::CapabilityUnavailable,
+            format!("use-local requires a local provider (ollama or mlx), got '{norm_provider}'"),
+        )
+        .with_reason("MODEL_MISSING"));
+    }
 
-    check_local_only_endpoint(data_root, Some(install_id), provider, endpoint)?;
-    let model = default_model_for_provider(provider);
-    let tariff = lookup_tariff(provider, model)?;
+    check_local_only_endpoint(
+        data_root,
+        Some(&input.install_id),
+        &norm_provider,
+        &input.endpoint,
+    )?;
+
+    let api_key = if is_local_provider(&norm_provider) {
+        None
+    } else {
+        let account = match input.keychain_account.as_deref() {
+            Some(acc) => acc.to_owned(),
+            None => keychain_account_for_scope(
+                "inapp",
+                &norm_provider,
+                input.destination_label.as_deref(),
+            )?,
+        };
+        if account == "builder" || account.starts_with("builder:") {
+            return Err(RouterError::validation(
+                "in-app AI must not use builder Keychain scope",
+            ));
+        }
+        if input.require_cloud_key && account == "default" {
+            return Err(RouterError::validation(
+                "in-app AI must use scoped in_app Keychain account",
+            ));
+        }
+        let found = lookup_provider_api_key_for_call(&norm_provider, &account)?;
+        if input.require_cloud_key && found.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            return Err(RouterError::new(
+                RouterErrorCode::CapabilityUnavailable,
+                format!(
+                    "No In-App API key saved in Keychain for '{norm_provider}' (account '{account}')."
+                ),
+            )
+            .with_reason("USER_DENIED"));
+        }
+        found
+    };
+
+    let tariff = lookup_tariff(&norm_provider, &model)?;
     let work_class = resolve_work_class(Some("in-app-action"))?;
     let reservation_id = format!("suggest-{}", Uuid::new_v4());
-    let reserve_micro_usd = if is_local_provider(provider) { 0 } else { 500 };
+    let reserve_micro_usd = if is_local_provider(&norm_provider) {
+        0
+    } else {
+        500
+    };
     if reserve_micro_usd > 2_000 {
         return Err(RouterError::budget_insufficient(format!(
             "BUDGET_INSUFFICIENT: reserve {reserve_micro_usd} micro-USD exceeds in-app-suggest cap 2000"
@@ -690,53 +811,59 @@ pub async fn in_app_suggest(
 
     reserve_for_run(
         data_root,
-        Some(install_id),
+        Some(&input.install_id),
         &reservation_id,
         work_class,
-        provider,
-        model,
+        &norm_provider,
+        &model,
         reserve_micro_usd,
         200,
         true,
     )?;
 
-    let route = if is_local_provider(provider) {
+    let route = if is_local_provider(&norm_provider) {
         "local"
     } else {
         "cloud"
     };
+    let decision_db = if is_use_local {
+        "use_local"
+    } else {
+        "send_once"
+    };
 
     let rec = PrivacyReceiptRecord {
         receipt_id: receipt_id.clone(),
-        install_id: Some(install_id.to_owned()),
+        install_id: Some(input.install_id.clone()),
         request_id,
         scope: "in_app_ai".to_owned(),
-        provider: provider.to_owned(),
-        model: model.to_owned(),
-        destination: endpoint.to_owned(),
-        purpose: purpose.to_owned(),
+        provider: norm_provider.clone(),
+        model: model.clone(),
+        destination,
+        purpose: input.purpose,
         payload_digest,
-        decision: "send_once".to_owned(),
+        decision: decision_db.to_owned(),
         route: route.to_owned(),
         expires_at,
         consumed: false,
         created_at,
-        grant_epoch: None,
+        grant_epoch: input.grant_epoch,
         payload_text: Some(payload_text.clone()),
     };
     reg.record_privacy_receipt(&rec)?;
 
     let client = build_no_proxy_client(15_000)?;
-    let call_res = dispatch_inference_request(
+    let call_res = dispatch_inference_request_with_key(
         &client,
-        provider,
-        endpoint,
-        model,
+        &norm_provider,
+        &input.endpoint,
+        &model,
         &payload_text,
         false,
         None,
         15_000,
         1,
+        api_key,
     )
     .await;
 
@@ -785,12 +912,14 @@ pub async fn in_app_suggest(
         params![receipt_id],
     )?;
 
-    let daily_tokens_used = query_daily_tokens_used(data_root, install_id)?;
+    let daily_tokens_used = query_daily_tokens_used(data_root, &input.install_id)?;
 
     Ok(json!({
         "ok": true,
         "receiptId": receipt_id,
         "route": route,
+        "provider": norm_provider,
+        "model": model,
         "suggestion": outcome.content_text,
         "settledMicroUsd": reported_micro_usd,
         "reservationHeld": reservation_held,

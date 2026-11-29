@@ -14,7 +14,7 @@ use crate::locks::utc_now_rfc3339;
 use crate::paths::{DataRoot, validate_digest_hex, validate_safe_id};
 use crate::sqlite_env::open_writer;
 
-pub const REGISTRY_SCHEMA_VERSION: u32 = 5;
+pub const REGISTRY_SCHEMA_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -186,6 +186,17 @@ pub struct LocalOnlyPolicyRecord {
     pub scope_id: String,
     pub enabled: bool,
     pub verified_local_engines_json: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InAppAiConfigRecord {
+    pub scope_id: String,
+    pub provider: String,
+    pub model: String,
+    pub endpoint: String,
+    pub destination_label: String,
     pub updated_at: String,
 }
 
@@ -944,6 +955,95 @@ impl RegistryDb {
             )
             .optional()?;
         Ok(global.unwrap_or(0) != 0)
+    }
+
+    pub fn set_in_app_ai_config(
+        &self,
+        scope_id: &str,
+        provider: &str,
+        model: &str,
+        endpoint: &str,
+        destination_label: &str,
+    ) -> Result<InAppAiConfigRecord, StorageError> {
+        let scope = scope_id.trim();
+        if scope.is_empty() {
+            return Err(StorageError::InvalidData(
+                "in_app_ai_config scope_id cannot be empty".to_owned(),
+            ));
+        }
+        let norm_provider = provider.trim().to_ascii_lowercase();
+        let allowed_providers = ["off", "ollama", "mlx", "openai", "google", "openai-compat"];
+        if !allowed_providers.contains(&norm_provider.as_str()) {
+            return Err(StorageError::InvalidData(format!(
+                "unsupported in-app AI provider '{}'",
+                provider
+            )));
+        }
+        let conn = self.writer_lock()?;
+        let now = utc_now_rfc3339();
+        let norm_model = model.trim().to_owned();
+        let norm_endpoint = endpoint.trim().to_owned();
+        let norm_dest = destination_label.trim().to_owned();
+        conn.execute(
+            "INSERT INTO in_app_ai_config (scope_id, provider, model, endpoint, destination_label, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(scope_id) DO UPDATE SET
+                provider = excluded.provider,
+                model = excluded.model,
+                endpoint = excluded.endpoint,
+                destination_label = excluded.destination_label,
+                updated_at = excluded.updated_at",
+            params![
+                scope,
+                norm_provider,
+                norm_model,
+                norm_endpoint,
+                norm_dest,
+                now
+            ],
+        )?;
+        Ok(InAppAiConfigRecord {
+            scope_id: scope.to_owned(),
+            provider: norm_provider,
+            model: norm_model,
+            endpoint: norm_endpoint,
+            destination_label: norm_dest,
+            updated_at: now,
+        })
+    }
+
+    pub fn get_in_app_ai_config(
+        &self,
+        install_id: Option<&str>,
+    ) -> Result<Option<InAppAiConfigRecord>, StorageError> {
+        let conn = self.writer_lock()?;
+        let fetch = |scope: &str| -> Result<Option<InAppAiConfigRecord>, StorageError> {
+            conn.query_row(
+                "SELECT scope_id, provider, model, endpoint, destination_label, updated_at
+                 FROM in_app_ai_config WHERE scope_id = ?1",
+                params![scope],
+                |r| {
+                    Ok(InAppAiConfigRecord {
+                        scope_id: r.get(0)?,
+                        provider: r.get(1)?,
+                        model: r.get(2)?,
+                        endpoint: r.get(3)?,
+                        destination_label: r.get(4)?,
+                        updated_at: r.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(StorageError::from)
+        };
+
+        if let Some(iid) = install_id
+            && !iid.trim().is_empty()
+            && let Some(specific) = fetch(iid.trim())?
+        {
+            return Ok(Some(specific));
+        }
+        fetch("*")
     }
 
     pub fn record_privacy_receipt(&self, rec: &PrivacyReceiptRecord) -> Result<(), StorageError> {
@@ -2379,20 +2479,27 @@ fn migrate_registry_schema(conn: &Connection) -> Result<(), StorageError> {
             ensure_v3_tables(conn)?;
             ensure_v4_tables(conn)?;
             ensure_v5_tables(conn)?;
+            ensure_v6_tables(conn)?;
         } else if current_ver == 1 {
             ensure_v2_tables(conn)?;
             ensure_v3_tables(conn)?;
             ensure_v4_tables(conn)?;
             ensure_v5_tables(conn)?;
+            ensure_v6_tables(conn)?;
         } else if current_ver == 2 {
             ensure_v3_tables(conn)?;
             ensure_v4_tables(conn)?;
             ensure_v5_tables(conn)?;
+            ensure_v6_tables(conn)?;
         } else if current_ver == 3 {
             ensure_v4_tables(conn)?;
             ensure_v5_tables(conn)?;
+            ensure_v6_tables(conn)?;
         } else if current_ver == 4 {
             ensure_v5_tables(conn)?;
+            ensure_v6_tables(conn)?;
+        } else if current_ver == 5 {
+            ensure_v6_tables(conn)?;
         }
         conn.execute_batch(&format!("PRAGMA user_version = {REGISTRY_SCHEMA_VERSION};"))?;
         Ok(())
@@ -2739,5 +2846,22 @@ fn ensure_v5_tables(conn: &Connection) -> Result<(), StorageError> {
     if !has_launcher_path {
         conn.execute_batch("ALTER TABLE installs ADD COLUMN launcher_path TEXT;")?;
     }
+    Ok(())
+}
+
+fn ensure_v6_tables(conn: &Connection) -> Result<(), StorageError> {
+    ensure_v5_tables(conn)?;
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS in_app_ai_config (
+            scope_id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            endpoint TEXT NOT NULL,
+            destination_label TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        ) STRICT;
+        ",
+    )?;
     Ok(())
 }

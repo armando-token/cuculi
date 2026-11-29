@@ -25,21 +25,41 @@ import type {
   StudioErrorCategory,
   StudioEvaluateCandidateRequest,
   StudioEvaluateCandidateResult,
+  StudioExportPackageRequest,
+  StudioExportPackageResult,
+  StudioExportRecordsCsvRequest,
+  StudioExportRecordsCsvResult,
+  StudioExportSourceRequest,
+  StudioExportSourceResult,
   StudioGenerateOrEditRequest,
   StudioGenerateOrEditResult,
+  StudioInAppAiSuggestResult,
   StudioInstallPackageResult,
   StudioJobStatusRequest,
   StudioJobStatusResult,
   StudioKeychainMutationResult,
+  StudioListBackupsResult,
   StudioListInstalledRecordsRequest,
   StudioListInstalledRecordsResult,
   StudioOpenInstalledAppResult,
   StudioPersistentState,
+  StudioPinVersionRequest,
+  StudioPinVersionResult,
   StudioPrivacyPreviewRequest,
   StudioPrivacyPreviewResult,
   StudioProbeEndpointResult,
   StudioRecreateLauncherResult,
+  StudioRestoreDataBackupRequest,
+  StudioRestoreDataBackupResult,
+  StudioRollbackInstalledAppRequest,
+  StudioRollbackInstalledAppResult,
+  StudioSetInAppAiConfigRequest,
+  StudioSetInAppAiConfigResult,
   StudioSetLocalOnlyResult,
+  StudioUninstallAppRequest,
+  StudioUninstallAppResult,
+  StudioUpdateInstalledAppRequest,
+  StudioUpdateInstalledAppResult,
 } from "./types.js";
 
 function nativeUnavailableError(): StudioCommandErrorDto {
@@ -579,8 +599,260 @@ export class TauriStudioBridge implements StudioBridge {
     }
   }
 
+  async updateInstalledApp(
+    req: StudioUpdateInstalledAppRequest,
+  ): Promise<StudioUpdateInstalledAppResult> {
+    const payloadForHash = {
+      installId: req.installId,
+      expectedBaseDigest: req.expectedBaseDigest,
+      candidateId: req.candidateId,
+      packagePath: req.packagePath,
+      expectedCandidateDigest: req.expectedCandidateDigest,
+      verdictPath: req.verdictPath,
+      approve: req.approve,
+    };
+    const requestHash = req.requestHash || (await computeRequestHash(payloadForHash));
+    try {
+      return await this.invokeStrict<StudioUpdateInstalledAppResult>(
+        "studio_update_installed_app",
+        {
+          request: {
+            operationId: req.operationId,
+            requestHash,
+            installId: req.installId,
+            expectedBaseDigest: req.expectedBaseDigest,
+            ...(req.candidateId ? { candidateId: req.candidateId } : {}),
+            ...(req.packagePath ? { packagePath: req.packagePath } : {}),
+            ...(req.expectedCandidateDigest
+              ? { expectedCandidateDigest: req.expectedCandidateDigest }
+              : {}),
+            ...(req.verdictPath ? { verdictPath: req.verdictPath } : {}),
+            approve: req.approve,
+          },
+        },
+      );
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      return {
+        ok: false,
+        status: "failed",
+        operationId: req.operationId,
+        requestHash,
+        installId: req.installId,
+        oldDigest: req.expectedBaseDigest,
+        newDigest: req.expectedBaseDigest,
+        version: "",
+        recordCount: 0,
+        mutationWatermark: 0,
+        activeInstallHistory: [],
+        error: parsed,
+      };
+    }
+  }
+
+  async rollbackInstalledApp(
+    req: StudioRollbackInstalledAppRequest,
+  ): Promise<StudioRollbackInstalledAppResult> {
+    try {
+      return await this.invokeStrict<StudioRollbackInstalledAppResult>(
+        "studio_rollback_installed_app",
+        {
+          request: {
+            installId: req.installId,
+            ...(req.toDigest ? { toDigest: req.toDigest } : {}),
+            pinTarget: req.pinTarget ?? true,
+            ...(req.reason ? { reason: req.reason } : {}),
+          },
+        },
+      );
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      return {
+        ok: false,
+        status: "failed",
+        installId: req.installId,
+        activeVersion: "",
+        activeDigest: "",
+        preservedRecordsCount: 0,
+        mutationWatermark: 0,
+        grantEpoch: 0,
+        pinned: false,
+        summary: parsed.message,
+        guestRelaunchRequired: false,
+        error: parsed,
+      };
+    }
+  }
+
+  async listBackups(installId: string): Promise<StudioListBackupsResult> {
+    try {
+      return await this.invokeStrict<StudioListBackupsResult>("studio_list_backups", {
+        request: { installId },
+      });
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      return {
+        ok: false,
+        installId,
+        liveRowCount: 0,
+        liveMutationWatermark: 0,
+        backups: [],
+        error: parsed,
+      };
+    }
+  }
+
+  async restoreDataBackup(
+    req: StudioRestoreDataBackupRequest,
+  ): Promise<StudioRestoreDataBackupResult> {
+    try {
+      return await this.invokeStrict<StudioRestoreDataBackupResult>(
+        "studio_restore_data_backup",
+        { request: req },
+      );
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      return {
+        ok: false,
+        status: "failed",
+        canceled: false,
+        installId: req.installId,
+        rescueCheckpointId: "",
+        rescueBackupPath: "",
+        restoredFrom: req.checkpointPath,
+        rowCount: 0,
+        watermarkSeq: 0,
+        totalsByCurrency: {},
+        message: parsed.message,
+        error: parsed,
+      };
+    }
+  }
+
+  async pinVersion(req: StudioPinVersionRequest): Promise<StudioPinVersionResult> {
+    try {
+      return await this.invokeStrict<StudioPinVersionResult>("studio_pin_version", {
+        request: req,
+      });
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      return {
+        ok: false,
+        status: "failed",
+        installId: req.installId,
+        digest: req.digest,
+        pinned: !req.pinned,
+        activeInstallHistory: [],
+        message: parsed.message,
+        error: parsed,
+      };
+    }
+  }
+
+  async uninstallApp(req: StudioUninstallAppRequest): Promise<StudioUninstallAppResult> {
+    try {
+      return await this.invokeStrict<StudioUninstallAppResult>("studio_uninstall_app", {
+        request: req,
+      });
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      return {
+        ok: false,
+        status: "failed",
+        installId: req.installId,
+        dataRetained: true,
+        dataDeleted: false,
+        launcherRemoved: false,
+        message: parsed.message,
+        error: parsed,
+      };
+    }
+  }
+
+  async exportPackage(req: StudioExportPackageRequest): Promise<StudioExportPackageResult> {
+    try {
+      return await this.invokeStrict<StudioExportPackageResult>("studio_export_package", {
+        request: req,
+      });
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      return {
+        ok: false,
+        status: "failed",
+        canceled: false,
+        installId: req.installId,
+        outPath: "",
+        releaseDigest: "",
+        archiveSha256: "",
+        selectedRowsCount: 0,
+        canaryClean: false,
+        fileCount: 0,
+        members: [],
+        message: parsed.message,
+        error: parsed,
+      };
+    }
+  }
+
+  async exportRecordsCsv(
+    req: StudioExportRecordsCsvRequest,
+  ): Promise<StudioExportRecordsCsvResult> {
+    try {
+      return await this.invokeStrict<StudioExportRecordsCsvResult>(
+        "studio_export_records_csv",
+        { request: req },
+      );
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      return {
+        ok: false,
+        status: "failed",
+        canceled: false,
+        installId: req.installId,
+        outPath: "",
+        written: 0,
+        fileSha256: "",
+        formulaNeutralized: true,
+        message: parsed.message,
+        error: parsed,
+      };
+    }
+  }
+
+  async exportSource(req: StudioExportSourceRequest): Promise<StudioExportSourceResult> {
+    try {
+      return await this.invokeStrict<StudioExportSourceResult>("studio_export_source", {
+        request: req,
+      });
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      return {
+        ok: false,
+        status: "failed",
+        canceled: false,
+        installId: req.installId,
+        outDir: "",
+        canaryClean: false,
+        fileCount: 0,
+        lockfileSha256: "",
+        files: [],
+        message: parsed.message,
+        error: parsed,
+      };
+    }
+  }
+
+  async setInAppAiConfig(
+    req: StudioSetInAppAiConfigRequest,
+  ): Promise<StudioSetInAppAiConfigResult> {
+    return this.invokeStrict<StudioSetInAppAiConfigResult>("studio_set_in_app_ai_config", {
+      request: req,
+    });
+  }
+
   async runInAppAiSuggest(opts: {
     operationId?: string;
+    installId?: string;
     rowIds: string[];
     rows: readonly Row[];
     action: "send-once" | "use-local" | "cancel";
@@ -594,21 +866,50 @@ export class TauriStudioBridge implements StudioBridge {
     suggestion?: string;
     route?: "local" | "cloud";
     receipt?: PrivacyReceiptEntry;
+    settledMicroUsd?: number;
+    dailyTokensUsed?: number;
     message: string;
     category?: StudioErrorCategory;
   }> {
-    if (opts.action === "cancel") {
+    if (!opts.installId) {
       return {
         ok: false,
-        category: "Canceled",
-        message: "AI request canceled — 0 network calls, no failover, focus preserved.",
+        category: "Policy",
+        message: "Select or install an app before dispatching In-App AI.",
       };
     }
-    return {
-      ok: false,
-      category: "NativeBridge",
-      message:
-        "Host-brokered guest_ai_suggest / In-App AI routing requires an active guest runtime session (M5); synthetic AI responses are disabled in production Studio.",
-    };
+    try {
+      const res = await this.invokeStrict<StudioInAppAiSuggestResult>(
+        "studio_in_app_ai_suggest",
+        {
+          request: {
+            installId: opts.installId,
+            rowIds: opts.rowIds,
+            action: opts.action,
+            provider: opts.inAppProvider,
+            ...(opts.endpoint.trim() ? { endpoint: normalizeEndpointUrl(opts.endpoint) } : {}),
+            ...(opts.destination.trim() ? { destinationLabel: opts.destination.trim() } : {}),
+            aiOfflineSimulated: opts.aiOfflineSimulated,
+          },
+        },
+      );
+      return {
+        ok: res.ok,
+        suggestion: res.suggestion,
+        route: res.route === "local" || res.route === "cloud" ? res.route : undefined,
+        receipt: res.receipt,
+        settledMicroUsd: res.settledMicroUsd,
+        dailyTokensUsed: res.dailyTokensUsed,
+        message: res.message,
+        category: res.error?.category,
+      };
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      return {
+        ok: false,
+        category: parsed.category,
+        message: parsed.message,
+      };
+    }
   }
 }

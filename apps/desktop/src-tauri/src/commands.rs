@@ -5,32 +5,35 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use antropic_broker::{
-    AiSuggestOptions, BrokerError, WindowRole, is_allowed_studio_origin, parse_guest_payload,
-    resolve_default_vault,
+    BrokerCommand, BrokerError, WindowRole, authenticate_caller, authorize_command,
+    is_allowed_studio_origin, is_sensitive_path, parse_guest_payload,
+    recheck_at_irreversible_boundary, resolve_default_vault,
 };
 use antropic_contract::{
-    AiRoute, AiSuggestRequest, DesktopHostErrorReason, FilesExportViewRequest,
-    FilesExportViewResult, FilesImportTableResult, Page, RecordsListRequest, RecordsUpdateRequest,
-    Row, canonicalize_jcs_bytes, parse_and_validate_app_spec, parse_minor_units, parse_strict_json,
+    ActionSpec, AiRoute, AiSuggestRequest, Capability, DesktopHostErrorReason,
+    FilesExportViewRequest, FilesExportViewResult, FilesImportTableResult, Page,
+    RecordsListRequest, RecordsUpdateRequest, Row, canonicalize_jcs_bytes,
+    parse_and_validate_app_spec, parse_and_validate_manifest, parse_minor_units, parse_strict_json,
     read_and_verify_deskpkg_file, sha256_hex, validate_iso4217_currency,
 };
-use antropic_installer::{InstallRequest, InstallerError};
+use antropic_installer::{InstallRequest, InstallerError, UpdateRequest};
 use antropic_model_router::error::RouterErrorCode;
-use antropic_model_router::tariffs::default_model_for_provider;
+use antropic_model_router::tariffs::{default_model_for_provider, is_local_provider};
 use antropic_model_router::{
-    BehavioralEvalExpectations, EVALUATOR_REVISION, GenerateOptions, PrivacyPreviewSchemaField,
-    PrivacyPreviewSchemaInput, RouterError, SignCandidateMetadata, compile_local,
-    default_endpoint_for_provider, evaluate_candidate_checks, generate_appspec,
-    keychain_account_for_scope, keychain_delete_scoped, keychain_set_scoped,
+    BehavioralEvalExpectations, EVALUATOR_REVISION, GenerateOptions, InAppSuggestInput,
+    PrivacyPreviewSchemaField, PrivacyPreviewSchemaInput, RouterError, SignCandidateMetadata,
+    compile_local, default_endpoint_for_provider, evaluate_candidate_checks, generate_appspec,
+    in_app_suggest_bound, keychain_account_for_scope, keychain_delete_scoped, keychain_set_scoped,
     keychain_status_scoped, load_active_spec_for_install, load_local_only_state,
-    lookup_provider_api_key_strict, normalize_provider_key, policy_set_local_only,
-    privacy_preview_builder_from_schema, probe_endpoint_for_account,
+    lookup_provider_api_key_for_call, lookup_provider_api_key_strict, normalize_provider_key,
+    policy_set_local_only, privacy_preview_builder_from_schema, probe_endpoint_for_account,
     record_behavioral_verdict_report, sha256_tree, sha256_tree_digest,
     sign_candidate_with_metadata, verify_and_consume_builder_receipt_bound,
 };
 use antropic_storage::{
     AppDatabase, GenerationJobRecord, REGISTRY_SCHEMA_VERSION, SeedRecord, StorageError,
-    StudioOpBeginOutcome, capability_to_str, validate_safe_id,
+    StudioOpBeginOutcome, TxState, capability_to_str, hash_file_sha256, validate_digest_hex,
+    validate_safe_id,
 };
 use serde_json::{Value, json};
 use tauri_plugin_dialog::DialogExt;
@@ -41,27 +44,35 @@ use crate::isolation::canonical_origin_from_url;
 use crate::launcher::{
     LauncherError, find_existing_bundle_for_install, find_running_guest_pid, focus_pid_mac,
     is_exclusive_lock_held, read_plist_string_value, reconcile_stale_guest_session,
-    resolve_host_binary_with_hint, sanitize_app_display_name, validate_uuid_install_id,
-    verify_bundle_for_install, verify_guest_process_identity, verify_host_binary,
+    resolve_host_binary_with_hint, sanitize_app_display_name, terminate_verified_guest_process,
+    validate_uuid_install_id, verify_bundle_for_install, verify_guest_process_identity,
+    verify_host_binary,
 };
 use crate::state::{
     HostState, WindowBinding, build_isolated_webview_window, format_broker_error_json,
     prepare_preview_binding,
 };
 use crate::studio_dto::{
-    InstalledAppRecordDto, KeychainScope, KeychainVaultStatusDto, LegacyLauncherEntryDto,
-    PrivacyReceiptDto, StudioBootstrapDto, StudioBootstrapRequest, StudioCancelOperationRequest,
-    StudioCancelOperationResult, StudioCommandErrorDto, StudioErrorCategory,
-    StudioEvaluateCandidateRequest, StudioEvaluateCandidateResult, StudioGenerateOrEditRequest,
-    StudioGenerateOrEditResult, StudioGrantDto, StudioInstallPackageRequest,
+    BackupEntryDto, InAppAiConfigDto, InstalledAppRecordDto, KeychainScope, KeychainVaultStatusDto,
+    LegacyLauncherEntryDto, PrivacyReceiptDto, StudioBootstrapDto, StudioBootstrapRequest,
+    StudioCancelOperationRequest, StudioCancelOperationResult, StudioCommandErrorDto,
+    StudioErrorCategory, StudioEvaluateCandidateRequest, StudioEvaluateCandidateResult,
+    StudioExportPackageRequest, StudioExportPackageResult, StudioExportRecordsCsvRequest,
+    StudioExportRecordsCsvResult, StudioExportSourceRequest, StudioExportSourceResult,
+    StudioGenerateOrEditRequest, StudioGenerateOrEditResult, StudioGrantDto,
+    StudioInAppAiSuggestRequest, StudioInAppAiSuggestResult, StudioInstallPackageRequest,
     StudioInstallPackageResult, StudioJobStatusRequest, StudioJobStatusResult,
     StudioKeychainDeleteRequest, StudioKeychainMutationResult, StudioKeychainSetRequest,
-    StudioKeychainStatusRequest, StudioListInstalledRecordsRequest,
-    StudioListInstalledRecordsResult, StudioOpStatus, StudioOpenInstalledAppRequest,
-    StudioOpenInstalledAppResult, StudioPrivacyPreviewRequest, StudioPrivacyPreviewResult,
+    StudioKeychainStatusRequest, StudioListBackupsRequest, StudioListBackupsResult,
+    StudioListInstalledRecordsRequest, StudioListInstalledRecordsResult, StudioOpStatus,
+    StudioOpenInstalledAppRequest, StudioOpenInstalledAppResult, StudioPinVersionRequest,
+    StudioPinVersionResult, StudioPrivacyPreviewRequest, StudioPrivacyPreviewResult,
     StudioProbeEndpointRequest, StudioProbeEndpointResult, StudioRecreateLauncherRequest,
-    StudioRecreateLauncherResult, StudioSchemaFieldInput, StudioSetLocalOnlyRequest,
-    StudioSetLocalOnlyResult, VersionHistoryEntryDto,
+    StudioRecreateLauncherResult, StudioRestoreDataBackupRequest, StudioRestoreDataBackupResult,
+    StudioRollbackInstalledAppRequest, StudioRollbackInstalledAppResult, StudioSchemaFieldInput,
+    StudioSetInAppAiConfigRequest, StudioSetInAppAiConfigResult, StudioSetLocalOnlyRequest,
+    StudioSetLocalOnlyResult, StudioUninstallAppRequest, StudioUninstallAppResult,
+    StudioUpdateInstalledAppRequest, StudioUpdateInstalledAppResult, VersionHistoryEntryDto,
 };
 
 fn resolve_and_verify_caller(
@@ -351,15 +362,141 @@ pub fn guest_files_export_view(
         .map_err(|e| format_broker_error_json(&e))
 }
 
-#[tauri::command]
-pub fn guest_ai_suggest(
-    window: tauri::WebviewWindow,
-    state: tauri::State<'_, Arc<HostState>>,
-    payload_json: String,
-) -> Result<antropic_contract::AiSuggestResult, String> {
-    let (binding, actual_origin) = resolve_and_verify_caller(&window, &state)?;
+#[derive(Debug, Clone)]
+pub(crate) struct GuestAiConsentPrompt {
+    pub provider: String,
+    pub model: String,
+    pub destination: String,
+    pub row_ids: Vec<String>,
+    pub allowed_fields: Vec<String>,
+}
+
+fn is_loopback_http_endpoint(endpoint: &str) -> bool {
+    let Ok(parsed) = tauri::Url::parse(endpoint.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "http" {
+        return false;
+    }
+    matches!(
+        parsed.host_str(),
+        Some(h) if h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1" || h == "[::1]"
+    )
+}
+
+fn extract_ai_suggest_fields_for_rows(
+    app_db: &AppDatabase,
+    row_ids: &[String],
+    allowed_fields: &[String],
+) -> Result<Vec<Value>, BrokerError> {
+    let mut summaries = Vec::with_capacity(row_ids.len());
+    for rid in row_ids {
+        let row = app_db.get_record(rid)?.ok_or_else(|| {
+            BrokerError::invalid_data(format!("ai.suggest referenced unknown rowIds: {rid}"))
+        })?;
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".to_owned(), Value::String(row.id.clone()));
+        for field in allowed_fields {
+            match field.as_str() {
+                "category" => {
+                    obj.insert("category".to_owned(), Value::String(row.category.clone()));
+                }
+                "amountMinor" | "amount" => {
+                    obj.insert(
+                        "amountMinor".to_owned(),
+                        Value::String(row.amount_minor.clone()),
+                    );
+                }
+                "currency" => {
+                    obj.insert("currency".to_owned(), Value::String(row.currency.clone()));
+                }
+                "status" => {
+                    let st_val = serde_json::to_value(row.status)
+                        .unwrap_or_else(|_| Value::String("new".to_owned()));
+                    obj.insert("status".to_owned(), st_val);
+                }
+                "note" => {
+                    obj.insert("note".to_owned(), Value::String(row.note.clone()));
+                }
+                _ => {}
+            }
+        }
+        summaries.push(Value::Object(obj));
+    }
+    Ok(summaries)
+}
+
+fn load_active_spec_ai_fields(
+    state: &HostState,
+    install_id: &str,
+) -> Result<Vec<String>, BrokerError> {
+    let install = state
+        .broker
+        .registry()
+        .get_install(install_id)?
+        .ok_or_else(|| {
+            BrokerError::capability_unavailable(
+                DesktopHostErrorReason::UserDenied,
+                format!("install '{install_id}' is not registered"),
+            )
+        })?;
+    let spec_raw = if let Some(s) = install.spec_json.filter(|s| !s.trim().is_empty()) {
+        s
+    } else if let Some(ref digest) = install.active_digest {
+        let spec_path = state
+            .data_root
+            .app_version_dir(install_id, digest)
+            .map_err(|e| BrokerError::invalid_data(e.to_string()))?
+            .join("app")
+            .join("spec.json");
+        fs::read_to_string(&spec_path)?
+    } else {
+        return Err(BrokerError::capability_unavailable(
+            DesktopHostErrorReason::ModelMissing,
+            "installed app has no active AppSpec",
+        ));
+    };
+    let spec = parse_and_validate_app_spec(&spec_raw)?;
+    for action in &spec.actions {
+        if let ActionSpec::AiSuggest { fields, .. } = action {
+            return Ok(fields.clone());
+        }
+    }
+    Err(BrokerError::capability_unavailable(
+        DesktopHostErrorReason::UserDenied,
+        "installed app spec does not declare an ai.suggest action",
+    ))
+}
+
+fn map_router_err_for_guest_ai(err: &RouterError) -> String {
+    let reason = match err.code() {
+        RouterErrorCode::LocalOnlyBlocked => DesktopHostErrorReason::Offline,
+        RouterErrorCode::BudgetInsufficient => DesktopHostErrorReason::QuotaExceeded,
+        RouterErrorCode::CapabilityUnavailable => match err.0.reason.as_deref() {
+            Some("OFFLINE") => DesktopHostErrorReason::Offline,
+            Some("MODEL_MISSING") => DesktopHostErrorReason::ModelMissing,
+            _ => DesktopHostErrorReason::UserDenied,
+        },
+        _ => DesktopHostErrorReason::ModelMissing,
+    };
+    format_broker_error_json(&BrokerError::capability_unavailable(
+        reason,
+        err.0.message.clone(),
+    ))
+}
+
+pub(crate) async fn guest_ai_suggest_core<F>(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    payload_json: &str,
+    confirm_cloud_fn: F,
+) -> Result<antropic_contract::AiSuggestResult, String>
+where
+    F: FnOnce(&GuestAiConsentPrompt) -> bool + Send,
+{
     let req: AiSuggestRequest =
-        parse_guest_payload(&payload_json).map_err(|e| format_broker_error_json(&e))?;
+        parse_guest_payload(payload_json).map_err(|e| format_broker_error_json(&e))?;
     req.validate()
         .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
 
@@ -367,26 +504,257 @@ pub fn guest_ai_suggest(
         return Err(format_broker_error_json(
             &BrokerError::capability_unavailable(
                 DesktopHostErrorReason::Offline,
-                "AI suggest unavailable in offline/preview mode",
+                "AI suggest unavailable in offline/preview mode; manual table operations remain usable.",
             ),
         ));
     }
 
-    state
+    authenticate_caller(
+        state.broker.registry(),
+        &binding.label,
+        &binding.install_id,
+        Some(actual_origin),
+        &BrokerCommand::AiSuggest,
+    )
+    .map_err(|e| format_broker_error_json(&e))?;
+
+    let token = authorize_command(
+        state.broker.registry(),
+        state.broker.cancel_reg(),
+        &binding.install_id,
+        Capability::AiSuggest,
+        "*",
+        None,
+        Some(&binding.label),
+    )
+    .map_err(|e| format_broker_error_json(&e))?;
+
+    let allowed_fields = load_active_spec_ai_fields(state, &binding.install_id)
+        .map_err(|e| format_broker_error_json(&e))?;
+    let app_db = state
         .broker
-        .ai_suggest(
-            &binding.install_id,
-            &AiSuggestOptions {
-                request: req,
-                requested_route: Some(AiRoute::Local),
-                receipt_id: None,
-                expected_epoch: None,
-                delay_ms: 0,
-                window_label: Some(binding.label),
-                origin: Some(actual_origin),
+        .open_app_db(&binding.install_id)
+        .map_err(|e| format_broker_error_json(&e))?;
+    let allowed_row_summaries =
+        extract_ai_suggest_fields_for_rows(&app_db, &req.row_ids, &allowed_fields)
+            .map_err(|e| format_broker_error_json(&e))?;
+
+    let cfg = state
+        .broker
+        .registry()
+        .get_in_app_ai_config(Some(&binding.install_id))
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?
+        .ok_or_else(|| {
+            format_broker_error_json(&BrokerError::capability_unavailable(
+                DesktopHostErrorReason::ModelMissing,
+                "In-App AI is disabled (off); manual table operations remain available.",
+            ))
+        })?;
+
+    let norm_provider = normalize_provider_key(&cfg.provider);
+    if norm_provider.is_empty() || norm_provider == "off" {
+        return Err(format_broker_error_json(
+            &BrokerError::capability_unavailable(
+                DesktopHostErrorReason::ModelMissing,
+                "In-App AI is disabled (off); manual table operations remain available.",
+            ),
+        ));
+    }
+
+    let endpoint = if cfg.endpoint.trim().is_empty() {
+        default_endpoint_for_provider(&norm_provider)
+            .map_err(|e| map_router_err_for_guest_ai(&e))?
+            .to_owned()
+    } else {
+        cfg.endpoint.trim().to_owned()
+    };
+    let model = if cfg.model.trim().is_empty() {
+        default_model_for_provider(&norm_provider).to_owned()
+    } else {
+        cfg.model.trim().to_owned()
+    };
+    let dest_opt =
+        (!cfg.destination_label.trim().is_empty()).then_some(cfg.destination_label.trim());
+
+    if is_local_provider(&norm_provider) {
+        if !is_loopback_http_endpoint(&endpoint) {
+            return Err(format_broker_error_json(
+                &BrokerError::capability_unavailable(
+                    DesktopHostErrorReason::Offline,
+                    format!("local In-App AI endpoint '{endpoint}' must be loopback http://"),
+                ),
+            ));
+        }
+        let val = in_app_suggest_bound(
+            &state.data_root,
+            InAppSuggestInput {
+                install_id: binding.install_id.clone(),
+                row_ids: req.row_ids,
+                allowed_row_summaries,
+                purpose: "review-anomaly".to_owned(),
+                provider: norm_provider,
+                model: Some(model),
+                endpoint,
+                destination_label: dest_opt.map(str::to_owned),
+                keychain_account: None,
+                decision: "send-once".to_owned(),
+                grant_epoch: Some(token.captured_epoch),
+                require_cloud_key: false,
             },
         )
-        .map_err(|e| format_broker_error_json(&e))
+        .await
+        .map_err(|e| map_router_err_for_guest_ai(&e))?;
+
+        recheck_at_irreversible_boundary(state.broker.registry(), &token)
+            .map_err(|e| format_broker_error_json(&e))?;
+
+        let result = antropic_contract::AiSuggestResult {
+            suggestion: val["suggestion"].as_str().unwrap_or("").to_owned(),
+            route: AiRoute::Local,
+            receipt_id: val["receiptId"].as_str().unwrap_or("").to_owned(),
+        };
+        result
+            .validate()
+            .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+        return Ok(result);
+    }
+
+    // Cloud route: enforce local_only_policy, Keychain credential check, and explicit user consent
+    let local_only = state
+        .broker
+        .registry()
+        .get_local_only_policy(&binding.install_id)
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+    if local_only {
+        return Err(format_broker_error_json(
+            &BrokerError::capability_unavailable(
+                DesktopHostErrorReason::Offline,
+                "strict local-only policy blocks cloud AI route",
+            ),
+        ));
+    }
+
+    let account = keychain_account_for_scope("inapp", &norm_provider, dest_opt)
+        .map_err(|e| map_router_err_for_guest_ai(&e))?;
+    let key_present = lookup_provider_api_key_for_call(&norm_provider, &account)
+        .map_err(|e| map_router_err_for_guest_ai(&e))?
+        .is_some_and(|s| !s.trim().is_empty());
+    if !key_present {
+        return Err(format_broker_error_json(
+            &BrokerError::capability_unavailable(
+                DesktopHostErrorReason::UserDenied,
+                format!(
+                    "No In-App API key saved in Keychain for '{norm_provider}' (account '{account}')."
+                ),
+            ),
+        ));
+    }
+
+    let destination = dest_opt.unwrap_or(&endpoint).to_owned();
+    let approved = confirm_cloud_fn(&GuestAiConsentPrompt {
+        provider: norm_provider.clone(),
+        model: model.clone(),
+        destination: destination.clone(),
+        row_ids: req.row_ids.clone(),
+        allowed_fields,
+    });
+    if !approved {
+        let _ = in_app_suggest_bound(
+            &state.data_root,
+            InAppSuggestInput {
+                install_id: binding.install_id.clone(),
+                row_ids: req.row_ids,
+                allowed_row_summaries,
+                purpose: "review-anomaly".to_owned(),
+                provider: norm_provider,
+                model: Some(model),
+                endpoint,
+                destination_label: dest_opt.map(str::to_owned),
+                keychain_account: Some(account),
+                decision: "cancel".to_owned(),
+                grant_epoch: Some(token.captured_epoch),
+                require_cloud_key: false,
+            },
+        )
+        .await;
+        return Err(format_broker_error_json(
+            &BrokerError::capability_unavailable(
+                DesktopHostErrorReason::UserDenied,
+                "In-App AI cloud request canceled by user; 0 network calls made.",
+            ),
+        ));
+    }
+
+    recheck_at_irreversible_boundary(state.broker.registry(), &token)
+        .map_err(|e| format_broker_error_json(&e))?;
+
+    let val = in_app_suggest_bound(
+        &state.data_root,
+        InAppSuggestInput {
+            install_id: binding.install_id.clone(),
+            row_ids: req.row_ids,
+            allowed_row_summaries,
+            purpose: "review-anomaly".to_owned(),
+            provider: norm_provider,
+            model: Some(model),
+            endpoint,
+            destination_label: dest_opt.map(str::to_owned),
+            keychain_account: Some(account),
+            decision: "send-once".to_owned(),
+            grant_epoch: Some(token.captured_epoch),
+            require_cloud_key: true,
+        },
+    )
+    .await
+    .map_err(|e| map_router_err_for_guest_ai(&e))?;
+
+    recheck_at_irreversible_boundary(state.broker.registry(), &token)
+        .map_err(|e| format_broker_error_json(&e))?;
+
+    let result = antropic_contract::AiSuggestResult {
+        suggestion: val["suggestion"].as_str().unwrap_or("").to_owned(),
+        route: AiRoute::Cloud,
+        receipt_id: val["receiptId"].as_str().unwrap_or("").to_owned(),
+    };
+    result
+        .validate()
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn guest_ai_suggest(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    payload_json: String,
+) -> Result<antropic_contract::AiSuggestResult, String> {
+    let (binding, actual_origin) = resolve_and_verify_caller(&window, &state)?;
+    guest_ai_suggest_core(&state, &binding, &actual_origin, &payload_json, |prompt| {
+        let fields_list = if prompt.allowed_fields.is_empty() {
+            "none".to_owned()
+        } else {
+            prompt.allowed_fields.join(", ")
+        };
+        let msg = format!(
+            "Send {} selected row(s) [{}] to {} ({})?\n\nDestination: {}\nAllowed fields only: {}\n\nNo database record is modified unless you click Accept Suggestion.",
+            prompt.row_ids.len(),
+            prompt.row_ids.join(", "),
+            prompt.provider,
+            prompt.model,
+            prompt.destination,
+            fields_list
+        );
+        app.dialog()
+            .message(msg)
+            .title("In-App AI Privacy Consent")
+            .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+                "Send Once".to_owned(),
+                "Cancel".to_owned(),
+            ))
+            .blocking_show()
+    })
+    .await
 }
 
 #[tauri::command]
@@ -552,12 +920,24 @@ fn map_installer_err_to_studio_dto(err: &InstallerError) -> StudioCommandErrorDt
                 )
             }
         }
-        InstallerError::CasConflict(_)
-        | InstallerError::LockHeld(_)
-        | InstallerError::SessionActive(_)
-        | InstallerError::Storage(StorageError::LockHeld(_)) => {
-            (err.code(), StudioErrorCategory::Conflict, true, None)
-        }
+        InstallerError::CasConflict(_) => (
+            err.code(),
+            StudioErrorCategory::Conflict,
+            true,
+            Some("CAS_CONFLICT"),
+        ),
+        InstallerError::SessionActive(_) => (
+            err.code(),
+            StudioErrorCategory::Conflict,
+            true,
+            Some("SESSION_ACTIVE"),
+        ),
+        InstallerError::LockHeld(_) | InstallerError::Storage(StorageError::LockHeld(_)) => (
+            err.code(),
+            StudioErrorCategory::Conflict,
+            true,
+            Some("LOCK_HELD"),
+        ),
         InstallerError::HostCompatibility(_)
         | InstallerError::CompatibilityFailed(_)
         | InstallerError::ProbationFailed(_)
@@ -770,10 +1150,11 @@ fn build_installed_app_dto_with_apps_dir(
     rec: &antropic_storage::InstallRecord,
     apps_dir_override: Option<&std::path::Path>,
 ) -> InstalledAppRecordDto {
-    let record_count = AppDatabase::open(&state.data_root, &rec.install_id)
+    let snap_opt = AppDatabase::open(&state.data_root, &rec.install_id)
         .and_then(|db| db.compute_totals_snapshot())
-        .map(|s| s.row_count)
-        .unwrap_or(0);
+        .ok();
+    let record_count = snap_opt.as_ref().map(|s| s.row_count).unwrap_or(0);
+    let mutation_watermark = snap_opt.as_ref().map(|s| s.mutation_watermark).unwrap_or(0);
     let pinned_digests = state
         .broker
         .registry()
@@ -790,8 +1171,12 @@ fn build_installed_app_dto_with_apps_dir(
         .map(|b| b.created_at)
         .unwrap_or_default();
 
-    let (bundle_opt, bundle_valid) = resolve_registered_bundle_for_install(rec, apps_dir_override);
-    let launcher_repair_pending = !bundle_valid;
+    let (bundle_opt, bundle_valid) = if rec.install_state == "UNINSTALLED" {
+        (None, false)
+    } else {
+        resolve_registered_bundle_for_install(rec, apps_dir_override)
+    };
+    let launcher_repair_pending = rec.install_state != "UNINSTALLED" && !bundle_valid;
     let launcher_path = if bundle_valid {
         bundle_opt
             .map(|p| p.display().to_string())
@@ -799,7 +1184,9 @@ fn build_installed_app_dto_with_apps_dir(
     } else {
         String::new()
     };
-    let registration_status = if launcher_repair_pending {
+    let registration_status = if rec.install_state == "UNINSTALLED" {
+        "uninstalled_data_retained".to_owned()
+    } else if launcher_repair_pending {
         "installed_with_launcher_repair_pending".to_owned()
     } else {
         "registered".to_owned()
@@ -817,6 +1204,8 @@ fn build_installed_app_dto_with_apps_dir(
             .clone()
             .unwrap_or_else(|| "1.0.0".to_owned()),
         active_digest,
+        previous_digest: rec.previous_digest.clone(),
+        mutation_watermark,
         capabilities: rec
             .capabilities
             .iter()
@@ -831,6 +1220,109 @@ fn build_installed_app_dto_with_apps_dir(
         launcher_repair_pending,
         registration_status,
     }
+}
+
+fn read_version_for_digest(
+    state: &HostState,
+    install_id: &str,
+    digest: &str,
+    fallback: &str,
+) -> String {
+    if let Ok(vdir) = state.data_root.app_version_dir(install_id, digest)
+        && let Ok(raw) = fs::read_to_string(vdir.join("manifest.json"))
+        && let Ok((m, _)) = parse_and_validate_manifest(&raw)
+    {
+        return m.version;
+    }
+    fallback.to_owned()
+}
+
+fn build_version_history_for_install(
+    state: &HostState,
+    install_id: &str,
+    active_app: Option<&InstalledAppRecordDto>,
+) -> Vec<VersionHistoryEntryDto> {
+    let mut history = Vec::new();
+    let pinned_digests = state
+        .broker
+        .registry()
+        .list_pinned_digests(install_id)
+        .unwrap_or_default();
+    let backups = state
+        .broker
+        .registry()
+        .list_backup_receipts(install_id)
+        .unwrap_or_default();
+    let latest_backup_ts = backups
+        .first()
+        .map(|b| b.created_at.clone())
+        .unwrap_or_default();
+    let row_count = active_app.map(|a| a.record_count).unwrap_or(0);
+    let mut seen_digests = std::collections::HashSet::new();
+
+    if let Ok(txs) = state
+        .installer
+        .registry()
+        .list_tx_journal_for_install(install_id)
+    {
+        for tx in txs {
+            if matches!(tx.state, TxState::Aborted | TxState::PinnedBlocked) {
+                continue;
+            }
+            if !seen_digests.insert(tx.new_digest.clone()) {
+                continue;
+            }
+            let is_active = active_app.is_some_and(|a| a.active_digest == tx.new_digest);
+            let fallback_ver = if is_active {
+                active_app.map(|a| a.version.as_str()).unwrap_or("1.0.0")
+            } else {
+                "prior"
+            };
+            let version = read_version_for_digest(state, install_id, &tx.new_digest, fallback_ver);
+            history.push(VersionHistoryEntryDto {
+                version,
+                digest: tx.new_digest.clone(),
+                record_count: row_count,
+                backup_timestamp: latest_backup_ts.clone(),
+                note: format!("Transaction {} ({})", tx.txn_id, tx.state.as_str()),
+                pinned: pinned_digests.iter().any(|d| d == &tx.new_digest),
+            });
+        }
+    }
+
+    if let Some(app) = active_app {
+        if !app.active_digest.is_empty() && seen_digests.insert(app.active_digest.clone()) {
+            let version =
+                read_version_for_digest(state, install_id, &app.active_digest, &app.version);
+            history.insert(
+                0,
+                VersionHistoryEntryDto {
+                    version,
+                    digest: app.active_digest.clone(),
+                    record_count: app.record_count,
+                    backup_timestamp: app.backup_timestamp.clone(),
+                    note: "Active installed revision".to_owned(),
+                    pinned: app.pinned,
+                },
+            );
+        }
+        if let Some(ref prev_dig) = app.previous_digest
+            && !prev_dig.is_empty()
+            && seen_digests.insert(prev_dig.clone())
+        {
+            let version = read_version_for_digest(state, install_id, prev_dig, "prior");
+            history.push(VersionHistoryEntryDto {
+                version,
+                digest: prev_dig.clone(),
+                record_count: app.record_count,
+                backup_timestamp: latest_backup_ts,
+                note: "Previous installed revision".to_owned(),
+                pinned: pinned_digests.iter().any(|d| d == prev_dig),
+            });
+        }
+    }
+
+    history
 }
 
 pub(crate) fn studio_bootstrap_core(
@@ -850,16 +1342,27 @@ pub(crate) fn studio_bootstrap_core(
         .list_all_installs()
         .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
 
-    let active_records: Vec<_> = raw_installs
-        .into_iter()
-        .filter(|r| {
-            r.install_state != "UNINSTALLED"
-                && r.install_state != "INSTALLING"
-                && r.active_digest.is_some()
-        })
-        .collect();
+    let mut active_records = Vec::new();
+    let mut retained_uninstalled_records = Vec::new();
+    for r in raw_installs {
+        if r.install_state == "UNINSTALLED" {
+            if state
+                .data_root
+                .app_db_path(&r.install_id)
+                .is_ok_and(|p| p.is_file())
+            {
+                retained_uninstalled_records.push(r);
+            }
+        } else if r.install_state != "INSTALLING" && r.active_digest.is_some() {
+            active_records.push(r);
+        }
+    }
 
     let installed_apps: Vec<InstalledAppRecordDto> = active_records
+        .iter()
+        .map(|rec| build_installed_app_dto(state, rec))
+        .collect();
+    let retained_uninstalled_apps: Vec<InstalledAppRecordDto> = retained_uninstalled_records
         .iter()
         .map(|rec| build_installed_app_dto(state, rec))
         .collect();
@@ -881,62 +1384,7 @@ pub(crate) fn studio_bootstrap_core(
     let mut grants = Vec::new();
     if let Some(ref active_id) = active_installed_id {
         let active_app = installed_apps.iter().find(|a| &a.install_id == active_id);
-        let pinned_digests = state
-            .broker
-            .registry()
-            .list_pinned_digests(active_id)
-            .unwrap_or_default();
-        let backups = state
-            .broker
-            .registry()
-            .list_backup_receipts(active_id)
-            .unwrap_or_default();
-        let latest_backup_ts = backups
-            .first()
-            .map(|b| b.created_at.clone())
-            .unwrap_or_default();
-        let row_count = active_app.map(|a| a.record_count).unwrap_or(0);
-
-        if let Ok(txs) = state
-            .installer
-            .registry()
-            .list_tx_journal_for_install(active_id)
-        {
-            let mut seen_digests = std::collections::HashSet::new();
-            for tx in txs {
-                if !seen_digests.insert(tx.new_digest.clone()) {
-                    continue;
-                }
-                let is_active = active_app.is_some_and(|a| a.active_digest == tx.new_digest);
-                let version = if is_active {
-                    active_app
-                        .map(|a| a.version.clone())
-                        .unwrap_or_else(|| "1.0.0".to_owned())
-                } else {
-                    "prior".to_owned()
-                };
-                active_install_history.push(VersionHistoryEntryDto {
-                    version,
-                    digest: tx.new_digest.clone(),
-                    record_count: row_count,
-                    backup_timestamp: latest_backup_ts.clone(),
-                    note: format!("Transaction {} ({})", tx.txn_id, tx.state.as_str()),
-                    pinned: pinned_digests.iter().any(|d| d == &tx.new_digest),
-                });
-            }
-        }
-        if active_install_history.is_empty()
-            && let Some(app) = active_app
-        {
-            active_install_history.push(VersionHistoryEntryDto {
-                version: app.version.clone(),
-                digest: app.active_digest.clone(),
-                record_count: app.record_count,
-                backup_timestamp: app.backup_timestamp.clone(),
-                note: "Active installed revision".to_owned(),
-                pinned: app.pinned,
-            });
-        }
+        active_install_history = build_version_history_for_install(state, active_id, active_app);
 
         if let Ok(raw_grants) = state.broker.registry().list_grants(active_id) {
             grants = raw_grants
@@ -953,6 +1401,20 @@ pub(crate) fn studio_bootstrap_core(
                 .collect();
         }
     }
+
+    let in_app_ai_cfg = state
+        .broker
+        .registry()
+        .get_in_app_ai_config(active_installed_id.as_deref())
+        .ok()
+        .flatten();
+    let in_app_ai_config = in_app_ai_cfg.as_ref().map(|c| InAppAiConfigDto {
+        provider: c.provider.clone(),
+        model: c.model.clone(),
+        endpoint: c.endpoint.clone(),
+        destination_label: c.destination_label.clone(),
+        updated_at: c.updated_at.clone(),
+    });
 
     let recent_receipts = state
         .broker
@@ -979,10 +1441,18 @@ pub(crate) fn studio_bootstrap_core(
         })
         .collect();
 
+    let effective_in_app_prov = req
+        .in_app_provider
+        .as_deref()
+        .or_else(|| in_app_ai_cfg.as_ref().map(|c| c.provider.as_str()));
+    let effective_dest = req
+        .destination_label
+        .as_deref()
+        .or_else(|| in_app_ai_cfg.as_ref().map(|c| c.destination_label.as_str()));
     let keychain = build_keychain_status_dto(
         req.builder_provider.as_deref(),
-        req.in_app_provider.as_deref(),
-        req.destination_label.as_deref(),
+        effective_in_app_prov,
+        effective_dest,
     );
 
     Ok(StudioBootstrapDto {
@@ -993,10 +1463,12 @@ pub(crate) fn studio_bootstrap_core(
         strict_local_only,
         active_installed_id,
         installed_apps,
+        retained_uninstalled_apps,
         active_install_history,
         grants,
         recent_receipts,
         keychain,
+        in_app_ai_config,
         legacy_launch_entries,
     })
 }
@@ -1340,13 +1812,13 @@ fn execute_studio_install_inner(
         )
     };
 
-    if req.approve == Some(false) {
+    if req.approve != Some(true) {
         return Err(fail(
             "USER_REJECTED",
             StudioErrorCategory::Compatibility,
             false,
-            Some("USER_DENIED"),
-            "Package installation requires explicit user scope approval (approve=false rejected).",
+            Some("APPROVAL_REQUIRED"),
+            "Package installation requires explicit user scope approval (approve=true required).",
             "blocked",
         ));
     }
@@ -1892,8 +2364,9 @@ fn execute_studio_install_inner(
         display_name: req.display_name.clone(),
         applications_dir: applications_dir_override.map(std::path::Path::to_path_buf),
         verdict_path: Some(effective_verdict_path),
+        expected_base_digest: trimmed_base_digest.map(str::to_owned),
         capabilities_csv: None,
-        approve: req.approve.unwrap_or(true),
+        approve: true,
         reject: false,
         non_interactive: true,
         fork: false,
@@ -4380,6 +4853,2058 @@ pub async fn studio_evaluate_candidate(
     })
     .await
     .map_err(|e| format!("studio_evaluate_candidate task panicked: {e}"))?
+}
+
+// --- M5 Package E Studio IPC Implementations (F18–F22) ---
+
+fn verify_evaluated_candidate_for_studio_op(
+    state: &HostState,
+    candidate_id: Option<&str>,
+    package_path: Option<&str>,
+    candidate_path: Option<&str>,
+    expected_candidate_digest: Option<&str>,
+    verdict_path: Option<&str>,
+) -> Result<(PathBuf, antropic_contract::VerifiedPackage, PathBuf), (String, &'static str)> {
+    let fail = |code: &str,
+                cat: StudioErrorCategory,
+                retryable: bool,
+                reason: Option<&str>,
+                msg: &str,
+                op_status: &'static str|
+     -> (String, &'static str) {
+        (
+            format_studio_error_json(code, cat, retryable, reason, msg),
+            op_status,
+        )
+    };
+
+    let cand_dir = state.data_root.candidates_dir();
+    let (pkg_path, expected_job_digest): (PathBuf, Option<String>) = if let Some(cid_raw) =
+        candidate_id.map(str::trim).filter(|s| !s.is_empty())
+    {
+        validate_safe_id(cid_raw, "candidate_id")
+            .map_err(|e| (format_broker_error_json(&BrokerError::from(e)), "failed"))?;
+        let job = state
+            .broker
+            .registry()
+            .get_generation_job_by_candidate_id(cid_raw)
+            .map_err(|e| (format_broker_error_json(&BrokerError::from(e)), "failed"))?
+            .ok_or_else(|| {
+                fail(
+                    "VALIDATION_ERROR",
+                    StudioErrorCategory::Compatibility,
+                    false,
+                    Some("INVALID_DATA"),
+                    &format!("candidateId '{cid_raw}' was not produced by a host generation job."),
+                    "failed",
+                )
+            })?;
+        if job.status != "succeeded" {
+            return Err(fail(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Compatibility,
+                false,
+                Some("INVALID_DATA"),
+                &format!(
+                    "candidateId '{cid_raw}' generation job status is '{}' (expected 'succeeded').",
+                    job.status
+                ),
+                "failed",
+            ));
+        }
+        let job_pkg_str = job.candidate_path.as_deref().ok_or_else(|| {
+            fail(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Storage,
+                false,
+                Some("INVALID_DATA"),
+                &format!("candidateId '{cid_raw}' is missing host candidate_path."),
+                "failed",
+            )
+        })?;
+        let canon_cand_dir = fs::canonicalize(&cand_dir).map_err(|e| {
+            fail(
+                "STORAGE_ERROR",
+                StudioErrorCategory::Storage,
+                false,
+                None,
+                &format!("candidates directory unavailable: {e}"),
+                "failed",
+            )
+        })?;
+        let canon_job_pkg = fs::canonicalize(job_pkg_str).map_err(|e| {
+            fail(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Storage,
+                false,
+                Some("INVALID_DATA"),
+                &format!("host candidate artifact '{job_pkg_str}' missing on disk: {e}"),
+                "failed",
+            )
+        })?;
+        if !canon_job_pkg.starts_with(&canon_cand_dir) || !canon_job_pkg.is_file() {
+            return Err(fail(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Policy,
+                false,
+                Some("INVALID_DATA"),
+                "host candidate artifact escaped DataRoot/candidates containment.",
+                "blocked",
+            ));
+        }
+        for supplied in [package_path, candidate_path]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let canon_supplied = fs::canonicalize(supplied).map_err(|e| {
+                fail(
+                    "VALIDATION_ERROR",
+                    StudioErrorCategory::Compatibility,
+                    false,
+                    Some("INVALID_DATA"),
+                    &format!("supplied package path '{supplied}' could not be resolved: {e}"),
+                    "failed",
+                )
+            })?;
+            if canon_supplied != canon_job_pkg {
+                return Err(fail(
+                    "SIGNING_REJECTED",
+                    StudioErrorCategory::Signing,
+                    false,
+                    Some("INVALID_DATA"),
+                    "supplied packagePath does not match the host-owned candidate artifact for candidateId.",
+                    "blocked",
+                ));
+            }
+        }
+        (canon_job_pkg, job.release_digest)
+    } else {
+        let raw_pkg = package_path.or(candidate_path).map(str::trim).unwrap_or("");
+        if raw_pkg.is_empty() {
+            return Err(fail(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Compatibility,
+                false,
+                Some("INVALID_DATA"),
+                "Verified .deskpkg candidate packagePath or candidateId is required.",
+                "failed",
+            ));
+        }
+        let raw_path = PathBuf::from(raw_pkg);
+        if has_parent_dir_component(&raw_path) {
+            return Err(fail(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Policy,
+                false,
+                Some("INVALID_DATA"),
+                "path traversal ('..') is disallowed in packagePath.",
+                "blocked",
+            ));
+        }
+        let canon_pkg = fs::canonicalize(&raw_path).map_err(|e| {
+            fail(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Compatibility,
+                false,
+                Some("INVALID_DATA"),
+                &format!("invalid package '{}': {e}", raw_path.display()),
+                "failed",
+            )
+        })?;
+        (canon_pkg, None)
+    };
+
+    let verified_pkg = read_and_verify_deskpkg_file(&pkg_path).map_err(|e| {
+        fail(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &format!("invalid package '{}': {e}", pkg_path.display()),
+            "failed",
+        )
+    })?;
+
+    if let Some(ref job_digest) = expected_job_digest
+        && verified_pkg.release_digest != *job_digest
+    {
+        return Err(fail(
+            "SIGNING_REJECTED",
+            StudioErrorCategory::Signing,
+            false,
+            Some("INVALID_DATA"),
+            &format!(
+                "Digest mismatch: candidate digest {} != generation job digest {}",
+                verified_pkg.release_digest, job_digest
+            ),
+            "blocked",
+        ));
+    }
+
+    if let Some(exp_digest) = expected_candidate_digest {
+        let trimmed_exp = exp_digest
+            .trim()
+            .strip_prefix("sha256:")
+            .unwrap_or(exp_digest.trim());
+        if !trimmed_exp.is_empty() && verified_pkg.release_digest != trimmed_exp {
+            return Err(fail(
+                "SIGNING_REJECTED",
+                StudioErrorCategory::Signing,
+                false,
+                Some("INVALID_DATA"),
+                &format!(
+                    "Digest mismatch: candidate digest {} != expected {}",
+                    verified_pkg.release_digest, trimmed_exp
+                ),
+                "blocked",
+            ));
+        }
+    }
+
+    let fail_verdict = |msg: &str| -> (String, &'static str) {
+        fail(
+            "CAPABILITY_UNAVAILABLE",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("BEHAVIORAL_EVAL_REQUIRED"),
+            msg,
+            "failed",
+        )
+    };
+
+    let db_verdict = state
+        .broker
+        .registry()
+        .get_latest_accepted_verdict_for_digest(&verified_pkg.release_digest, EVALUATOR_REVISION)
+        .map_err(|e| (format_broker_error_json(&BrokerError::from(e)), "failed"))?
+        .ok_or_else(|| {
+            fail_verdict(
+                "Verified publisher signature alone cannot authorize update; a DB-backed ACCEPTED behavioral verdict is required.",
+            )
+        })?;
+
+    if !db_verdict.accepted
+        || db_verdict.disposition != "ACCEPTED"
+        || db_verdict.evaluator_revision != EVALUATOR_REVISION
+    {
+        return Err(fail_verdict(
+            "Stored behavioral verdict is not ACCEPTED for current evaluatorRevision; update blocked.",
+        ));
+    }
+    if let Some(cid) = candidate_id.map(str::trim).filter(|s| !s.is_empty())
+        && db_verdict.candidate_id != cid
+    {
+        return Err(fail_verdict(&format!(
+            "Stored behavioral verdict belongs to candidate '{}', not requested candidate '{cid}'; update blocked.",
+            db_verdict.candidate_id
+        )));
+    }
+
+    let checks_run: Vec<String> =
+        serde_json::from_str(&db_verdict.checks_run_json).unwrap_or_default();
+    let required_checks: &[&str] = &[
+        "deskpkg_signature_and_manifest",
+        "appspec_v1_validation",
+        "schema_records_consistency",
+        "requested_layout_and_filter_contract",
+        "pinned_renderer_assets_digest",
+        "isolated_preview_db_7_row_totals_5600_1619_2380",
+        "isolated_preview_db_cas_update_and_cursor_pagination",
+        "isolated_preview_db_multi_currency_minor_units",
+        #[cfg(all(target_os = "macos", not(test)))]
+        "isolated_wkwebview_dom_preview",
+    ];
+    for req_check in required_checks {
+        if !checks_run.iter().any(|c| c == req_check) {
+            return Err(fail_verdict(&format!(
+                "Behavioral verdict missing required check '{req_check}'; update blocked."
+            )));
+        }
+    }
+
+    let db_vp_str = db_verdict.verdict_path.as_deref().ok_or_else(|| {
+        fail_verdict("Stored behavioral verdict missing verdict_path; update blocked.")
+    })?;
+    let effective_verdict_path = PathBuf::from(db_vp_str);
+    if !effective_verdict_path.is_file() {
+        return Err(fail_verdict(&format!(
+            "Stored behavioral verdict file '{}' is missing on disk; update blocked.",
+            effective_verdict_path.display()
+        )));
+    }
+
+    if let Some(req_vp_str) = verdict_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let req_vp = PathBuf::from(req_vp_str);
+        let canon_db = fs::canonicalize(&effective_verdict_path)
+            .map_err(|e| fail_verdict(&format!("failed canonicalizing DB verdict path: {e}")))?;
+        let canon_req = fs::canonicalize(&req_vp).map_err(|e| {
+            fail_verdict(&format!(
+                "failed reading behavioral verdict '{}': {e}",
+                req_vp.display()
+            ))
+        })?;
+        if canon_req != canon_db {
+            return Err(fail_verdict(
+                "Provided verdictPath does not match the DB-backed behavioral verdict for this candidate; update blocked.",
+            ));
+        }
+        let raw_v = fs::read_to_string(&req_vp).map_err(|e| {
+            fail_verdict(&format!(
+                "failed reading behavioral verdict '{}': {e}",
+                req_vp.display()
+            ))
+        })?;
+        let val: Value = serde_json::from_str(&raw_v).unwrap_or(Value::Null);
+        let matches_id =
+            val.get("verdictId").and_then(Value::as_str) == Some(db_verdict.verdict_id.as_str());
+        let matches_digest = val.get("releaseDigest").and_then(Value::as_str)
+            == Some(verified_pkg.release_digest.as_str());
+        let matches_rev =
+            val.get("evaluatorRevision").and_then(Value::as_str) == Some(EVALUATOR_REVISION);
+        let accepted = val.get("accepted").and_then(Value::as_bool) == Some(true)
+            && val.get("disposition").and_then(Value::as_str) == Some("ACCEPTED");
+        if !(matches_id && matches_digest && matches_rev && accepted) {
+            return Err(fail_verdict(
+                "Behavioral verdict file does not match the DB-backed ACCEPTED verdict for this candidate; update blocked.",
+            ));
+        }
+    }
+
+    Ok((pkg_path, verified_pkg, effective_verdict_path))
+}
+
+fn compute_studio_update_request_hash(req: &StudioUpdateInstalledAppRequest) -> String {
+    let normalized = json!({
+        "installId": req.install_id.trim(),
+        "expectedBaseDigest": req.expected_base_digest.trim(),
+        "candidateId": req.candidate_id.as_deref().map(str::trim),
+        "packagePath": req.package_path.as_deref().map(str::trim),
+        "expectedCandidateDigest": req.expected_candidate_digest.as_deref().map(str::trim),
+        "verdictPath": req.verdict_path.as_deref().map(str::trim),
+        "approve": req.approve,
+    });
+    let raw = serde_json::to_string(&normalized).unwrap_or_default();
+    let canonical = parse_strict_json(&raw)
+        .and_then(|s| canonicalize_jcs_bytes(&s))
+        .unwrap_or_else(|_| raw.into_bytes());
+    sha256_hex(&canonical)
+}
+
+pub(crate) fn studio_update_installed_app_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioUpdateInstalledAppRequest,
+) -> Result<StudioUpdateInstalledAppResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_update_installed_app")?;
+
+    let op_id = req.operation_id.trim();
+    if op_id.is_empty() {
+        return Err(format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            "operationId is required for studio_update_installed_app",
+        ));
+    }
+    let uuid = validate_uuid_install_id(req.install_id.trim()).map_err(|e| {
+        format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &e.to_string(),
+        )
+    })?;
+    let iid = uuid.to_string();
+
+    let exp_base = req
+        .expected_base_digest
+        .trim()
+        .strip_prefix("sha256:")
+        .unwrap_or(req.expected_base_digest.trim());
+    if exp_base.is_empty() {
+        return Err(format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            "expectedBaseDigest is required for studio_update_installed_app",
+        ));
+    }
+    if req.approve != Some(true) {
+        return Err(format_studio_error_json(
+            "USER_REJECTED",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("APPROVAL_REQUIRED"),
+            "Update requires explicit user approval (approve=true required).",
+        ));
+    }
+
+    let request_hash = compute_studio_update_request_hash(req);
+    match state
+        .broker
+        .registry()
+        .begin_or_replay_studio_op(&binding.label, op_id, "update_installed_app", &request_hash)
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?
+    {
+        StudioOpBeginOutcome::Accepted => {}
+        StudioOpBeginOutcome::Conflict { .. } => {
+            return Err(format_studio_error_json(
+                "OPERATION_CONFLICT",
+                StudioErrorCategory::Conflict,
+                false,
+                None,
+                &format!("operationId '{op_id}' was reused with a different request payload"),
+            ));
+        }
+        StudioOpBeginOutcome::Replay(existing) => {
+            if existing.status == "succeeded"
+                && let Some(ref res_json) = existing.result_json
+                && let Ok(parsed) = serde_json::from_str::<StudioUpdateInstalledAppResult>(res_json)
+            {
+                return Ok(parsed);
+            }
+            if existing.status == "running" || existing.status == "accepted" {
+                return Err(format_studio_error_json(
+                    "OPERATION_CONFLICT",
+                    StudioErrorCategory::Conflict,
+                    true,
+                    None,
+                    &format!("operation '{op_id}' is already in progress"),
+                ));
+            }
+            if let Some(err_json) = existing.error_json {
+                return Err(err_json);
+            }
+            return Err(format_studio_error_json(
+                "COMPATIBILITY_REJECTED",
+                StudioErrorCategory::Compatibility,
+                false,
+                Some("INVALID_DATA"),
+                "prior update operation with same operationId failed",
+            ));
+        }
+    }
+
+    let (pkg_path, verified_pkg, effective_verdict_path) =
+        match verify_evaluated_candidate_for_studio_op(
+            state,
+            req.candidate_id.as_deref(),
+            req.package_path.as_deref(),
+            None,
+            req.expected_candidate_digest.as_deref(),
+            req.verdict_path.as_deref(),
+        ) {
+            Ok(v) => v,
+            Err((err_json, op_status)) => {
+                let _ = state.broker.registry().complete_studio_op(
+                    &binding.label,
+                    op_id,
+                    op_status,
+                    Some(&iid),
+                    None,
+                    Some(&err_json),
+                );
+                return Err(err_json);
+            }
+        };
+
+    let upd_req = UpdateRequest {
+        install_id: iid.clone(),
+        package_path: pkg_path,
+        expected_base_digest: Some(exp_base.to_owned()),
+        verdict_path: Some(effective_verdict_path),
+        approve: true,
+        deny_new_caps: false,
+        rotation_proof_path: None,
+        confirm_rotation: false,
+        host_bin: None,
+        drain_timeout_ms: Some(250),
+        storage_ceiling_bytes: None,
+        pause_at_state: None,
+        simulate_open_window: false,
+        simulate_incompatible_migration: false,
+        simulate_free_bytes_shortfall: None,
+        host_version: None,
+    };
+
+    match state.installer.update(&upd_req) {
+        Ok(outcome) => {
+            let persisted = state
+                .installer
+                .get_install(&iid)
+                .map_err(|e| {
+                    serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+                })?
+                .ok_or_else(|| {
+                    format_studio_error_json(
+                        "STORAGE_ERROR",
+                        StudioErrorCategory::Storage,
+                        false,
+                        None,
+                        &format!("install '{iid}' missing after update commit"),
+                    )
+                })?;
+
+            if persisted.active_digest.as_deref() != Some(outcome.active_digest.as_str())
+                || persisted.app_id != verified_pkg.manifest.app_id
+            {
+                return Err(format_studio_error_json(
+                    "STORAGE_ERROR",
+                    StudioErrorCategory::Storage,
+                    false,
+                    None,
+                    &format!("post-commit update readback mismatch for '{iid}'"),
+                ));
+            }
+
+            let installed_app = build_installed_app_dto(state, &persisted);
+            let history = build_version_history_for_install(state, &iid, Some(&installed_app));
+            let watermark = outcome
+                .mutation_watermark
+                .unwrap_or(installed_app.mutation_watermark);
+            let res = StudioUpdateInstalledAppResult {
+                ok: true,
+                status: StudioOpStatus::Succeeded,
+                operation_id: op_id.to_owned(),
+                request_hash,
+                install_id: iid.clone(),
+                old_digest: outcome
+                    .previous_digest
+                    .unwrap_or_else(|| exp_base.to_owned()),
+                new_digest: outcome.active_digest,
+                version: outcome.active_version,
+                record_count: installed_app.record_count,
+                mutation_watermark: watermark,
+                installed_app: Some(installed_app),
+                active_install_history: history,
+                refreshed_state_on_conflict: None,
+                error: None,
+            };
+            let res_json = serde_json::to_string(&res).unwrap_or_default();
+            let _ = state.broker.registry().complete_studio_op(
+                &binding.label,
+                op_id,
+                "succeeded",
+                Some(&iid),
+                Some(&res_json),
+                None,
+            );
+            Ok(res)
+        }
+        Err(err) => {
+            let dto = map_installer_err_to_studio_dto(&err);
+            let err_json = serde_json::to_string(&dto).unwrap_or_default();
+            if matches!(
+                err,
+                InstallerError::CasConflict(_)
+                    | InstallerError::SessionActive(_)
+                    | InstallerError::LockHeld(_)
+                    | InstallerError::Storage(StorageError::LockHeld(_))
+            ) {
+                let refreshed = state
+                    .installer
+                    .get_install(&iid)
+                    .ok()
+                    .flatten()
+                    .map(|rec| build_installed_app_dto(state, &rec));
+                let cur_digest = refreshed
+                    .as_ref()
+                    .map(|a| a.active_digest.clone())
+                    .unwrap_or_else(|| exp_base.to_owned());
+                let cur_ver = refreshed
+                    .as_ref()
+                    .map(|a| a.version.clone())
+                    .unwrap_or_default();
+                let cur_count = refreshed.as_ref().map(|a| a.record_count).unwrap_or(0);
+                let cur_wm = refreshed
+                    .as_ref()
+                    .map(|a| a.mutation_watermark)
+                    .unwrap_or(0);
+                let history = build_version_history_for_install(state, &iid, refreshed.as_ref());
+                let _ = state.broker.registry().complete_studio_op(
+                    &binding.label,
+                    op_id,
+                    "failed",
+                    Some(&iid),
+                    None,
+                    Some(&err_json),
+                );
+                return Ok(StudioUpdateInstalledAppResult {
+                    ok: false,
+                    status: StudioOpStatus::Failed,
+                    operation_id: op_id.to_owned(),
+                    request_hash,
+                    install_id: iid,
+                    old_digest: exp_base.to_owned(),
+                    new_digest: cur_digest,
+                    version: cur_ver,
+                    record_count: cur_count,
+                    mutation_watermark: cur_wm,
+                    installed_app: refreshed.clone(),
+                    active_install_history: history,
+                    refreshed_state_on_conflict: if matches!(err, InstallerError::CasConflict(_)) {
+                        refreshed
+                    } else {
+                        None
+                    },
+                    error: Some(dto),
+                });
+            }
+            let op_status = if matches!(
+                dto.category,
+                StudioErrorCategory::Signing | StudioErrorCategory::Compatibility
+            ) {
+                "blocked"
+            } else {
+                "failed"
+            };
+            let _ = state.broker.registry().complete_studio_op(
+                &binding.label,
+                op_id,
+                op_status,
+                Some(&iid),
+                None,
+                Some(&err_json),
+            );
+            Err(err_json)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn studio_update_installed_app(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioUpdateInstalledAppRequest,
+) -> Result<StudioUpdateInstalledAppResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_update_installed_app_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_update_installed_app task panicked: {e}"))?
+}
+
+pub(crate) fn studio_rollback_installed_app_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioRollbackInstalledAppRequest,
+) -> Result<StudioRollbackInstalledAppResult, String> {
+    authenticate_studio_admin(
+        state,
+        binding,
+        actual_origin,
+        "studio_rollback_installed_app",
+    )?;
+    let uuid = validate_uuid_install_id(req.install_id.trim()).map_err(|e| {
+        format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &e.to_string(),
+        )
+    })?;
+    let iid = uuid.to_string();
+    let to_digest = req
+        .to_digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let report = state
+        .installer
+        .rollback(&iid, to_digest, req.pin_target, req.reason.as_deref(), None)
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?;
+
+    let pinned = state
+        .installer
+        .list_pinned_digests(&iid)
+        .map(|list| list.iter().any(|p| p.digest == report.active_digest))
+        .unwrap_or(req.pin_target);
+    let guest_running = find_running_guest_pid(&iid).is_some()
+        || !state
+            .installer
+            .registry()
+            .active_session_leased_digests(&iid)
+            .unwrap_or_default()
+            .is_empty();
+
+    Ok(StudioRollbackInstalledAppResult {
+        ok: true,
+        status: StudioOpStatus::Succeeded,
+        install_id: report.install_id,
+        active_version: report.active_version,
+        active_digest: report.active_digest,
+        previous_digest: report.previous_digest,
+        preserved_records_count: report.preserved_records_count,
+        mutation_watermark: report.mutation_watermark,
+        grant_epoch: report.grant_epoch,
+        pinned,
+        summary: report.summary,
+        guest_relaunch_required: guest_running,
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn studio_rollback_installed_app(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioRollbackInstalledAppRequest,
+) -> Result<StudioRollbackInstalledAppResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_rollback_installed_app_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_rollback_installed_app task panicked: {e}"))?
+}
+
+pub(crate) fn studio_list_backups_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioListBackupsRequest,
+) -> Result<StudioListBackupsResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_list_backups")?;
+    let uuid = validate_uuid_install_id(req.install_id.trim()).map_err(|e| {
+        format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &e.to_string(),
+        )
+    })?;
+    let iid = uuid.to_string();
+    let _install = state
+        .installer
+        .get_install(&iid)
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?
+        .ok_or_else(|| {
+            format_studio_error_json(
+                "NOT_FOUND",
+                StudioErrorCategory::Storage,
+                false,
+                Some("INVALID_DATA"),
+                &format!("install '{iid}' not found"),
+            )
+        })?;
+
+    let app_db = state
+        .broker
+        .open_app_db(&iid)
+        .map_err(|e| format_broker_error_json(&e))?;
+    let snap = app_db
+        .compute_totals_snapshot()
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+
+    let backups_dir = state
+        .data_root
+        .app_backups_dir(&iid)
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+    let canon_backups_dir = fs::canonicalize(&backups_dir).ok();
+    let receipts = state
+        .broker
+        .registry()
+        .list_backup_receipts(&iid)
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+
+    let mut backups = Vec::new();
+    for rec in receipts {
+        let raw_path = PathBuf::from(&rec.checkpoint_path);
+        let Ok(canon_path) = fs::canonicalize(&raw_path) else {
+            continue;
+        };
+        if !canon_path.is_file() {
+            continue;
+        }
+        if let Some(ref cdir) = canon_backups_dir
+            && !canon_path.starts_with(cdir)
+        {
+            continue;
+        }
+        let later_writes = app_db
+            .mutations_since(rec.watermark_seq)
+            .map(|v| v.len())
+            .unwrap_or(0);
+        let checkpoint_name = raw_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("checkpoint.sqlite")
+            .to_owned();
+        backups.push(BackupEntryDto {
+            checkpoint_path: canon_path.display().to_string(),
+            checkpoint_name,
+            sha256: rec.sha256,
+            watermark_seq: rec.watermark_seq,
+            row_count: rec.row_count,
+            totals_by_currency: rec.totals_by_currency,
+            created_at: rec.created_at,
+            later_writes_at_risk: later_writes,
+        });
+    }
+
+    Ok(StudioListBackupsResult {
+        ok: true,
+        install_id: iid,
+        live_row_count: snap.row_count,
+        live_mutation_watermark: snap.mutation_watermark,
+        backups,
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn studio_list_backups(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioListBackupsRequest,
+) -> Result<StudioListBackupsResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_list_backups_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_list_backups task panicked: {e}"))?
+}
+
+pub(crate) fn studio_restore_data_backup_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioRestoreDataBackupRequest,
+) -> Result<StudioRestoreDataBackupResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_restore_data_backup")?;
+    let uuid = validate_uuid_install_id(req.install_id.trim()).map_err(|e| {
+        format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &e.to_string(),
+        )
+    })?;
+    let iid = uuid.to_string();
+
+    if !req.confirm {
+        return Ok(StudioRestoreDataBackupResult {
+            ok: false,
+            status: StudioOpStatus::Canceled,
+            canceled: true,
+            install_id: iid,
+            rescue_checkpoint_id: String::new(),
+            rescue_backup_path: String::new(),
+            restored_from: req.checkpoint_path.clone(),
+            row_count: 0,
+            watermark_seq: 0,
+            totals_by_currency: std::collections::BTreeMap::new(),
+            message: "Data backup restore canceled; live database and backups untouched."
+                .to_owned(),
+            error: None,
+        });
+    }
+
+    let raw_ckpt = PathBuf::from(req.checkpoint_path.trim());
+    if req.checkpoint_path.trim().is_empty() || has_parent_dir_component(&raw_ckpt) {
+        return Err(format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Policy,
+            false,
+            Some("INVALID_DATA"),
+            "invalid checkpointPath (empty or contains '..' traversal)",
+        ));
+    }
+    let backups_dir = state
+        .data_root
+        .app_backups_dir(&iid)
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+    let canon_backups_dir = fs::canonicalize(&backups_dir).map_err(|e| {
+        format_studio_error_json(
+            "NOT_FOUND",
+            StudioErrorCategory::Storage,
+            false,
+            Some("INVALID_DATA"),
+            &format!("backups directory unavailable: {e}"),
+        )
+    })?;
+    let canon_ckpt = fs::canonicalize(&raw_ckpt).map_err(|e| {
+        format_studio_error_json(
+            "NOT_FOUND",
+            StudioErrorCategory::Storage,
+            false,
+            Some("INVALID_DATA"),
+            &format!("backup checkpoint not found: {e}"),
+        )
+    })?;
+    if !canon_ckpt.starts_with(&canon_backups_dir) || !canon_ckpt.is_file() {
+        return Err(format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Policy,
+            false,
+            Some("INVALID_DATA"),
+            "checkpointPath must stay inside install's backups directory",
+        ));
+    }
+
+    let report = state
+        .installer
+        .restore_backup(&iid, &canon_ckpt, false)
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?;
+
+    Ok(StudioRestoreDataBackupResult {
+        ok: true,
+        status: StudioOpStatus::Succeeded,
+        canceled: false,
+        install_id: report.install_id,
+        rescue_checkpoint_id: report.rescue_checkpoint_id.clone(),
+        rescue_backup_path: report.rescue_backup_path.display().to_string(),
+        restored_from: report.restored_from.display().to_string(),
+        row_count: report.row_count,
+        watermark_seq: report.watermark_seq,
+        totals_by_currency: report.totals_by_currency,
+        message: format!(
+            "Created rescue snapshot {} before restoring backup ({} records, watermark {}).",
+            report.rescue_checkpoint_id, report.row_count, report.watermark_seq
+        ),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn studio_restore_data_backup(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioRestoreDataBackupRequest,
+) -> Result<StudioRestoreDataBackupResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_restore_data_backup_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_restore_data_backup task panicked: {e}"))?
+}
+
+pub(crate) fn studio_pin_version_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioPinVersionRequest,
+) -> Result<StudioPinVersionResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_pin_version")?;
+    let uuid = validate_uuid_install_id(req.install_id.trim()).map_err(|e| {
+        format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &e.to_string(),
+        )
+    })?;
+    let iid = uuid.to_string();
+    let clean_digest = req
+        .digest
+        .trim()
+        .strip_prefix("sha256:")
+        .unwrap_or(req.digest.trim());
+    validate_digest_hex(clean_digest).map_err(|e| {
+        format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &e.to_string(),
+        )
+    })?;
+
+    let install = state
+        .installer
+        .get_install(&iid)
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?
+        .ok_or_else(|| {
+            format_studio_error_json(
+                "NOT_FOUND",
+                StudioErrorCategory::Storage,
+                false,
+                Some("INVALID_DATA"),
+                &format!("install '{iid}' not found"),
+            )
+        })?;
+
+    let ver = req
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            read_version_for_digest(
+                state,
+                &iid,
+                clean_digest,
+                install.active_version.as_deref().unwrap_or("1.0.0"),
+            )
+        });
+
+    if req.pinned {
+        let reason = req
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("user-pin");
+        state
+            .installer
+            .pin_version(&iid, clean_digest, &ver, reason)
+            .map_err(|e| {
+                serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+            })?;
+    } else {
+        state
+            .installer
+            .unpin_version(&iid, clean_digest)
+            .map_err(|e| {
+                serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+            })?;
+    }
+
+    let app_dto = build_installed_app_dto(state, &install);
+    let history = build_version_history_for_install(state, &iid, Some(&app_dto));
+    let action_word = if req.pinned { "Pinned" } else { "Unpinned" };
+    Ok(StudioPinVersionResult {
+        ok: true,
+        status: StudioOpStatus::Succeeded,
+        install_id: iid,
+        digest: clean_digest.to_owned(),
+        pinned: req.pinned,
+        active_install_history: history,
+        message: format!(
+            "{action_word} v{ver} ({}…).",
+            &clean_digest[..clean_digest.len().min(12)]
+        ),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn studio_pin_version(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioPinVersionRequest,
+) -> Result<StudioPinVersionResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_pin_version_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_pin_version task panicked: {e}"))?
+}
+
+pub(crate) fn studio_uninstall_app_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioUninstallAppRequest,
+) -> Result<StudioUninstallAppResult, String> {
+    studio_uninstall_app_with_apps_dir(state, binding, actual_origin, req, None)
+}
+
+fn studio_uninstall_app_with_apps_dir(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioUninstallAppRequest,
+    apps_dir_override: Option<&std::path::Path>,
+) -> Result<StudioUninstallAppResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_uninstall_app")?;
+    let uuid = validate_uuid_install_id(req.install_id.trim()).map_err(|e| {
+        format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &e.to_string(),
+        )
+    })?;
+    let iid = uuid.to_string();
+
+    if !req.keep_data && !req.confirm_delete_data {
+        return Err(format_studio_error_json(
+            "APPROVAL_REQUIRED",
+            StudioErrorCategory::Policy,
+            false,
+            Some("APPROVAL_REQUIRED"),
+            "Deleting app data on uninstall requires explicit confirmDeleteData=true.",
+        ));
+    }
+
+    let install = state
+        .installer
+        .get_install(&iid)
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?
+        .ok_or_else(|| {
+            format_studio_error_json(
+                "NOT_FOUND",
+                StudioErrorCategory::Storage,
+                false,
+                Some("INVALID_DATA"),
+                &format!("install '{iid}' not found"),
+            )
+        })?;
+
+    let mut stopped_guest_pid = None;
+    if let Some(pid) = find_running_guest_pid(&iid) {
+        if !terminate_verified_guest_process(pid, &iid) {
+            return Err(format_studio_error_json(
+                "LOCK_HELD",
+                StudioErrorCategory::Conflict,
+                true,
+                Some("SESSION_ACTIVE"),
+                &format!("failed stopping active guest process (pid {pid}) before uninstall"),
+            ));
+        }
+        stopped_guest_pid = Some(pid);
+    }
+
+    // Release active window session & leases before acquiring ExclusiveMaintenance
+    let guest_label = format!("guest-{iid}");
+    let _ = state.broker.registry().close_window(&guest_label);
+    if let Ok(mut leases) = state.session_leases.lock()
+        && let Some(lid) = leases.remove(&guest_label)
+    {
+        let _ = state.installer.registry().release_session_lease(&lid);
+    }
+
+    let report = state
+        .installer
+        .uninstall_app(&iid, !req.keep_data, apps_dir_override)
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?;
+
+    let message = if report.data_retained {
+        format!(
+            "Uninstalled {} launcher (Keep Data by default: app.sqlite retained for original-publisher reinstall recovery).",
+            install.display_name
+        )
+    } else {
+        format!(
+            "Uninstalled {} and permanently deleted its local data.",
+            install.display_name
+        )
+    };
+
+    Ok(StudioUninstallAppResult {
+        ok: true,
+        status: StudioOpStatus::Succeeded,
+        install_id: report.install_id,
+        data_retained: report.data_retained,
+        data_deleted: report.data_deleted,
+        launcher_removed: report.launcher_removed,
+        stopped_guest_pid,
+        message,
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn studio_uninstall_app(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioUninstallAppRequest,
+) -> Result<StudioUninstallAppResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_uninstall_app_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_uninstall_app task panicked: {e}"))?
+}
+
+fn validate_studio_export_path(
+    state: &HostState,
+    raw: &std::path::Path,
+) -> Result<PathBuf, String> {
+    if has_parent_dir_component(raw) || !raw.is_absolute() {
+        return Err(format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Policy,
+            false,
+            Some("INVALID_DATA"),
+            "export path must be an absolute path without '..' traversal",
+        ));
+    }
+    if let Ok(meta) = fs::symlink_metadata(raw)
+        && meta.file_type().is_symlink()
+    {
+        return Err(format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Policy,
+            false,
+            Some("INVALID_DATA"),
+            "export target must not be a symlink",
+        ));
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let check_path = if raw.exists() {
+        fs::canonicalize(raw).map_err(|e| {
+            format_studio_error_json(
+                "STORAGE_ERROR",
+                StudioErrorCategory::Storage,
+                false,
+                None,
+                &format!("failed canonicalizing export path: {e}"),
+            )
+        })?
+    } else {
+        let parent = raw.parent().ok_or_else(|| {
+            format_studio_error_json(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Policy,
+                false,
+                Some("INVALID_DATA"),
+                "export path has no parent directory",
+            )
+        })?;
+        let fname = raw.file_name().ok_or_else(|| {
+            format_studio_error_json(
+                "VALIDATION_ERROR",
+                StudioErrorCategory::Policy,
+                false,
+                Some("INVALID_DATA"),
+                "export path has no filename",
+            )
+        })?;
+        if parent.exists() {
+            fs::canonicalize(parent)
+                .map_err(|e| {
+                    format_studio_error_json(
+                        "STORAGE_ERROR",
+                        StudioErrorCategory::Storage,
+                        false,
+                        None,
+                        &format!("failed canonicalizing export parent directory: {e}"),
+                    )
+                })?
+                .join(fname)
+        } else {
+            raw.to_path_buf()
+        }
+    };
+    if is_sensitive_path(&check_path, state.data_root.root(), home.as_deref()) {
+        return Err(format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Policy,
+            false,
+            Some("INVALID_DATA"),
+            "refusing to export inside DataRoot or a sensitive OS/system directory",
+        ));
+    }
+    Ok(check_path)
+}
+
+pub(crate) type ExportFilePicker<'a> = &'a dyn Fn(&str) -> Option<PathBuf>;
+
+pub(crate) fn studio_export_package_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioExportPackageRequest,
+    dialog_picker: Option<ExportFilePicker<'_>>,
+) -> Result<StudioExportPackageResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_export_package")?;
+    let uuid = validate_uuid_install_id(req.install_id.trim()).map_err(|e| {
+        format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &e.to_string(),
+        )
+    })?;
+    let iid = uuid.to_string();
+    let install = state
+        .installer
+        .get_install(&iid)
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?
+        .ok_or_else(|| {
+            format_studio_error_json(
+                "NOT_FOUND",
+                StudioErrorCategory::Storage,
+                false,
+                Some("INVALID_DATA"),
+                &format!("install '{iid}' not found"),
+            )
+        })?;
+    if install.install_state == "UNINSTALLED" {
+        return Err(format_studio_error_json(
+            "NOT_FOUND",
+            StudioErrorCategory::Storage,
+            false,
+            Some("INVALID_DATA"),
+            &format!("install '{iid}' is uninstalled"),
+        ));
+    }
+
+    let sanitized = sanitize_app_display_name(&install.display_name);
+    let default_name = format!("{sanitized}.deskpkg");
+    let raw_target = match req
+        .output_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let picked = dialog_picker.and_then(|f| f(&default_name));
+            match picked {
+                Some(p) => p,
+                None => {
+                    return Ok(StudioExportPackageResult {
+                        ok: true,
+                        status: StudioOpStatus::Canceled,
+                        canceled: true,
+                        install_id: iid,
+                        out_path: String::new(),
+                        release_digest: String::new(),
+                        archive_sha256: String::new(),
+                        selected_rows_count: 0,
+                        canary_clean: true,
+                        file_count: 0,
+                        members: Vec::new(),
+                        message: "Package export canceled.".to_owned(),
+                        error: None,
+                    });
+                }
+            }
+        }
+    };
+
+    let out_path = validate_studio_export_path(state, &raw_target)?;
+    let report = state
+        .installer
+        .export_package(
+            &iid,
+            &out_path,
+            None,
+            None,
+            &[],
+            None,
+            req.include_src.unwrap_or(false),
+            false,
+        )
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?;
+
+    Ok(StudioExportPackageResult {
+        ok: true,
+        status: StudioOpStatus::Succeeded,
+        canceled: false,
+        install_id: report.install_id,
+        out_path: report.out_path.display().to_string(),
+        release_digest: report.release_digest,
+        archive_sha256: report.archive_sha256.clone(),
+        selected_rows_count: report.selected_rows_count,
+        canary_clean: report.canary_clean,
+        file_count: report.file_count,
+        members: report.members,
+        message: format!(
+            "Exported app-only .deskpkg to {} (0 selected business rows, 0 secrets/keys, canary scan CLEAN, SHA-256 {}…).",
+            out_path.display(),
+            &report.archive_sha256[..report.archive_sha256.len().min(16)]
+        ),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn studio_export_package(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioExportPackageRequest,
+) -> Result<StudioExportPackageResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        let picker = |default_name: &str| {
+            app.dialog()
+                .file()
+                .add_filter("Antropic App Package", &["deskpkg"])
+                .set_file_name(default_name)
+                .blocking_save_file()
+                .and_then(|fp| fp.into_path().ok())
+        };
+        studio_export_package_core(&state_bg, &binding, &actual_origin, &request, Some(&picker))
+    })
+    .await
+    .map_err(|e| format!("studio_export_package task panicked: {e}"))?
+}
+
+pub(crate) fn studio_export_records_csv_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioExportRecordsCsvRequest,
+    dialog_picker: Option<ExportFilePicker<'_>>,
+) -> Result<StudioExportRecordsCsvResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_export_records_csv")?;
+    let uuid = validate_uuid_install_id(req.install_id.trim()).map_err(|e| {
+        format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &e.to_string(),
+        )
+    })?;
+    let iid = uuid.to_string();
+    let install = state
+        .installer
+        .get_install(&iid)
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?
+        .ok_or_else(|| {
+            format_studio_error_json(
+                "NOT_FOUND",
+                StudioErrorCategory::Storage,
+                false,
+                Some("INVALID_DATA"),
+                &format!("install '{iid}' not found"),
+            )
+        })?;
+    if install.install_state == "UNINSTALLED" {
+        return Err(format_studio_error_json(
+            "NOT_FOUND",
+            StudioErrorCategory::Storage,
+            false,
+            Some("INVALID_DATA"),
+            &format!("install '{iid}' is uninstalled"),
+        ));
+    }
+
+    let sanitized = sanitize_app_display_name(&install.display_name);
+    let default_name = format!("{sanitized}-records.csv");
+    let raw_target = match req
+        .output_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let picked = dialog_picker.and_then(|f| f(&default_name));
+            match picked {
+                Some(p) => p,
+                None => {
+                    return Ok(StudioExportRecordsCsvResult {
+                        ok: true,
+                        status: StudioOpStatus::Canceled,
+                        canceled: true,
+                        install_id: iid,
+                        out_path: String::new(),
+                        written: 0,
+                        file_sha256: String::new(),
+                        formula_neutralized: true,
+                        message: "Records CSV export canceled.".to_owned(),
+                        error: None,
+                    });
+                }
+            }
+        }
+    };
+
+    let out_path = validate_studio_export_path(state, &raw_target)?;
+    let (filter_field, filter_value) = if req.filter_field.is_some() || req.filter_value.is_some() {
+        (req.filter_field.as_deref(), req.filter_value.as_deref())
+    } else if let Some(ref cat) = req.category {
+        (Some("category"), Some(cat.as_str()))
+    } else {
+        (None, None)
+    };
+
+    let res = state
+        .installer
+        .export_csv_filtered(&iid, &out_path, filter_field, filter_value)
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?;
+    let (file_sha256, _) =
+        hash_file_sha256(&out_path).map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+
+    Ok(StudioExportRecordsCsvResult {
+        ok: true,
+        status: StudioOpStatus::Succeeded,
+        canceled: false,
+        install_id: iid,
+        out_path: out_path.display().to_string(),
+        written: res.written,
+        file_sha256: file_sha256.clone(),
+        formula_neutralized: true,
+        message: format!(
+            "Exported {} formula-neutralized CSV record(s) to {} (SHA-256 {}…).",
+            res.written,
+            out_path.display(),
+            &file_sha256[..file_sha256.len().min(16)]
+        ),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn studio_export_records_csv(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioExportRecordsCsvRequest,
+) -> Result<StudioExportRecordsCsvResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        let picker = |default_name: &str| {
+            app.dialog()
+                .file()
+                .add_filter("CSV", &["csv"])
+                .set_file_name(default_name)
+                .blocking_save_file()
+                .and_then(|fp| fp.into_path().ok())
+        };
+        studio_export_records_csv_core(&state_bg, &binding, &actual_origin, &request, Some(&picker))
+    })
+    .await
+    .map_err(|e| format!("studio_export_records_csv task panicked: {e}"))?
+}
+
+pub(crate) fn studio_export_source_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioExportSourceRequest,
+    dialog_picker: Option<&dyn Fn() -> Option<PathBuf>>,
+) -> Result<StudioExportSourceResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_export_source")?;
+    let uuid = validate_uuid_install_id(req.install_id.trim()).map_err(|e| {
+        format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &e.to_string(),
+        )
+    })?;
+    let iid = uuid.to_string();
+    let install = state
+        .installer
+        .get_install(&iid)
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?
+        .ok_or_else(|| {
+            format_studio_error_json(
+                "NOT_FOUND",
+                StudioErrorCategory::Storage,
+                false,
+                Some("INVALID_DATA"),
+                &format!("install '{iid}' not found"),
+            )
+        })?;
+    if install.install_state == "UNINSTALLED" {
+        return Err(format_studio_error_json(
+            "NOT_FOUND",
+            StudioErrorCategory::Storage,
+            false,
+            Some("INVALID_DATA"),
+            &format!("install '{iid}' is uninstalled"),
+        ));
+    }
+
+    let sanitized = sanitize_app_display_name(&install.display_name);
+    let raw_target = match req
+        .output_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let picked_parent = dialog_picker.and_then(|f| f());
+            match picked_parent {
+                Some(parent) => parent.join(format!("{sanitized}-source")),
+                None => {
+                    return Ok(StudioExportSourceResult {
+                        ok: true,
+                        status: StudioOpStatus::Canceled,
+                        canceled: true,
+                        install_id: iid,
+                        out_dir: String::new(),
+                        canary_clean: true,
+                        file_count: 0,
+                        lockfile_sha256: String::new(),
+                        files: Vec::new(),
+                        message: "Developer source export canceled.".to_owned(),
+                        error: None,
+                    });
+                }
+            }
+        }
+    };
+
+    let out_dir = validate_studio_export_path(state, &raw_target)?;
+    let report = state
+        .installer
+        .export_source(&iid, &out_dir, &[])
+        .map_err(|e| {
+            serde_json::to_string(&map_installer_err_to_studio_dto(&e)).unwrap_or_default()
+        })?;
+
+    Ok(StudioExportSourceResult {
+        ok: true,
+        status: StudioOpStatus::Succeeded,
+        canceled: false,
+        install_id: report.install_id,
+        out_dir: report.out_dir.display().to_string(),
+        canary_clean: report.canary_clean,
+        file_count: report.file_count,
+        lockfile_sha256: report.lockfile_sha256.clone(),
+        files: report.files,
+        message: format!(
+            "Exported standalone developer source ({} files, canary CLEAN, lockfile SHA-256 {}…) to {}.",
+            report.file_count,
+            &report.lockfile_sha256[..report.lockfile_sha256.len().min(16)],
+            out_dir.display()
+        ),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn studio_export_source(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioExportSourceRequest,
+) -> Result<StudioExportSourceResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        let picker = || {
+            app.dialog()
+                .file()
+                .set_title("Choose Parent Folder for Source Export")
+                .blocking_pick_folder()
+                .and_then(|fp| fp.into_path().ok())
+        };
+        studio_export_source_core(&state_bg, &binding, &actual_origin, &request, Some(&picker))
+    })
+    .await
+    .map_err(|e| format!("studio_export_source task panicked: {e}"))?
+}
+
+pub(crate) fn studio_set_in_app_ai_config_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioSetInAppAiConfigRequest,
+) -> Result<StudioSetInAppAiConfigResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_set_in_app_ai_config")?;
+    let scope = match req
+        .install_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(iid) => {
+            let uuid = validate_uuid_install_id(iid).map_err(|e| {
+                format_studio_error_json(
+                    "VALIDATION_ERROR",
+                    StudioErrorCategory::Compatibility,
+                    false,
+                    Some("INVALID_DATA"),
+                    &e.to_string(),
+                )
+            })?;
+            uuid.to_string()
+        }
+        None => "*".to_owned(),
+    };
+
+    let norm_provider = normalize_provider_key(&req.provider);
+    let model = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if norm_provider == "off" {
+                ""
+            } else {
+                default_model_for_provider(&norm_provider)
+            }
+        });
+    let endpoint = req.endpoint.as_deref().map(str::trim).unwrap_or("");
+    let dest = req
+        .destination_label
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("");
+
+    let saved = state
+        .broker
+        .registry()
+        .set_in_app_ai_config(&scope, &norm_provider, model, endpoint, dest)
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+
+    let keychain = build_keychain_status_dto(
+        None,
+        Some(&saved.provider),
+        (!saved.destination_label.is_empty()).then_some(saved.destination_label.as_str()),
+    );
+
+    Ok(StudioSetInAppAiConfigResult {
+        ok: true,
+        status: StudioOpStatus::Succeeded,
+        config: InAppAiConfigDto {
+            provider: saved.provider,
+            model: saved.model,
+            endpoint: saved.endpoint,
+            destination_label: saved.destination_label,
+            updated_at: saved.updated_at,
+        },
+        keychain,
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn studio_set_in_app_ai_config(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioSetInAppAiConfigRequest,
+) -> Result<StudioSetInAppAiConfigResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        studio_set_in_app_ai_config_core(&state_bg, &binding, &actual_origin, &request)
+    })
+    .await
+    .map_err(|e| format!("studio_set_in_app_ai_config task panicked: {e}"))?
+}
+
+pub(crate) async fn studio_in_app_ai_suggest_core(
+    state: &HostState,
+    binding: &WindowBinding,
+    actual_origin: &str,
+    req: &StudioInAppAiSuggestRequest,
+) -> Result<StudioInAppAiSuggestResult, String> {
+    authenticate_studio_admin(state, binding, actual_origin, "studio_in_app_ai_suggest")?;
+    let uuid = validate_uuid_install_id(req.install_id.trim()).map_err(|e| {
+        format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            &e.to_string(),
+        )
+    })?;
+    let iid = uuid.to_string();
+    let action = req.action.trim().to_ascii_lowercase();
+    if !matches!(action.as_str(), "send-once" | "use-local" | "cancel") {
+        return Err(format_studio_error_json(
+            "VALIDATION_ERROR",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            "action must be send-once, use-local, or cancel",
+        ));
+    }
+
+    let persisted_cfg = state
+        .broker
+        .registry()
+        .get_in_app_ai_config(Some(&iid))
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
+
+    let raw_provider = req
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| persisted_cfg.as_ref().map(|c| c.provider.as_str()))
+        .unwrap_or("off");
+    let norm_provider = normalize_provider_key(raw_provider);
+    let model = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            persisted_cfg
+                .as_ref()
+                .map(|c| c.model.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| default_model_for_provider(&norm_provider))
+        .to_owned();
+    let dest_str = req
+        .destination_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            persisted_cfg
+                .as_ref()
+                .map(|c| c.destination_label.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("")
+        .to_owned();
+    let dest_opt = (!dest_str.is_empty()).then_some(dest_str.as_str());
+
+    let allowed_fields =
+        load_active_spec_ai_fields(state, &iid).map_err(|e| format_broker_error_json(&e))?;
+    let app_db = state
+        .broker
+        .open_app_db(&iid)
+        .map_err(|e| format_broker_error_json(&e))?;
+    let allowed_row_summaries = if req.row_ids.is_empty() {
+        Vec::new()
+    } else {
+        extract_ai_suggest_fields_for_rows(&app_db, &req.row_ids, &allowed_fields)
+            .map_err(|e| format_broker_error_json(&e))?
+    };
+
+    let endpoint = req
+        .endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            persisted_cfg
+                .as_ref()
+                .map(|c| c.endpoint.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if norm_provider == "off" {
+                String::new()
+            } else {
+                default_endpoint_for_provider(&norm_provider)
+                    .unwrap_or("")
+                    .to_owned()
+            }
+        });
+
+    if action == "cancel" {
+        let cancel_provider = if norm_provider == "off" {
+            "openai".to_owned()
+        } else {
+            norm_provider
+        };
+        let val = in_app_suggest_bound(
+            &state.data_root,
+            InAppSuggestInput {
+                install_id: iid,
+                row_ids: req.row_ids.clone(),
+                allowed_row_summaries,
+                purpose: "review-anomaly".to_owned(),
+                provider: cancel_provider,
+                model: Some(model),
+                endpoint: if endpoint.is_empty() {
+                    "canceled".to_owned()
+                } else {
+                    endpoint
+                },
+                destination_label: dest_opt.map(str::to_owned),
+                keychain_account: None,
+                decision: "cancel".to_owned(),
+                grant_epoch: None,
+                require_cloud_key: false,
+            },
+        )
+        .await
+        .map_err(|e| map_router_err_to_studio_json(&e))?;
+
+        let rcpt_id = val["receiptId"].as_str().unwrap_or("").to_owned();
+        let receipt_dto = state
+            .broker
+            .registry()
+            .get_privacy_receipt(&rcpt_id)
+            .ok()
+            .flatten()
+            .map(|r| PrivacyReceiptDto {
+                receipt_id: r.receipt_id,
+                timestamp: r.created_at,
+                purpose: r.purpose,
+                destination: r.destination,
+                payload_digest: r.payload_digest,
+                estimated_tokens: 0,
+                estimated_cost_usd: "$0.0000".to_owned(),
+                expiry: r.expires_at,
+                outcome: "CANCELED".to_owned(),
+            });
+        return Ok(StudioInAppAiSuggestResult {
+            ok: false,
+            status: StudioOpStatus::Canceled,
+            canceled: true,
+            suggestion: None,
+            route: Some("none".to_owned()),
+            receipt: receipt_dto,
+            settled_micro_usd: 0,
+            daily_tokens_used: 0,
+            message: "AI request canceled — 0 network calls, no failover, focus preserved."
+                .to_owned(),
+            error: Some(StudioCommandErrorDto {
+                code: "CANCELED".to_owned(),
+                category: StudioErrorCategory::Canceled,
+                retryable: false,
+                request_id: format!("req-{}", Uuid::new_v4()),
+                reason: Some("USER_DENIED".to_owned()),
+                current_revision: None,
+                message: "AI request canceled by user.".to_owned(),
+            }),
+        });
+    }
+
+    if state.offline || req.ai_offline_simulated {
+        return Err(format_studio_error_json(
+            "CAPABILITY_UNAVAILABLE",
+            StudioErrorCategory::Policy,
+            false,
+            Some("OFFLINE"),
+            "CAPABILITY_UNAVAILABLE (OFFLINE): AI offline mode active; manual table operations remain usable.",
+        ));
+    }
+
+    if norm_provider == "off" {
+        return Err(format_studio_error_json(
+            "CAPABILITY_UNAVAILABLE",
+            StudioErrorCategory::Policy,
+            false,
+            Some("MODEL_MISSING"),
+            "CAPABILITY_UNAVAILABLE (MODEL_MISSING): In-App AI is disabled (off); configure a local or cloud In-App AI provider on Screen 1.",
+        ));
+    }
+
+    let effective_provider = if action == "use-local" {
+        if is_local_provider(&norm_provider) {
+            norm_provider
+        } else {
+            "ollama".to_owned()
+        }
+    } else {
+        norm_provider
+    };
+    let effective_endpoint = if action == "use-local" && !is_local_provider(raw_provider) {
+        default_endpoint_for_provider("ollama")
+            .unwrap_or("http://127.0.0.1:11434")
+            .to_owned()
+    } else {
+        endpoint
+    };
+    let effective_model = if action == "use-local" && !is_local_provider(raw_provider) {
+        default_model_for_provider("ollama").to_owned()
+    } else {
+        model
+    };
+
+    let val = in_app_suggest_bound(
+        &state.data_root,
+        InAppSuggestInput {
+            install_id: iid,
+            row_ids: req.row_ids.clone(),
+            allowed_row_summaries,
+            purpose: "review-anomaly".to_owned(),
+            provider: effective_provider.clone(),
+            model: Some(effective_model),
+            endpoint: effective_endpoint,
+            destination_label: dest_opt.map(str::to_owned),
+            keychain_account: None,
+            decision: action.clone(),
+            grant_epoch: None,
+            require_cloud_key: true,
+        },
+    )
+    .await
+    .map_err(|e| map_router_err_to_studio_json(&e))?;
+
+    let rcpt_id = val["receiptId"].as_str().unwrap_or("").to_owned();
+    let route = val["route"].as_str().unwrap_or("local").to_owned();
+    let suggestion = val["suggestion"].as_str().unwrap_or("").to_owned();
+    let settled_micro_usd = val["settledMicroUsd"].as_i64().unwrap_or(0);
+    let daily_tokens_used = val["dailyTokensUsed"].as_i64().unwrap_or(0);
+    let receipt_dto = state
+        .broker
+        .registry()
+        .get_privacy_receipt(&rcpt_id)
+        .ok()
+        .flatten()
+        .map(|r| PrivacyReceiptDto {
+            receipt_id: r.receipt_id,
+            timestamp: r.created_at,
+            purpose: r.purpose,
+            destination: r.destination,
+            payload_digest: r.payload_digest,
+            estimated_tokens: u64::try_from(daily_tokens_used.max(0)).unwrap_or(0),
+            estimated_cost_usd: format!("${:.4}", (settled_micro_usd as f64) / 1_000_000.0),
+            expiry: r.expires_at,
+            outcome: if route == "local" {
+                "LOCAL_ONLY".to_owned()
+            } else {
+                "APPROVED".to_owned()
+            },
+        });
+
+    Ok(StudioInAppAiSuggestResult {
+        ok: true,
+        status: StudioOpStatus::Succeeded,
+        canceled: false,
+        suggestion: Some(suggestion),
+        route: Some(route.clone()),
+        receipt: receipt_dto,
+        settled_micro_usd,
+        daily_tokens_used,
+        message: format!("In-App AI suggestion returned via {route} route (receipt {rcpt_id})."),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn studio_in_app_ai_suggest(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<HostState>>,
+    request: StudioInAppAiSuggestRequest,
+) -> Result<StudioInAppAiSuggestResult, String> {
+    let (binding, actual_origin) = resolve_studio_caller(&window, &state)?;
+    studio_in_app_ai_suggest_core(&state, &binding, &actual_origin, &request).await
 }
 
 #[cfg(test)]
@@ -6882,6 +9407,1332 @@ mod tests {
         assert!(
             !spawn_marker.exists(),
             "leased_pid && !win_open must NOT fall through to spawn a duplicate guest process"
+        );
+    }
+
+    fn generate_eval_candidate_for_spec(
+        rt: &tokio::runtime::Runtime,
+        state: &Arc<HostState>,
+        binding: &WindowBinding,
+        install_id: Option<&str>,
+        goal: &str,
+        spec: Value,
+    ) -> (StudioGenerateOrEditResult, StudioEvaluateCandidateResult) {
+        let prev = studio_privacy_preview_core(
+            state,
+            binding,
+            "tauri://localhost",
+            &StudioPrivacyPreviewRequest {
+                goal: goal.to_owned(),
+                provider: Some("openai".to_owned()),
+                model: Some("gpt-4o-mini".to_owned()),
+                endpoint: None,
+                destination_label: Some("OpenAI".to_owned()),
+                install_id: install_id.map(str::to_owned),
+                purpose: Some(if install_id.is_some() {
+                    "builder-edit".to_owned()
+                } else {
+                    "builder-create".to_owned()
+                }),
+                fields: vec![],
+                ttl_seconds: Some(300),
+                cancel: false,
+            },
+        )
+        .unwrap();
+        let gen_res = rt
+            .block_on(studio_generate_or_edit_core(
+                state,
+                binding,
+                "tauri://localhost",
+                &StudioGenerateOrEditRequest {
+                    receipt_id: prev.receipt_id,
+                    payload_digest: prev.payload_digest,
+                    goal: goal.to_owned(),
+                    provider: Some("openai".to_owned()),
+                    model: Some("gpt-4o-mini".to_owned()),
+                    endpoint: None,
+                    destination_label: Some("OpenAI".to_owned()),
+                    install_id: install_id.map(str::to_owned),
+                    app_name: Some("M5 Alpha Review".to_owned()),
+                    next_version: Some(if install_id.is_some() {
+                        "1.1.0".to_owned()
+                    } else {
+                        "1.0.0".to_owned()
+                    }),
+                    work_class: None,
+                    operation_id: Some(format!("op-gen-{}", Uuid::new_v4())),
+                    deadline_ms: None,
+                    fields: vec![],
+                    spec_override: Some(spec),
+                    expected_columns: None,
+                    expected_filter_field: None,
+                    expected_footer_scope: None,
+                },
+            ))
+            .unwrap();
+        let next_spec =
+            parse_and_validate_app_spec(&serde_json::to_string(&gen_res.spec).unwrap()).unwrap();
+        let eval = studio_evaluate_candidate_core(
+            state,
+            binding,
+            "tauri://localhost",
+            None,
+            &StudioEvaluateCandidateRequest {
+                candidate_id: gen_res.candidate_id.clone(),
+                candidate_package_path: gen_res.candidate_package_path.clone(),
+                install_id: install_id.map(str::to_owned),
+                expected_columns: next_spec.views.first().map(|v| v.columns.clone()),
+                expected_filter_field: next_spec
+                    .views
+                    .first()
+                    .and_then(|v| v.filter.as_ref().map(|f| f.field.clone())),
+                expected_footer_scope: next_spec.views.first().and_then(|v| {
+                    v.footer.as_ref().map(|f| match f.scope {
+                        antropic_contract::FooterScope::Filtered => "filtered".to_owned(),
+                        antropic_contract::FooterScope::All => "all".to_owned(),
+                    })
+                }),
+                expected_spec_hash: Some(gen_res.spec_hash.clone()),
+            },
+        )
+        .unwrap();
+        assert!(eval.accepted);
+        (gen_res, eval)
+    }
+
+    fn seven_row_fixture_rows() -> Vec<Row> {
+        vec![
+            Row {
+                id: "R01".to_owned(),
+                category: "Parts".to_owned(),
+                amount_minor: "1234".to_owned(),
+                currency: "USD".to_owned(),
+                status: Status::New,
+                note: "Part R01".to_owned(),
+                revision: 0,
+            },
+            Row {
+                id: "R02".to_owned(),
+                category: "Labor".to_owned(),
+                amount_minor: "2005".to_owned(),
+                currency: "USD".to_owned(),
+                status: Status::Hold,
+                note: "Labor R02".to_owned(),
+                revision: 0,
+            },
+            Row {
+                id: "R03".to_owned(),
+                category: "Parts".to_owned(),
+                amount_minor: "10".to_owned(),
+                currency: "USD".to_owned(),
+                status: Status::New,
+                note: "Part R03".to_owned(),
+                revision: 0,
+            },
+            Row {
+                id: "R04".to_owned(),
+                category: "Freight".to_owned(),
+                amount_minor: "849".to_owned(),
+                currency: "USD".to_owned(),
+                status: Status::New,
+                note: "Freight R04".to_owned(),
+                revision: 0,
+            },
+            Row {
+                id: "R05".to_owned(),
+                category: "Labor".to_owned(),
+                amount_minor: "1102".to_owned(),
+                currency: "USD".to_owned(),
+                status: Status::New,
+                note: "Labor R05".to_owned(),
+                revision: 0,
+            },
+            Row {
+                id: "R06".to_owned(),
+                category: "Parts".to_owned(),
+                amount_minor: "375".to_owned(),
+                currency: "USD".to_owned(),
+                status: Status::Hold,
+                note: "Part R06".to_owned(),
+                revision: 0,
+            },
+            Row {
+                id: "R07".to_owned(),
+                category: "Freight".to_owned(),
+                amount_minor: "25".to_owned(),
+                currency: "USD".to_owned(),
+                status: Status::New,
+                note: "Freight R07".to_owned(),
+                revision: 0,
+            },
+        ]
+    }
+
+    type MockSuggestServerHandle = (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::thread::JoinHandle<()>,
+    );
+
+    fn spawn_local_http_mock(
+        mode: &'static str,
+        expected_auth_substr: &'static str,
+    ) -> MockSuggestServerHandle {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hits_c = hits.clone();
+        let bodies_c = bodies.clone();
+        let handle = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                        let mut buf = [0u8; 16384];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let raw_req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                        hits_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        bodies_c.lock().unwrap().push(raw_req.clone());
+
+                        let auth_ok = expected_auth_substr.is_empty()
+                            || raw_req.contains(expected_auth_substr);
+                        let (status, resp_body) = if !auth_ok {
+                            (
+                                "401 Unauthorized",
+                                r#"{"error":{"message":"wrong auth key"}}"#.to_owned(),
+                            )
+                        } else if mode == "ollama" {
+                            (
+                                "200 OK",
+                                json!({
+                                    "message": { "content": "Ollama suggestion: verify R06 amount." },
+                                    "prompt_eval_count": 24,
+                                    "eval_count": 12
+                                })
+                                .to_string(),
+                            )
+                        } else {
+                            (
+                                "200 OK",
+                                json!({
+                                    "id": "chatcmpl-m5-test",
+                                    "choices": [{
+                                        "message": { "content": "Cloud suggestion: R06 looks consistent." }
+                                    }],
+                                    "usage": { "prompt_tokens": 30, "completion_tokens": 10 }
+                                })
+                                .to_string(),
+                            )
+                        };
+                        let http = format!(
+                            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{resp_body}",
+                            resp_body.len()
+                        );
+                        let _ = stream.write_all(http.as_bytes());
+                        let _ = stream.flush();
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), hits, bodies, handle)
+    }
+
+    #[test]
+    fn m5_f18_f19_f20_update_cas_rollback_restore_pin_and_uninstall() {
+        let tmp = TmpRoot::new("m5_f18_f19_f20");
+        let dr_path = tmp.0.join("data_root");
+        let apps_dir = tmp.0.join("Applications");
+        fs::create_dir_all(&apps_dir).unwrap();
+        let state = Arc::new(HostState::open(Some(&dr_path), HostMode::Studio, false).unwrap());
+        let binding = studio_binding_for(&state, "studio", "tauri://localhost");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let v1_spec = json!({
+            "specVersion": 1,
+            "archetype": "review-table",
+            "entity": "records",
+            "fields": [
+                { "id": "category", "type": "text" },
+                { "id": "amountMinor", "type": "money", "currency": "USD", "scale": 2 },
+                { "id": "status", "type": "enum", "values": ["new", "approved", "hold"] },
+                { "id": "note", "type": "text", "editable": true }
+            ],
+            "views": [{
+                "id": "ledger",
+                "component": "ReviewTable",
+                "columns": ["category", "amountMinor", "status", "note"],
+                "filter": { "field": "category", "operator": "equals", "optional": true },
+                "footer": { "aggregate": "sum", "field": "amountMinor", "scope": "all" }
+            }],
+            "actions": [
+                { "id": "save-review", "kind": "update", "fields": ["status", "note"] },
+                { "id": "ai-review", "kind": "ai.suggest", "purpose": "review-anomaly", "fields": ["category", "amountMinor", "note"] }
+            ]
+        });
+        let (gen1, eval1) =
+            generate_eval_candidate_for_spec(&rt, &state, &binding, None, "Build v1", v1_spec);
+
+        // M4 carry-forward: approve: None must be rejected
+        let unapproved = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-unapproved".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("M5 Alpha Review".to_owned()),
+                install_id: None,
+                candidate_id: Some(gen1.candidate_id.clone()),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen1.release_digest.clone()),
+                verdict_path: Some(eval1.verdict_path.clone()),
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: None,
+            },
+            Some(&apps_dir),
+        )
+        .unwrap_err();
+        assert!(unapproved.contains("APPROVAL_REQUIRED") || unapproved.contains("USER_REJECTED"));
+
+        let app_v1 = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-m5-install-v1".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("M5 Alpha Review".to_owned()),
+                install_id: None,
+                candidate_id: Some(gen1.candidate_id.clone()),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen1.release_digest.clone()),
+                verdict_path: Some(eval1.verdict_path.clone()),
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: Some(seven_row_fixture_rows()),
+                import_batch_id: Some("batch-7rows".to_owned()),
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap()
+        .installed_app
+        .unwrap();
+        assert_eq!(app_v1.record_count, 7);
+
+        // Generate v2 with Hold status filter
+        let v2_spec = json!({
+            "specVersion": 1,
+            "archetype": "review-table",
+            "entity": "records",
+            "fields": [
+                { "id": "category", "type": "text" },
+                { "id": "amountMinor", "type": "money", "currency": "USD", "scale": 2 },
+                { "id": "status", "type": "enum", "values": ["new", "approved", "hold"] },
+                { "id": "note", "type": "text", "editable": true }
+            ],
+            "views": [{
+                "id": "ledger",
+                "component": "ReviewTable",
+                "columns": ["category", "amountMinor", "status", "note"],
+                "filter": { "field": "status", "operator": "equals", "optional": false },
+                "footer": { "aggregate": "sum", "field": "amountMinor", "scope": "filtered" }
+            }],
+            "actions": [
+                { "id": "save-review", "kind": "update", "fields": ["status", "note"] },
+                { "id": "ai-review", "kind": "ai.suggest", "purpose": "review-anomaly", "fields": ["category", "amountMinor", "note"] }
+            ]
+        });
+        let (gen2, eval2) = generate_eval_candidate_for_spec(
+            &rt,
+            &state,
+            &binding,
+            Some(&app_v1.install_id),
+            "Add status filter for Hold",
+            v2_spec,
+        );
+
+        // Open guest session triggers SESSION_ACTIVE on update without losing candidate
+        let guest_label = format!("guest-{}", app_v1.install_id);
+        let guest_origin = format!("antropic-app://{}.localhost", app_v1.install_id);
+        state
+            .broker
+            .open_window_session(
+                &guest_label,
+                Some(WindowRole::Guest),
+                Some(&app_v1.install_id),
+                Some(&guest_origin),
+            )
+            .unwrap();
+        let sess_err = studio_update_installed_app_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioUpdateInstalledAppRequest {
+                operation_id: "op-m5-upd-session".to_owned(),
+                request_hash: String::new(),
+                install_id: app_v1.install_id.clone(),
+                expected_base_digest: app_v1.active_digest.clone(),
+                candidate_id: Some(gen2.candidate_id.clone()),
+                package_path: Some(gen2.candidate_package_path.clone()),
+                expected_candidate_digest: Some(gen2.release_digest.clone()),
+                verdict_path: Some(eval2.verdict_path.clone()),
+                approve: Some(true),
+            },
+        )
+        .unwrap();
+        assert!(!sess_err.ok);
+        assert_eq!(
+            sess_err.error.as_ref().and_then(|e| e.reason.as_deref()),
+            Some("SESSION_ACTIVE")
+        );
+        state.broker.registry().close_window(&guest_label).unwrap();
+
+        // Retry update cleanly after closing guest window
+        let upd_ok = studio_update_installed_app_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioUpdateInstalledAppRequest {
+                operation_id: "op-m5-upd-ok".to_owned(),
+                request_hash: String::new(),
+                install_id: app_v1.install_id.clone(),
+                expected_base_digest: app_v1.active_digest.clone(),
+                candidate_id: Some(gen2.candidate_id.clone()),
+                package_path: Some(gen2.candidate_package_path.clone()),
+                expected_candidate_digest: Some(gen2.release_digest.clone()),
+                verdict_path: Some(eval2.verdict_path.clone()),
+                approve: Some(true),
+            },
+        )
+        .unwrap();
+        assert!(upd_ok.ok);
+        assert_eq!(upd_ok.old_digest, app_v1.active_digest);
+        assert_eq!(upd_ok.new_digest, gen2.release_digest);
+        assert_eq!(upd_ok.record_count, 7);
+
+        // Stale CAS update returns CAS_CONFLICT + refreshed_state_on_conflict
+        let cas_res = studio_update_installed_app_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioUpdateInstalledAppRequest {
+                operation_id: "op-m5-upd-stale".to_owned(),
+                request_hash: String::new(),
+                install_id: app_v1.install_id.clone(),
+                expected_base_digest: app_v1.active_digest.clone(),
+                candidate_id: Some(gen2.candidate_id),
+                package_path: Some(gen2.candidate_package_path),
+                expected_candidate_digest: Some(gen2.release_digest.clone()),
+                verdict_path: Some(eval2.verdict_path),
+                approve: Some(true),
+            },
+        )
+        .unwrap();
+        assert!(!cas_res.ok);
+        assert_eq!(
+            cas_res.error.as_ref().and_then(|e| e.reason.as_deref()),
+            Some("CAS_CONFLICT")
+        );
+        assert_eq!(
+            cas_res
+                .refreshed_state_on_conflict
+                .as_ref()
+                .map(|a| a.active_digest.as_str()),
+            Some(gen2.release_digest.as_str())
+        );
+
+        // Mutate R06 post-update with a unique note
+        let app_db = state.broker.open_app_db(&app_v1.install_id).unwrap();
+        app_db
+            .records_update(&RecordsUpdateRequest {
+                id: "R06".to_owned(),
+                expected_revision: 0,
+                patch: antropic_contract::ReviewPatch {
+                    status: Some(Status::Hold),
+                    note: Some("R06-post-v2-unique-note".to_owned()),
+                },
+                operation_id: "op-r06-note".to_owned(),
+            })
+            .unwrap();
+
+        // F19: Rollback v1 <- v2 preserves R06 note/revision & returns mutation_watermark == 1
+        let rb = studio_rollback_installed_app_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioRollbackInstalledAppRequest {
+                install_id: app_v1.install_id.clone(),
+                to_digest: None,
+                pin_target: true,
+                reason: Some("m5-rollback".to_owned()),
+            },
+        )
+        .unwrap();
+        assert!(rb.ok);
+        assert_eq!(rb.active_digest, app_v1.active_digest);
+        assert_eq!(rb.preserved_records_count, 7);
+        assert_eq!(rb.mutation_watermark, 1);
+        assert!(rb.pinned);
+        let r06 = app_db.get_record("R06").unwrap().unwrap();
+        assert_eq!(r06.note, "R06-post-v2-unique-note");
+        assert_eq!(r06.revision, 1);
+
+        // F20: Pin durable across HostState reopen
+        let pin_res = studio_pin_version_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioPinVersionRequest {
+                install_id: app_v1.install_id.clone(),
+                digest: gen2.release_digest.clone(),
+                version: Some("1.1.0".to_owned()),
+                pinned: true,
+                reason: Some("keep-v2".to_owned()),
+            },
+        )
+        .unwrap();
+        assert!(pin_res.pinned);
+        let reopened = HostState::open(Some(&dr_path), HostMode::Studio, false).unwrap();
+        let reopened_binding = studio_binding_for(&reopened, "studio2", "tauri://localhost");
+        let boot_reopened = studio_bootstrap_core(
+            &reopened,
+            &reopened_binding,
+            "tauri://localhost",
+            &StudioBootstrapRequest {
+                active_install_id: Some(app_v1.install_id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            boot_reopened
+                .active_install_history
+                .iter()
+                .any(|h| h.digest == gen2.release_digest && h.pinned)
+        );
+
+        // F20: List backups + Cancel non-mutating + Confirm rescue-first restore
+        let backups_res = studio_list_backups_core(
+            &reopened,
+            &reopened_binding,
+            "tauri://localhost",
+            &StudioListBackupsRequest {
+                install_id: app_v1.install_id.clone(),
+            },
+        )
+        .unwrap();
+        assert!(!backups_res.backups.is_empty());
+        let pre_upd_bk = &backups_res.backups[0];
+        assert!(pre_upd_bk.later_writes_at_risk >= 1);
+
+        let cancel_restore = studio_restore_data_backup_core(
+            &reopened,
+            &reopened_binding,
+            "tauri://localhost",
+            &StudioRestoreDataBackupRequest {
+                install_id: app_v1.install_id.clone(),
+                checkpoint_path: pre_upd_bk.checkpoint_path.clone(),
+                confirm: false,
+            },
+        )
+        .unwrap();
+        assert!(cancel_restore.canceled);
+        assert_eq!(
+            app_db.get_record("R06").unwrap().unwrap().note,
+            "R06-post-v2-unique-note"
+        );
+
+        // Traversal checkpointPath rejected
+        assert!(
+            studio_restore_data_backup_core(
+                &reopened,
+                &reopened_binding,
+                "tauri://localhost",
+                &StudioRestoreDataBackupRequest {
+                    install_id: app_v1.install_id.clone(),
+                    checkpoint_path: "../../evil.sqlite".to_owned(),
+                    confirm: true,
+                },
+            )
+            .is_err()
+        );
+
+        let restore_ok = studio_restore_data_backup_core(
+            &reopened,
+            &reopened_binding,
+            "tauri://localhost",
+            &StudioRestoreDataBackupRequest {
+                install_id: app_v1.install_id.clone(),
+                checkpoint_path: pre_upd_bk.checkpoint_path.clone(),
+                confirm: true,
+            },
+        )
+        .unwrap();
+        assert!(restore_ok.ok);
+        assert!(restore_ok.rescue_checkpoint_id.starts_with("rescue-"));
+        assert_eq!(restore_ok.row_count, 7);
+        assert_eq!(restore_ok.watermark_seq, 0);
+
+        // F20: Uninstall keep_data=true -> retainedUninstalledApps + reinstall recovery
+        let uninst_keep = studio_uninstall_app_with_apps_dir(
+            &reopened,
+            &reopened_binding,
+            "tauri://localhost",
+            &StudioUninstallAppRequest {
+                install_id: app_v1.install_id.clone(),
+                keep_data: true,
+                confirm_delete_data: false,
+            },
+            Some(&apps_dir),
+        )
+        .unwrap();
+        assert!(uninst_keep.data_retained);
+        assert!(!uninst_keep.data_deleted);
+
+        let boot_uninst = studio_bootstrap_core(
+            &reopened,
+            &reopened_binding,
+            "tauri://localhost",
+            &StudioBootstrapRequest::default(),
+        )
+        .unwrap();
+        assert!(boot_uninst.installed_apps.is_empty());
+        assert_eq!(boot_uninst.retained_uninstalled_apps.len(), 1);
+        assert_eq!(
+            boot_uninst.retained_uninstalled_apps[0].install_id,
+            app_v1.install_id
+        );
+        assert_eq!(boot_uninst.retained_uninstalled_apps[0].record_count, 7);
+
+        // Reinstall with same publisher recovers all 7 retained records
+        let recovered = studio_install_package_with_apps_dir(
+            &reopened,
+            &reopened_binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-m5-recover".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("M5 Alpha Review".to_owned()),
+                install_id: Some(app_v1.install_id.clone()),
+                candidate_id: Some(gen1.candidate_id),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen1.release_digest),
+                verdict_path: Some(eval1.verdict_path),
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap()
+        .installed_app
+        .unwrap();
+        assert_eq!(recovered.record_count, 7);
+
+        // Delete data without confirm_delete_data=true fails APPROVAL_REQUIRED
+        assert!(
+            studio_uninstall_app_with_apps_dir(
+                &reopened,
+                &reopened_binding,
+                "tauri://localhost",
+                &StudioUninstallAppRequest {
+                    install_id: app_v1.install_id.clone(),
+                    keep_data: false,
+                    confirm_delete_data: false,
+                },
+                Some(&apps_dir),
+            )
+            .is_err()
+        );
+
+        // Confirmed delete removes synthetic install
+        let deleted = studio_uninstall_app_with_apps_dir(
+            &reopened,
+            &reopened_binding,
+            "tauri://localhost",
+            &StudioUninstallAppRequest {
+                install_id: app_v1.install_id.clone(),
+                keep_data: false,
+                confirm_delete_data: true,
+            },
+            Some(&apps_dir),
+        )
+        .unwrap();
+        assert!(deleted.data_deleted);
+        assert!(!dr_path.join("apps").join(&app_v1.install_id).exists());
+    }
+
+    #[test]
+    fn m5_f21_studio_export_package_reimport_csv_and_isolated_source_build() {
+        let tmp = TmpRoot::new("m5_f21_export");
+        let dr_path = tmp.0.join("data_root");
+        let apps_dir = tmp.0.join("Applications");
+        let export_dir = tmp.0.join("exports");
+        fs::create_dir_all(&apps_dir).unwrap();
+        fs::create_dir_all(&export_dir).unwrap();
+
+        let state = Arc::new(HostState::open(Some(&dr_path), HostMode::Studio, false).unwrap());
+        let binding = studio_binding_for(&state, "studio", "tauri://localhost");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let spec = json!({
+            "specVersion": 1,
+            "archetype": "review-table",
+            "entity": "records",
+            "fields": [
+                { "id": "category", "type": "text" },
+                { "id": "amountMinor", "type": "money", "currency": "USD", "scale": 2 },
+                { "id": "status", "type": "enum", "values": ["new", "approved", "hold"] },
+                { "id": "note", "type": "text", "editable": true }
+            ],
+            "views": [{
+                "id": "ledger",
+                "component": "ReviewTable",
+                "columns": ["category", "amountMinor", "status", "note"],
+                "filter": { "field": "category", "operator": "equals", "optional": true },
+                "footer": { "aggregate": "sum", "field": "amountMinor", "scope": "all" }
+            }],
+            "actions": [
+                { "id": "save-review", "kind": "update", "fields": ["status", "note"] }
+            ]
+        });
+        let (gen_res, eval) =
+            generate_eval_candidate_for_spec(&rt, &state, &binding, None, "Export test app", spec);
+        let mut rows = seven_row_fixture_rows();
+        rows[0].note = "=1+1 CANARY_PRIVATE_NOTE_DO_NOT_LEAK".to_owned();
+        let app = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-f21-install".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("Export Alpha App".to_owned()),
+                install_id: None,
+                candidate_id: Some(gen_res.candidate_id),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen_res.release_digest),
+                verdict_path: Some(eval.verdict_path),
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: Some(rows),
+                import_batch_id: Some("batch-f21".to_owned()),
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap()
+        .installed_app
+        .unwrap();
+
+        // Dialog cancel returns canceled=true and writes 0 files
+        let canceled_pkg = studio_export_package_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioExportPackageRequest {
+                install_id: app.install_id.clone(),
+                output_path: None,
+                include_src: None,
+            },
+            Some(&|_| None),
+        )
+        .unwrap();
+        assert!(canceled_pkg.canceled);
+
+        // Export .deskpkg and reimport into a fresh DataRoot (0 rows, fresh grants)
+        let out_pkg = export_dir.join("Export_Alpha_App.deskpkg");
+        let pkg_rep = studio_export_package_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioExportPackageRequest {
+                install_id: app.install_id.clone(),
+                output_path: Some(out_pkg.display().to_string()),
+                include_src: Some(false),
+            },
+            None,
+        )
+        .unwrap();
+        assert!(pkg_rep.ok);
+        assert_eq!(pkg_rep.selected_rows_count, 0);
+        assert!(pkg_rep.canary_clean);
+        assert_eq!(pkg_rep.release_digest, app.active_digest);
+        let (disk_sha, _) = hash_file_sha256(&out_pkg).unwrap();
+        assert_eq!(pkg_rep.archive_sha256, disk_sha);
+
+        let fresh_root = tmp.0.join("fresh_recipient_root");
+        let fresh_apps = tmp.0.join("fresh_apps");
+        fs::create_dir_all(&fresh_apps).unwrap();
+        let fresh_state = HostState::open(Some(&fresh_root), HostMode::Studio, false).unwrap();
+        let reimported = fresh_state
+            .installer
+            .install(&InstallRequest {
+                package_path: out_pkg,
+                install_id: None,
+                display_name: Some("Recipient Copy".to_owned()),
+                applications_dir: Some(fresh_apps),
+                verdict_path: None,
+                expected_base_digest: None,
+                capabilities_csv: None,
+                approve: true,
+                reject: false,
+                non_interactive: true,
+                fork: false,
+                rotation_proof_path: None,
+                confirm_rotation: false,
+                rebind_retained_data: false,
+                offline: true,
+                host_version: None,
+                host_bin: None,
+                launcher_bin: None,
+                simulate_free_bytes: None,
+                pause_at_state: None,
+            })
+            .unwrap();
+        let fresh_db = fresh_state
+            .broker
+            .open_app_db(&reimported.install_id)
+            .unwrap();
+        assert_eq!(fresh_db.compute_totals_snapshot().unwrap().row_count, 0);
+
+        // Export CSV with formula neutralization & SHA-256 verification
+        let out_csv = export_dir.join("records.csv");
+        let csv_rep = studio_export_records_csv_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioExportRecordsCsvRequest {
+                install_id: app.install_id.clone(),
+                output_path: Some(out_csv.display().to_string()),
+                filter_field: None,
+                filter_value: None,
+                category: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(csv_rep.written, 7);
+        let csv_text = fs::read_to_string(&out_csv).unwrap();
+        assert!(csv_text.contains("'=1+1 CANARY_PRIVATE_NOTE_DO_NOT_LEAK"));
+        let (csv_sha, _) = hash_file_sha256(&out_csv).unwrap();
+        assert_eq!(csv_rep.file_sha256, csv_sha);
+
+        // Export Developer Source -> verify clean folder offline typecheck, build, test, and cargo check
+        let out_src = export_dir.join("dev-source");
+        let src_rep = studio_export_source_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioExportSourceRequest {
+                install_id: app.install_id,
+                output_dir: Some(out_src.display().to_string()),
+            },
+            None,
+        )
+        .unwrap();
+        assert!(src_rep.canary_clean);
+        assert_eq!(src_rep.lockfile_sha256.len(), 64);
+        assert!(src_rep.files.contains(&"Cargo.toml".to_owned()));
+        let spec_exported = fs::read_to_string(out_src.join("app/spec.json")).unwrap();
+        assert!(!spec_exported.contains("CANARY_PRIVATE_NOTE_DO_NOT_LEAK"));
+
+        for args in [
+            vec!["scripts/typecheck.mjs"],
+            vec!["scripts/build.mjs"],
+            vec!["--test", "tests/source-export.test.mjs"],
+        ] {
+            let st = std::process::Command::new("node")
+                .args(&args)
+                .current_dir(&out_src)
+                .status()
+                .unwrap();
+            assert!(st.success(), "node {args:?} failed inside exported source");
+        }
+        let cargo_st = std::process::Command::new("cargo")
+            .args(["check", "--locked", "--offline"])
+            .current_dir(&out_src)
+            .status()
+            .unwrap();
+        assert!(
+            cargo_st.success(),
+            "cargo check --locked --offline failed in exported source"
+        );
+    }
+
+    #[test]
+    fn m5_f22_guest_ai_suggest_routing_consent_cancel_and_field_scope() {
+        if let Ok(phase) = std::env::var("ANTROPIC_F22_SUBPROC_PHASE")
+            && phase == "cloud_consent"
+        {
+            let tmp = TmpRoot::new("m5_f22_cloud_sub");
+            let dr_path = tmp.0.join("data_root");
+            let apps_dir = tmp.0.join("Applications");
+            fs::create_dir_all(&apps_dir).unwrap();
+            let state = Arc::new(HostState::open(Some(&dr_path), HostMode::Studio, false).unwrap());
+            let binding = studio_binding_for(&state, "studio", "tauri://localhost");
+            let rt = tokio::runtime::Runtime::new().unwrap();
+
+            let spec = json!({
+                "specVersion": 1,
+                "archetype": "review-table",
+                "entity": "records",
+                "fields": [
+                    { "id": "category", "type": "text" },
+                    { "id": "amountMinor", "type": "money", "currency": "USD", "scale": 2 },
+                    { "id": "status", "type": "enum", "values": ["new", "approved", "hold"] },
+                    { "id": "note", "type": "text", "editable": true }
+                ],
+                "views": [{
+                    "id": "ledger",
+                    "component": "ReviewTable",
+                    "columns": ["category", "amountMinor", "status", "note"],
+                    "filter": { "field": "category", "operator": "equals", "optional": true },
+                    "footer": { "aggregate": "sum", "field": "amountMinor", "scope": "all" }
+                }],
+                "actions": [
+                    { "id": "save-review", "kind": "update", "fields": ["status", "note"] },
+                    { "id": "ai-review", "kind": "ai.suggest", "purpose": "review-anomaly", "fields": ["category", "amountMinor"] }
+                ]
+            });
+            let (gen_res, eval) =
+                generate_eval_candidate_for_spec(&rt, &state, &binding, None, "F22 Cloud", spec);
+            let mut rows = seven_row_fixture_rows();
+            rows[0].note = "SECRET_UNALLOWED_NOTE_FIELD_CANARY".to_owned();
+            let app = studio_install_package_with_apps_dir(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioInstallPackageRequest {
+                    operation_id: "op-f22-sub-inst".to_owned(),
+                    request_hash: String::new(),
+                    package_path: None,
+                    display_name: Some("F22 Cloud App".to_owned()),
+                    install_id: None,
+                    candidate_id: Some(gen_res.candidate_id),
+                    candidate_path: None,
+                    expected_candidate_digest: Some(gen_res.release_digest.clone()),
+                    verdict_path: Some(eval.verdict_path),
+                    update_mode: false,
+                    expected_base_digest: None,
+                    import_initial_rows: Some(rows),
+                    import_batch_id: Some("batch-f22-sub".to_owned()),
+                    approve: Some(true),
+                },
+                Some(&apps_dir),
+            )
+            .unwrap()
+            .installed_app
+            .unwrap();
+
+            // Save SEPARATE builder vs inapp keys (openai-compat with destinationLabel "MockCloud")
+            studio_keychain_set_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioKeychainSetRequest {
+                    scope: KeychainScope::Builder,
+                    provider: "openai-compatible".to_owned(),
+                    destination_label: Some("MockCloud".to_owned()),
+                    secret: "sk-BUILDER-DO-NOT-USE-9999".to_owned(),
+                },
+            )
+            .unwrap();
+            studio_keychain_set_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioKeychainSetRequest {
+                    scope: KeychainScope::Inapp,
+                    provider: "openai-compatible".to_owned(),
+                    destination_label: Some("MockCloud".to_owned()),
+                    secret: "sk-INAPP-ONLY-KEY-7777".to_owned(),
+                },
+            )
+            .unwrap();
+
+            let (mock_ep, mock_hits, mock_bodies, mock_h) =
+                spawn_local_http_mock("openai", "sk-INAPP-ONLY-KEY-7777");
+            studio_set_in_app_ai_config_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioSetInAppAiConfigRequest {
+                    install_id: Some(app.install_id.clone()),
+                    provider: "openai-compatible".to_owned(),
+                    model: Some("gpt-4o-mini".to_owned()),
+                    endpoint: Some(mock_ep.clone()),
+                    destination_label: Some("MockCloud".to_owned()),
+                },
+            )
+            .unwrap();
+
+            let guest_label = format!("guest-{}", app.install_id);
+            let guest_origin = format!("antropic-app://{}.localhost", app.install_id);
+            state
+                .broker
+                .open_window_session(
+                    &guest_label,
+                    Some(WindowRole::Guest),
+                    Some(&app.install_id),
+                    Some(&guest_origin),
+                )
+                .unwrap();
+            let guest_binding = WindowBinding {
+                label: guest_label,
+                role: WindowRole::Guest,
+                install_id: app.install_id.clone(),
+                origin: guest_origin.clone(),
+                webkit_store_id: [0x09; 16],
+                webkit_store_u64: 9,
+                asset_source: Arc::new(GuestAssetSource::EmbeddedFallback {
+                    title: "Guest".to_owned(),
+                    spec_json: crate::assets::DEFAULT_SPEC_JSON.to_owned(),
+                }),
+                preview_db: None,
+                active_digest: Some(app.active_digest.clone()),
+            };
+
+            // 1. Cancel dialog sends 0 HTTP calls and records CANCELED receipt
+            let cancel_err = rt
+                .block_on(guest_ai_suggest_core(
+                    &state,
+                    &guest_binding,
+                    &guest_origin,
+                    r#"{"purpose":"review-anomaly","rowIds":["R01"]}"#,
+                    |_| false,
+                ))
+                .unwrap_err();
+            assert!(cancel_err.contains("USER_DENIED") || cancel_err.contains("UserDenied"));
+            assert_eq!(mock_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+            // 2. Local-only policy blocks cloud route with 0 HTTP hits
+            studio_set_local_only_policy_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioSetLocalOnlyRequest { enabled: true },
+            )
+            .unwrap();
+            let lo_err = rt
+                .block_on(guest_ai_suggest_core(
+                    &state,
+                    &guest_binding,
+                    &guest_origin,
+                    r#"{"purpose":"review-anomaly","rowIds":["R01"]}"#,
+                    |_| true,
+                ))
+                .unwrap_err();
+            assert!(lo_err.contains("OFFLINE") || lo_err.contains("Offline"));
+            assert_eq!(mock_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+            studio_set_local_only_policy_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioSetLocalOnlyRequest { enabled: false },
+            )
+            .unwrap();
+
+            // 3. Approved Send Once sends 1 HTTP call with INAPP key, excludes unallowed 'note' field, and leaves DB rev=0
+            let ok_res = rt
+                .block_on(guest_ai_suggest_core(
+                    &state,
+                    &guest_binding,
+                    &guest_origin,
+                    r#"{"purpose":"review-anomaly","rowIds":["R01"]}"#,
+                    |prompt| {
+                        assert_eq!(prompt.allowed_fields, vec!["category", "amountMinor"]);
+                        true
+                    },
+                ))
+                .unwrap();
+            assert_eq!(ok_res.route, AiRoute::Cloud);
+            assert!(ok_res.suggestion.contains("Cloud suggestion"));
+            assert_eq!(mock_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+            let _ = mock_h.join();
+
+            let sent = mock_bodies.lock().unwrap().join("\n");
+            assert!(sent.contains("sk-INAPP-ONLY-KEY-7777"));
+            assert!(!sent.contains("sk-BUILDER-DO-NOT-USE-9999"));
+            assert!(sent.contains("Parts"));
+            assert!(!sent.contains("SECRET_UNALLOWED_NOTE_FIELD_CANARY"));
+
+            // app.sqlite row R01 revision MUST remain 0 until explicit Accept Suggestion (records.update)
+            let db = state.broker.open_app_db(&app.install_id).unwrap();
+            assert_eq!(db.get_record("R01").unwrap().unwrap().revision, 0);
+            return;
+        }
+
+        // Parent test: covers offline, preview, off, unreachable ollama, reachable ollama, and spawns isolated vault subprocess for cloud consent
+        let tmp = TmpRoot::new("m5_f22_guest_ai");
+        let dr_path = tmp.0.join("data_root");
+        let apps_dir = tmp.0.join("Applications");
+        fs::create_dir_all(&apps_dir).unwrap();
+        let state = Arc::new(HostState::open(Some(&dr_path), HostMode::Studio, false).unwrap());
+        let binding = studio_binding_for(&state, "studio", "tauri://localhost");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let spec = json!({
+            "specVersion": 1,
+            "archetype": "review-table",
+            "entity": "records",
+            "fields": [
+                { "id": "category", "type": "text" },
+                { "id": "amountMinor", "type": "money", "currency": "USD", "scale": 2 },
+                { "id": "status", "type": "enum", "values": ["new", "approved", "hold"] },
+                { "id": "note", "type": "text", "editable": true }
+            ],
+            "views": [{
+                "id": "ledger",
+                "component": "ReviewTable",
+                "columns": ["category", "amountMinor", "status", "note"],
+                "filter": { "field": "category", "operator": "equals", "optional": true },
+                "footer": { "aggregate": "sum", "field": "amountMinor", "scope": "all" }
+            }],
+            "actions": [
+                { "id": "save-review", "kind": "update", "fields": ["status", "note"] },
+                { "id": "ai-review", "kind": "ai.suggest", "purpose": "review-anomaly", "fields": ["category", "amountMinor", "note"] }
+            ]
+        });
+        let (gen_res, eval) =
+            generate_eval_candidate_for_spec(&rt, &state, &binding, None, "F22 Guest AI", spec);
+        let app = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-f22-install".to_owned(),
+                request_hash: String::new(),
+                package_path: None,
+                display_name: Some("F22 Guest App".to_owned()),
+                install_id: None,
+                candidate_id: Some(gen_res.candidate_id),
+                candidate_path: None,
+                expected_candidate_digest: Some(gen_res.release_digest),
+                verdict_path: Some(eval.verdict_path),
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: Some(seven_row_fixture_rows()),
+                import_batch_id: Some("batch-f22".to_owned()),
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap()
+        .installed_app
+        .unwrap();
+
+        let guest_label = format!("guest-{}", app.install_id);
+        let guest_origin = format!("antropic-app://{}.localhost", app.install_id);
+        state
+            .broker
+            .open_window_session(
+                &guest_label,
+                Some(WindowRole::Guest),
+                Some(&app.install_id),
+                Some(&guest_origin),
+            )
+            .unwrap();
+        let guest_binding = WindowBinding {
+            label: guest_label,
+            role: WindowRole::Guest,
+            install_id: app.install_id.clone(),
+            origin: guest_origin.clone(),
+            webkit_store_id: [0x03; 16],
+            webkit_store_u64: 3,
+            asset_source: Arc::new(GuestAssetSource::EmbeddedFallback {
+                title: "Guest".to_owned(),
+                spec_json: crate::assets::DEFAULT_SPEC_JSON.to_owned(),
+            }),
+            preview_db: None,
+            active_digest: Some(app.active_digest.clone()),
+        };
+
+        // 1. Offline mode fails closed while manual records_update still works
+        let offline_state = HostState::open(Some(&dr_path), HostMode::Studio, true).unwrap();
+        let off_err = rt
+            .block_on(guest_ai_suggest_core(
+                &offline_state,
+                &guest_binding,
+                &guest_origin,
+                r#"{"purpose":"review-anomaly","rowIds":["R01"]}"#,
+                |_| true,
+            ))
+            .unwrap_err();
+        assert!(off_err.contains("OFFLINE") || off_err.contains("Offline"));
+        let manual_ok = offline_state
+            .broker
+            .records_update(
+                &app.install_id,
+                &RecordsUpdateRequest {
+                    id: "R01".to_owned(),
+                    expected_revision: 0,
+                    patch: antropic_contract::ReviewPatch {
+                        status: Some(Status::Approved),
+                        note: None,
+                    },
+                    operation_id: "op-manual-offline".to_owned(),
+                },
+                Some(&guest_binding.label),
+                Some(&guest_origin),
+            )
+            .unwrap();
+        assert_eq!(manual_ok.revision, 1);
+
+        // 2. Preview role fails closed
+        let preview_binding = WindowBinding {
+            label: "preview-main".to_owned(),
+            role: WindowRole::Preview,
+            install_id: app.install_id.clone(),
+            origin: "antropic-app://preview.localhost".to_owned(),
+            webkit_store_id: [0x04; 16],
+            webkit_store_u64: 4,
+            asset_source: guest_binding.asset_source.clone(),
+            preview_db: None,
+            active_digest: None,
+        };
+        let prev_err = rt
+            .block_on(guest_ai_suggest_core(
+                &state,
+                &preview_binding,
+                "antropic-app://preview.localhost",
+                r#"{"purpose":"review-anomaly","rowIds":["R01"]}"#,
+                |_| true,
+            ))
+            .unwrap_err();
+        assert!(prev_err.contains("OFFLINE") || prev_err.contains("Offline"));
+
+        // 3. In-App AI = off -> ModelMissing
+        let disabled_err = rt
+            .block_on(guest_ai_suggest_core(
+                &state,
+                &guest_binding,
+                &guest_origin,
+                r#"{"purpose":"review-anomaly","rowIds":["R01"]}"#,
+                |_| true,
+            ))
+            .unwrap_err();
+        assert!(disabled_err.contains("MODEL_MISSING") || disabled_err.contains("ModelMissing"));
+
+        // 4. Studio cancel receipt persisted without network calls
+        let studio_cancel = rt
+            .block_on(studio_in_app_ai_suggest_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioInAppAiSuggestRequest {
+                    install_id: app.install_id.clone(),
+                    row_ids: vec!["R01".to_owned()],
+                    action: "cancel".to_owned(),
+                    provider: Some("openai".to_owned()),
+                    model: None,
+                    endpoint: None,
+                    destination_label: Some("OpenAI".to_owned()),
+                    ai_offline_simulated: false,
+                },
+            ))
+            .unwrap();
+        assert!(studio_cancel.canceled);
+        assert_eq!(
+            studio_cancel.receipt.as_ref().map(|r| r.outcome.as_str()),
+            Some("CANCELED")
+        );
+
+        // 5. Local Ollama unreachable port -> explicit failure, zero cloud fallback
+        studio_set_in_app_ai_config_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioSetInAppAiConfigRequest {
+                install_id: Some(app.install_id.clone()),
+                provider: "ollama".to_owned(),
+                model: Some("qwen2.5-coder:3b".to_owned()),
+                endpoint: Some("http://127.0.0.1:9".to_owned()),
+                destination_label: Some("Local Ollama".to_owned()),
+            },
+        )
+        .unwrap();
+        assert!(
+            rt.block_on(guest_ai_suggest_core(
+                &state,
+                &guest_binding,
+                &guest_origin,
+                r#"{"purpose":"review-anomaly","rowIds":["R01"]}"#,
+                |_| true,
+            ))
+            .is_err()
+        );
+
+        // 6. Reachable loopback Ollama mock -> returns AiRoute::Local via model_router
+        let (ollama_ep, ollama_hits, _ol_bodies, ol_h) = spawn_local_http_mock("ollama", "");
+        studio_set_in_app_ai_config_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioSetInAppAiConfigRequest {
+                install_id: Some(app.install_id.clone()),
+                provider: "ollama".to_owned(),
+                model: Some("qwen2.5-coder:3b".to_owned()),
+                endpoint: Some(ollama_ep),
+                destination_label: Some("Local Ollama".to_owned()),
+            },
+        )
+        .unwrap();
+        let ol_res = rt
+            .block_on(guest_ai_suggest_core(
+                &state,
+                &guest_binding,
+                &guest_origin,
+                r#"{"purpose":"review-anomaly","rowIds":["R06"]}"#,
+                |_| panic!("local route must not invoke cloud consent"),
+            ))
+            .unwrap();
+        assert_eq!(ol_res.route, AiRoute::Local);
+        assert!(ol_res.suggestion.contains("Ollama suggestion"));
+        assert_eq!(ollama_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let _ = ol_h.join();
+
+        // 7. Subprocess with isolated ANTROPIC_VAULT_FILE tests cloud Keychain scope + consent + cancel + field scope
+        let vault_file = tmp.0.join("isolated-vault.json");
+        let exe = std::env::current_exe().unwrap();
+        let sub = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "commands::tests::m5_f22_guest_ai_suggest_routing_consent_cancel_and_field_scope",
+                "--nocapture",
+            ])
+            .env("ANTROPIC_F22_SUBPROC_PHASE", "cloud_consent")
+            .env("ANTROPIC_VAULT_FILE", &vault_file)
+            .output()
+            .unwrap();
+        assert!(
+            sub.status.success(),
+            "cloud_consent subproc failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&sub.stdout),
+            String::from_utf8_lossy(&sub.stderr)
         );
     }
 }

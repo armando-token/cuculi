@@ -90,6 +90,10 @@ pub struct InstalledAppRecordDto {
     pub publisher_key_id: String,
     pub version: String,
     pub active_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_digest: Option<String>,
+    #[serde(default)]
+    pub mutation_watermark: i64,
     pub capabilities: Vec<String>,
     pub installed_at: String,
     pub pinned: bool,
@@ -166,6 +170,16 @@ pub struct StudioBootstrapRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct InAppAiConfigDto {
+    pub provider: String,
+    pub model: String,
+    pub endpoint: String,
+    pub destination_label: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StudioBootstrapDto {
     pub ok: bool,
     pub schema_version: u32,
@@ -174,10 +188,14 @@ pub struct StudioBootstrapDto {
     pub strict_local_only: bool,
     pub active_installed_id: Option<String>,
     pub installed_apps: Vec<InstalledAppRecordDto>,
+    #[serde(default)]
+    pub retained_uninstalled_apps: Vec<InstalledAppRecordDto>,
     pub active_install_history: Vec<VersionHistoryEntryDto>,
     pub grants: Vec<StudioGrantDto>,
     pub recent_receipts: Vec<PrivacyReceiptDto>,
     pub keychain: KeychainVaultStatusDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_app_ai_config: Option<InAppAiConfigDto>,
     pub legacy_launch_entries: Vec<LegacyLauncherEntryDto>,
 }
 
@@ -596,4 +614,337 @@ pub struct StudioEvaluateCandidateResult {
     pub failure_summary: Option<String>,
     pub verdict_path: String,
     pub webview_verified: bool,
+}
+
+// --- M5 Package E DTOs (F18–F22) ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioUpdateInstalledAppRequest {
+    pub operation_id: String,
+    #[serde(default)]
+    pub request_hash: String,
+    pub install_id: String,
+    pub expected_base_digest: String,
+    #[serde(default)]
+    pub candidate_id: Option<String>,
+    #[serde(default)]
+    pub package_path: Option<String>,
+    #[serde(default)]
+    pub expected_candidate_digest: Option<String>,
+    #[serde(default)]
+    pub verdict_path: Option<String>,
+    #[serde(default)]
+    pub approve: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioUpdateInstalledAppResult {
+    pub ok: bool,
+    pub status: StudioOpStatus,
+    pub operation_id: String,
+    pub request_hash: String,
+    pub install_id: String,
+    pub old_digest: String,
+    pub new_digest: String,
+    pub version: String,
+    pub record_count: u64,
+    pub mutation_watermark: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_app: Option<InstalledAppRecordDto>,
+    #[serde(default)]
+    pub active_install_history: Vec<VersionHistoryEntryDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refreshed_state_on_conflict: Option<InstalledAppRecordDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<StudioCommandErrorDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioRollbackInstalledAppRequest {
+    pub install_id: String,
+    #[serde(default)]
+    pub to_digest: Option<String>,
+    #[serde(default = "default_true")]
+    pub pin_target: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioRollbackInstalledAppResult {
+    pub ok: bool,
+    pub status: StudioOpStatus,
+    pub install_id: String,
+    pub active_version: String,
+    pub active_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_digest: Option<String>,
+    pub preserved_records_count: u64,
+    pub mutation_watermark: i64,
+    pub grant_epoch: u64,
+    pub pinned: bool,
+    pub summary: String,
+    pub guest_relaunch_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<StudioCommandErrorDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioListBackupsRequest {
+    pub install_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupEntryDto {
+    pub checkpoint_path: String,
+    pub checkpoint_name: String,
+    pub sha256: String,
+    pub watermark_seq: i64,
+    pub row_count: u64,
+    pub totals_by_currency: BTreeMap<String, String>,
+    pub created_at: String,
+    pub later_writes_at_risk: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioListBackupsResult {
+    pub ok: bool,
+    pub install_id: String,
+    pub live_row_count: u64,
+    pub live_mutation_watermark: i64,
+    pub backups: Vec<BackupEntryDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<StudioCommandErrorDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioRestoreDataBackupRequest {
+    pub install_id: String,
+    pub checkpoint_path: String,
+    pub confirm: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioRestoreDataBackupResult {
+    pub ok: bool,
+    pub status: StudioOpStatus,
+    pub canceled: bool,
+    pub install_id: String,
+    pub rescue_checkpoint_id: String,
+    pub rescue_backup_path: String,
+    pub restored_from: String,
+    pub row_count: u64,
+    pub watermark_seq: i64,
+    pub totals_by_currency: BTreeMap<String, String>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<StudioCommandErrorDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioPinVersionRequest {
+    pub install_id: String,
+    pub digest: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    pub pinned: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioPinVersionResult {
+    pub ok: bool,
+    pub status: StudioOpStatus,
+    pub install_id: String,
+    pub digest: String,
+    pub pinned: bool,
+    pub active_install_history: Vec<VersionHistoryEntryDto>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<StudioCommandErrorDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioUninstallAppRequest {
+    pub install_id: String,
+    pub keep_data: bool,
+    pub confirm_delete_data: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioUninstallAppResult {
+    pub ok: bool,
+    pub status: StudioOpStatus,
+    pub install_id: String,
+    pub data_retained: bool,
+    pub data_deleted: bool,
+    pub launcher_removed: bool,
+    pub stopped_guest_pid: Option<u32>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<StudioCommandErrorDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioExportPackageRequest {
+    pub install_id: String,
+    #[serde(default)]
+    pub output_path: Option<String>,
+    #[serde(default)]
+    pub include_src: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioExportPackageResult {
+    pub ok: bool,
+    pub status: StudioOpStatus,
+    pub canceled: bool,
+    pub install_id: String,
+    pub out_path: String,
+    pub release_digest: String,
+    pub archive_sha256: String,
+    pub selected_rows_count: u64,
+    pub canary_clean: bool,
+    pub file_count: usize,
+    pub members: Vec<String>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<StudioCommandErrorDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioExportRecordsCsvRequest {
+    pub install_id: String,
+    #[serde(default)]
+    pub output_path: Option<String>,
+    #[serde(default)]
+    pub filter_field: Option<String>,
+    #[serde(default)]
+    pub filter_value: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioExportRecordsCsvResult {
+    pub ok: bool,
+    pub status: StudioOpStatus,
+    pub canceled: bool,
+    pub install_id: String,
+    pub out_path: String,
+    pub written: u64,
+    pub file_sha256: String,
+    pub formula_neutralized: bool,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<StudioCommandErrorDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioExportSourceRequest {
+    pub install_id: String,
+    #[serde(default)]
+    pub output_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioExportSourceResult {
+    pub ok: bool,
+    pub status: StudioOpStatus,
+    pub canceled: bool,
+    pub install_id: String,
+    pub out_dir: String,
+    pub canary_clean: bool,
+    pub file_count: usize,
+    pub lockfile_sha256: String,
+    pub files: Vec<String>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<StudioCommandErrorDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioSetInAppAiConfigRequest {
+    #[serde(default)]
+    pub install_id: Option<String>,
+    pub provider: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub destination_label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioSetInAppAiConfigResult {
+    pub ok: bool,
+    pub status: StudioOpStatus,
+    pub config: InAppAiConfigDto,
+    pub keychain: KeychainVaultStatusDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<StudioCommandErrorDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioInAppAiSuggestRequest {
+    pub install_id: String,
+    pub row_ids: Vec<String>,
+    pub action: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub destination_label: Option<String>,
+    #[serde(default)]
+    pub ai_offline_simulated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioInAppAiSuggestResult {
+    pub ok: bool,
+    pub status: StudioOpStatus,
+    pub canceled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<PrivacyReceiptDto>,
+    pub settled_micro_usd: i64,
+    pub daily_tokens_used: i64,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<StudioCommandErrorDto>,
 }

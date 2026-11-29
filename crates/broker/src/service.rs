@@ -113,6 +113,10 @@ impl BrokerService {
         self.vault.as_ref()
     }
 
+    pub fn cancel_reg(&self) -> &CancellationRegistry {
+        &self.cancel_reg
+    }
+
     pub fn open_app_db(&self, install_id: &str) -> Result<AppDatabase, BrokerError> {
         AppDatabase::open(&self.data_root, install_id).map_err(BrokerError::from)
     }

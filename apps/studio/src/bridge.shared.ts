@@ -21,16 +21,35 @@ import type {
   StudioErrorCategory,
   StudioEvaluateCandidateRequest,
   StudioEvaluateCandidateResult,
+  StudioExportPackageRequest,
+  StudioExportPackageResult,
+  StudioExportRecordsCsvRequest,
+  StudioExportRecordsCsvResult,
+  StudioExportSourceRequest,
+  StudioExportSourceResult,
   StudioGenerateOrEditRequest,
   StudioGenerateOrEditResult,
   StudioJobStatusRequest,
   StudioJobStatusResult,
+  StudioListBackupsResult,
   StudioListInstalledRecordsRequest,
   StudioListInstalledRecordsResult,
   StudioPersistentState,
+  StudioPinVersionRequest,
+  StudioPinVersionResult,
   StudioPrivacyPreviewRequest,
   StudioPrivacyPreviewResult,
   StudioRecreateLauncherResult,
+  StudioRestoreDataBackupRequest,
+  StudioRestoreDataBackupResult,
+  StudioRollbackInstalledAppRequest,
+  StudioRollbackInstalledAppResult,
+  StudioSetInAppAiConfigRequest,
+  StudioSetInAppAiConfigResult,
+  StudioUninstallAppRequest,
+  StudioUninstallAppResult,
+  StudioUpdateInstalledAppRequest,
+  StudioUpdateInstalledAppResult,
   TargetColumnRole,
 } from "./types.js";
 
@@ -515,8 +534,21 @@ export interface StudioBridge {
   }): Promise<InstallResult>;
   openInstalledApp(installId: string): Promise<OpenInstalledAppResult>;
   recreateLauncher(installId: string): Promise<StudioRecreateLauncherResult>;
+  updateInstalledApp(req: StudioUpdateInstalledAppRequest): Promise<StudioUpdateInstalledAppResult>;
+  rollbackInstalledApp(
+    req: StudioRollbackInstalledAppRequest,
+  ): Promise<StudioRollbackInstalledAppResult>;
+  listBackups(installId: string): Promise<StudioListBackupsResult>;
+  restoreDataBackup(req: StudioRestoreDataBackupRequest): Promise<StudioRestoreDataBackupResult>;
+  pinVersion(req: StudioPinVersionRequest): Promise<StudioPinVersionResult>;
+  uninstallApp(req: StudioUninstallAppRequest): Promise<StudioUninstallAppResult>;
+  exportPackage(req: StudioExportPackageRequest): Promise<StudioExportPackageResult>;
+  exportRecordsCsv(req: StudioExportRecordsCsvRequest): Promise<StudioExportRecordsCsvResult>;
+  exportSource(req: StudioExportSourceRequest): Promise<StudioExportSourceResult>;
+  setInAppAiConfig(req: StudioSetInAppAiConfigRequest): Promise<StudioSetInAppAiConfigResult>;
   runInAppAiSuggest(opts: {
     operationId?: string;
+    installId?: string;
     rowIds: string[];
     rows: readonly Row[];
     action: "send-once" | "use-local" | "cancel";
@@ -530,6 +562,8 @@ export interface StudioBridge {
     suggestion?: string;
     route?: "local" | "cloud";
     receipt?: PrivacyReceiptEntry;
+    settledMicroUsd?: number;
+    dailyTokensUsed?: number;
     message: string;
     category?: StudioErrorCategory;
   }>;

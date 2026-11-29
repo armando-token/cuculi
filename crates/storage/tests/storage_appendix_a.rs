@@ -569,7 +569,6 @@ fn registry_v1_migrates_to_v2_preserving_existing_rows() {
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(ver, antropic_storage::REGISTRY_SCHEMA_VERSION);
-    assert_eq!(ver, 5);
 
     let lease_count: i64 = con
         .query_row(
@@ -791,9 +790,76 @@ fn registry_v4_migrates_to_v5_with_launcher_path_idempotently() {
     let ver: u32 = con
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(ver, 5);
+    assert_eq!(ver, antropic_storage::REGISTRY_SCHEMA_VERSION);
     drop(registry);
-    let _reopened = RegistryDb::open(&data_root).expect("v5 reopen must succeed");
+    let _reopened = RegistryDb::open(&data_root).expect("v6 reopen must succeed");
+}
+
+#[test]
+fn registry_v5_migrates_to_v6_and_persists_in_app_ai_config() {
+    let td = TestDir::new("registry_v5_to_v6");
+    let data_root = DataRoot::resolve(Some(td.path())).unwrap();
+    data_root.ensure_layout().unwrap();
+    let db_path = data_root.registry_db_path();
+
+    {
+        let con = Connection::open(&db_path).unwrap();
+        con.execute_batch(
+            "
+            CREATE TABLE installs (
+                install_id TEXT PRIMARY KEY,
+                app_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                publisher_key_id TEXT NOT NULL,
+                active_digest TEXT,
+                previous_digest TEXT,
+                active_version TEXT,
+                data_family TEXT NOT NULL,
+                schema_min_read INTEGER NOT NULL DEFAULT 1,
+                schema_write_version INTEGER NOT NULL DEFAULT 1,
+                origin TEXT NOT NULL UNIQUE,
+                webkit_store_id INTEGER NOT NULL UNIQUE CHECK (webkit_store_id > 0),
+                install_state TEXT NOT NULL DEFAULT 'ACTIVE',
+                capabilities_json TEXT NOT NULL DEFAULT '[]',
+                spec_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                uninstalled_at TEXT,
+                launcher_path TEXT
+            ) STRICT;
+            PRAGMA user_version = 5;
+            ",
+        )
+        .unwrap();
+    }
+
+    let registry = RegistryDb::open(&data_root).expect("v5 must migrate cleanly to v6");
+    assert_eq!(registry.get_in_app_ai_config(None).unwrap(), None);
+
+    let saved = registry
+        .set_in_app_ai_config(
+            "*",
+            "ollama",
+            "qwen2.5-coder:3b",
+            "http://127.0.0.1:11434",
+            "Local Ollama",
+        )
+        .unwrap();
+    assert_eq!(saved.provider, "ollama");
+    assert_eq!(saved.model, "qwen2.5-coder:3b");
+
+    let fetched = registry
+        .get_in_app_ai_config(Some("some-install"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched.provider, "ollama");
+    assert_eq!(fetched.endpoint, "http://127.0.0.1:11434");
+
+    let con = Connection::open(&db_path).unwrap();
+    let ver: u32 = con
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ver, antropic_storage::REGISTRY_SCHEMA_VERSION);
 }
 
 #[test]

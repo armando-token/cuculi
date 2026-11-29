@@ -153,6 +153,17 @@ fn main() {
             antropic_desktop::commands::studio_generate_or_edit,
             antropic_desktop::commands::studio_job_status,
             antropic_desktop::commands::studio_evaluate_candidate,
+            antropic_desktop::commands::studio_update_installed_app,
+            antropic_desktop::commands::studio_rollback_installed_app,
+            antropic_desktop::commands::studio_list_backups,
+            antropic_desktop::commands::studio_restore_data_backup,
+            antropic_desktop::commands::studio_pin_version,
+            antropic_desktop::commands::studio_uninstall_app,
+            antropic_desktop::commands::studio_export_package,
+            antropic_desktop::commands::studio_export_records_csv,
+            antropic_desktop::commands::studio_export_source,
+            antropic_desktop::commands::studio_set_in_app_ai_config,
+            antropic_desktop::commands::studio_in_app_ai_suggest,
         ])
         .setup(move |app| {
             #[cfg(feature = "e2e")]

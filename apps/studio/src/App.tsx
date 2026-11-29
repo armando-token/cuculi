@@ -30,6 +30,7 @@ import {
 } from "./specs.js";
 import type {
   ActiveCandidateState,
+  BackupEntryDto,
   BuilderProvider,
   CandidateMode,
   DelimiterOption,
@@ -130,6 +131,9 @@ export function App() {
   const [activeCandidate, setActiveCandidate] = useState<ActiveCandidateState | null>(null);
   const [editingInstallId, setEditingInstallId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileUploadSeqRef = useRef<number>(0);
+  const latestDelimiterRef = useRef<DelimiterOption>(persistent.spreadsheetDraftMeta.delimiter);
+  latestDelimiterRef.current = persistent.spreadsheetDraftMeta.delimiter;
   const providerStatusSeqRef = useRef<number>(0);
   const prevProviderRouteRef = useRef<string | null>(null);
 
@@ -191,6 +195,31 @@ export function App() {
     "Ready. Rollback keeps all live records intact.",
   );
   const [keepDataOnUninstall, setKeepDataOnUninstall] = useState<boolean>(true);
+  const [retainedUninstalledApps, setRetainedUninstalledApps] = useState<InstalledAppRecord[]>([]);
+  const [pendingUpdateCandidate, setPendingUpdateCandidate] = useState<{
+    installId: string;
+    expectedBaseDigest: string;
+    nlPrompt: string;
+    candidateId: string;
+    candidatePackagePath: string;
+    releaseDigest: string;
+    specHash: string;
+    verdictPath: string;
+    spec: AppSpecV1;
+  } | null>(null);
+  const [updateConflictState, setUpdateConflictState] = useState<{
+    reason: "CAS_CONFLICT" | "SESSION_ACTIVE" | "LOCK_HELD";
+    message: string;
+  } | null>(null);
+  const [backupsList, setBackupsList] = useState<BackupEntryDto[]>([]);
+  const [pendingRestoreBackup, setPendingRestoreBackup] = useState<BackupEntryDto | null>(null);
+  const [pendingUninstallConfirm, setPendingUninstallConfirm] = useState<boolean>(false);
+  const [rollbackRelaunchPrompt, setRollbackRelaunchPrompt] = useState<boolean>(false);
+  const [lastAiTelemetry, setLastAiTelemetry] = useState<{
+    settledMicroUsd?: number;
+    dailyTokensUsed?: number;
+    route?: string;
+  } | null>(null);
 
   // Screen 8 Share & Export
   const [exportStatus, setExportStatus] = useState<string>(
@@ -267,6 +296,7 @@ export function App() {
         if (guardsRef.current.isStale({ slot: "bootstrap", startSeq })) return;
 
         setInstalledApps(dto.installedApps);
+        setRetainedUninstalledApps(dto.retainedUninstalledApps ?? []);
         const resolvedId =
           dto.activeInstalledId ?? dto.installedApps[0]?.installId ?? "";
         activeInstalledIdRef.current = resolvedId;
@@ -277,11 +307,43 @@ export function App() {
         if (dto.recentReceipts.length > 0) {
           setReceiptAuditLog(dto.recentReceipts);
         }
-        updatePersistent((prev) =>
-          prev.strictLocalOnly === dto.strictLocalOnly
-            ? prev
-            : { ...prev, strictLocalOnly: dto.strictLocalOnly },
-        );
+        const hostInAppProvider = dto.inAppAiConfig?.provider;
+        const validHostProvider: InAppProvider | undefined =
+          hostInAppProvider === "off" ||
+          hostInAppProvider === "ollama" ||
+          hostInAppProvider === "openai" ||
+          hostInAppProvider === "google"
+            ? hostInAppProvider
+            : undefined;
+        updatePersistent((prev) => {
+          const nextStrict = dto.strictLocalOnly;
+          const nextProvider = validHostProvider ?? prev.inAppProvider;
+          if (
+            prev.strictLocalOnly === nextStrict &&
+            prev.inAppProvider === nextProvider
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            strictLocalOnly: nextStrict,
+            inAppProvider: nextProvider,
+          };
+        });
+        if (resolvedId) {
+          void bridge
+            .listBackups(resolvedId)
+            .then((backupRes) => {
+              if (backupRes.ok && activeInstalledIdRef.current === resolvedId) {
+                setBackupsList(backupRes.backups);
+              }
+            })
+            .catch(() => {
+              // Non-fatal backup list failure; keep existing state.
+            });
+        } else {
+          setBackupsList([]);
+        }
 
         if (!dto.keychain.unlocked && dto.keychain.statusMessage) {
           setBuilderStatus(
@@ -575,6 +637,18 @@ export function App() {
         persistent.destinationLabel,
       );
       if (guardsRef.current.isStale({ slot: "keychain", startSeq: slot.seq })) return;
+      if (res.ok && bridge.mode === "tauri") {
+        try {
+          await bridge.setInAppAiConfig({
+            installId: activeInstalledIdRef.current || undefined,
+            provider: persistent.inAppProvider,
+            endpoint: persistent.builderEndpoint.trim() || undefined,
+            destinationLabel: persistent.destinationLabel.trim() || undefined,
+          });
+        } catch {
+          // Best-effort sync of in_app_ai_config after Keychain save.
+        }
+      }
       setInAppMessage(
         res.ok ? res.statusText : formatStudioCategoryBanner(res.category, res.statusText),
       );
@@ -654,15 +728,16 @@ export function App() {
   const handleFileUpload = async (ev: React.ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
     if (!file) return;
-    const startEpoch = guardsRef.current.bumpDraftEpoch();
+    const uploadSeq = ++fileUploadSeqRef.current;
+    guardsRef.current.bumpDraftEpoch();
     setActiveCandidate(null);
     setPrivacyPreview(null);
     try {
       const buf = await file.arrayBuffer();
-      if (guardsRef.current.draftEpoch !== startEpoch) return;
+      if (fileUploadSeqRef.current !== uploadSeq) return;
       const text = decodeUtf8Strict(new Uint8Array(buf));
       setRawCsvText(text);
-      applyParsedSpreadsheet(text, persistent.spreadsheetDraftMeta.delimiter, file.name);
+      applyParsedSpreadsheet(text, latestDelimiterRef.current, file.name);
     } catch (err) {
       clearSpreadsheetPreviewState();
       setSpreadsheetError(true);
@@ -673,6 +748,7 @@ export function App() {
   };
 
   const handleDelimiterChange = (nextDelim: DelimiterOption) => {
+    latestDelimiterRef.current = nextDelim;
     guardsRef.current.bumpDraftEpoch();
     setActiveCandidate(null);
     setPrivacyPreview(null);
@@ -976,6 +1052,7 @@ export function App() {
   };
 
   const handleDiscardPreview = () => {
+    fileUploadSeqRef.current += 1;
     guardsRef.current.bumpDraftEpoch();
     setActiveCandidate(null);
     setPrivacyPreview(null);
@@ -1007,7 +1084,68 @@ export function App() {
       }
       importBatchId = installBatchRef.current.batchId;
     }
+    const targetUpdateApp =
+      (editingInstallId
+        ? installedApps.find((a) => a.installId === editingInstallId)
+        : undefined) ?? activeInstalledApp;
+    const isUpdateViaHost =
+      bridge.mode === "tauri" &&
+      (urlFlags.updateMode || Boolean(editingInstallId)) &&
+      Boolean(targetUpdateApp) &&
+      Boolean(activeCandidate) &&
+      urlFlags.candidateMode !== "tampered_digest_after_verdict";
     try {
+      if (isUpdateViaHost && targetUpdateApp && activeCandidate) {
+        const updateRes = await bridge.updateInstalledApp({
+          operationId: slot.operationId,
+          installId: targetUpdateApp.installId,
+          expectedBaseDigest: targetUpdateApp.activeDigest,
+          candidateId: activeCandidate.candidateId,
+          packagePath: activeCandidate.candidatePackagePath,
+          expectedCandidateDigest: activeCandidate.releaseDigest,
+          verdictPath: activeCandidate.evaluationReport?.verdictPath,
+          approve: true,
+        });
+        if (
+          guardsRef.current.isStale({
+            slot: "install",
+            startSeq: slot.seq,
+            operationId: slot.operationId,
+            startDraftEpoch,
+          })
+        ) {
+          return;
+        }
+        if (!updateRes.ok || !updateRes.installedApp) {
+          setInstallStatus({
+            kind: "error",
+            category: updateRes.error?.category ?? "Compatibility",
+            message: updateRes.error?.message ?? "Update failed.",
+          });
+          return;
+        }
+        const updatedApp = updateRes.installedApp;
+        setInstalledApps((prev) => [
+          ...prev.filter((a) => a.installId !== updatedApp.installId),
+          updatedApp,
+        ]);
+        activeInstalledIdRef.current = updatedApp.installId;
+        setActiveInstalledId(updatedApp.installId);
+        setEditingInstallId(null);
+        setHasFreshInstall(true);
+        setOfferLauncherRepair(Boolean(updatedApp.launcherRepairPending));
+        setOpenVerificationSummary(null);
+        setInstallStatus({
+          kind: "info",
+          message: `Updated ${updatedApp.displayName} to v${updateRes.version} (${updateRes.newDigest.slice(0, 14)}…, watermark ${updateRes.mutationWatermark}); ${updateRes.recordCount} records preserved.`,
+        });
+        await hydrateFromHost(updatedApp.installId);
+        return;
+      }
+
+      const retainedTarget = editingInstallId
+        ? retainedUninstalledApps.find((a) => a.installId === editingInstallId)
+        : undefined;
       const res = await bridge.installPackage({
         operationId: slot.operationId,
         displayName: installNameInput,
@@ -1017,7 +1155,7 @@ export function App() {
         recordCount: shouldImportPreviewRows ? draftPreviewRows.length : 0,
         installId: urlFlags.updateMode
           ? activeInstalledApp?.installId
-          : activeCandidate?.installId,
+          : retainedTarget?.installId ?? activeCandidate?.installId,
         candidateId: activeCandidate?.candidateId,
         ...(activeCandidate?.candidateId
           ? {}
@@ -1170,6 +1308,7 @@ export function App() {
     try {
       const res = await bridge.runInAppAiSuggest({
         operationId: slot.operationId,
+        installId: activeInstalledApp?.installId,
         rowIds: [selectedAiRowId],
         rows: installedRows,
         action,
@@ -1192,6 +1331,16 @@ export function App() {
       if (res.receipt) {
         setReceiptAuditLog((prev) => [res.receipt!, ...prev]);
       }
+      if (
+        typeof res.settledMicroUsd === "number" ||
+        typeof res.dailyTokensUsed === "number"
+      ) {
+        setLastAiTelemetry({
+          settledMicroUsd: res.settledMicroUsd,
+          dailyTokensUsed: res.dailyTokensUsed,
+          route: action === "use-local" ? "local" : action === "cancel" ? "canceled" : persistent.inAppProvider,
+        });
+      }
       setAiDispatchStatus(
         res.ok ? res.message : formatStudioCategoryBanner(res.category, res.message),
       );
@@ -1210,154 +1359,521 @@ export function App() {
   // --- Screen 7 Handlers ---
   const liveRecordCount = activeInstalledApp?.recordCount ?? installedTotalCount;
 
+  const handleEditInDraftPreview = () => {
+    if (!activeInstalledApp) {
+      setRecoveryStatus("No installed app selected.");
+      return;
+    }
+    setDraftSpec(activeInstalledSpec);
+    setInstallNameInput(activeInstalledApp.displayName);
+    setEditingInstallId(activeInstalledApp.installId);
+    setActiveCandidate(null);
+    setDraftPreviewStatus(
+      `Editing ${activeInstalledApp.displayName} v${activeInstalledApp.version} in isolated draft preview; live app.sqlite is untouched.`,
+    );
+    navigateTo("draft-preview");
+  };
+
   const handleApplyNlUpdate = async () => {
     if (!activeInstalledApp) {
       setRecoveryStatus("No installed app selected.");
       return;
     }
-    if (bridge.mode === "tauri") {
-      const slot = beginSlot("generate", true);
-      if (!slot) return;
-      try {
-        const editFields = activeInstalledSpec.fields.map((f) => ({
-          name: f.id,
-          role: f.id,
-          inferredType: f.type,
-        }));
-        const preview = await bridge.previewPrivacyDisclosure({
-          goal: nlEditPrompt,
-          provider: persistent.builderProvider,
-          ...(persistent.builderEndpoint.trim()
-            ? { endpoint: persistent.builderEndpoint.trim() }
-            : {}),
-          ...(persistent.destinationLabel.trim()
-            ? { destinationLabel: persistent.destinationLabel.trim() }
-            : {}),
-          installId: activeInstalledApp.installId,
-          purpose: "builder-edit",
-          fields: editFields,
-        });
-        const genRes = await bridge.generateOrEditAppSpec({
-          receiptId: preview.receiptId,
-          payloadDigest: preview.payloadDigest,
-          goal: nlEditPrompt,
-          provider: persistent.builderProvider,
-          ...(persistent.builderEndpoint.trim()
-            ? { endpoint: persistent.builderEndpoint.trim() }
-            : {}),
-          ...(persistent.destinationLabel.trim()
-            ? { destinationLabel: persistent.destinationLabel.trim() }
-            : {}),
-          installId: activeInstalledApp.installId,
-          appName: activeInstalledApp.displayName,
-          fields: editFields,
+    const slot = beginSlot("update", true);
+    if (!slot) return;
+    try {
+      if (bridge.mode === "tauri") {
+        let candidate =
+          pendingUpdateCandidate &&
+          pendingUpdateCandidate.installId === activeInstalledApp.installId &&
+          pendingUpdateCandidate.expectedBaseDigest === activeInstalledApp.activeDigest &&
+          pendingUpdateCandidate.nlPrompt === nlEditPrompt
+            ? pendingUpdateCandidate
+            : null;
+
+        if (!candidate) {
+          const editFields = activeInstalledSpec.fields.map((f) => ({
+            name: f.id,
+            role: f.id,
+            inferredType: f.type,
+          }));
+          const preview = await bridge.previewPrivacyDisclosure({
+            goal: nlEditPrompt,
+            provider: persistent.builderProvider,
+            ...(persistent.builderEndpoint.trim()
+              ? { endpoint: persistent.builderEndpoint.trim() }
+              : {}),
+            ...(persistent.destinationLabel.trim()
+              ? { destinationLabel: persistent.destinationLabel.trim() }
+              : {}),
+            installId: activeInstalledApp.installId,
+            purpose: "builder-edit",
+            fields: editFields,
+          });
+          const genRes = await bridge.generateOrEditAppSpec({
+            receiptId: preview.receiptId,
+            payloadDigest: preview.payloadDigest,
+            goal: nlEditPrompt,
+            provider: persistent.builderProvider,
+            ...(persistent.builderEndpoint.trim()
+              ? { endpoint: persistent.builderEndpoint.trim() }
+              : {}),
+            ...(persistent.destinationLabel.trim()
+              ? { destinationLabel: persistent.destinationLabel.trim() }
+              : {}),
+            installId: activeInstalledApp.installId,
+            appName: activeInstalledApp.displayName,
+            fields: editFields,
+            operationId: slot.operationId,
+          });
+          const nextSpec = validateAppSpec(genRes.spec);
+          const evalRes = await bridge.evaluateCandidate({
+            candidateId: genRes.candidateId,
+            candidatePackagePath: genRes.candidatePackagePath,
+            installId: activeInstalledApp.installId,
+            expectedColumns: nextSpec.views[0]?.columns,
+            expectedFilterField: nextSpec.views[0]?.filter?.field,
+            expectedFooterScope: nextSpec.views[0]?.footer?.scope,
+            expectedSpecHash: genRes.specHash,
+          });
+          if (!evalRes.accepted) {
+            setRecoveryStatus(
+              `Update blocked by behavioral evaluator (${evalRes.summary}); previous version v${activeInstalledApp.version} untouched.`,
+            );
+            return;
+          }
+          candidate = {
+            installId: activeInstalledApp.installId,
+            expectedBaseDigest: activeInstalledApp.activeDigest,
+            nlPrompt: nlEditPrompt,
+            candidateId: genRes.candidateId,
+            candidatePackagePath: genRes.candidatePackagePath,
+            releaseDigest: genRes.releaseDigest,
+            specHash: genRes.specHash,
+            verdictPath: evalRes.verdictPath,
+            spec: nextSpec,
+          };
+          setPendingUpdateCandidate(candidate);
+        }
+
+        const updateRes = await bridge.updateInstalledApp({
           operationId: slot.operationId,
-        });
-        const nextSpec = validateAppSpec(genRes.spec);
-        const evalRes = await bridge.evaluateCandidate({
-          candidateId: genRes.candidateId,
-          candidatePackagePath: genRes.candidatePackagePath,
           installId: activeInstalledApp.installId,
-          expectedColumns: nextSpec.views[0]?.columns,
-          expectedFilterField: nextSpec.views[0]?.filter?.field,
-          expectedFooterScope: nextSpec.views[0]?.footer?.scope,
-          expectedSpecHash: genRes.specHash,
+          expectedBaseDigest: candidate.expectedBaseDigest,
+          candidateId: candidate.candidateId,
+          packagePath: candidate.candidatePackagePath,
+          expectedCandidateDigest: candidate.releaseDigest,
+          verdictPath: candidate.verdictPath,
+          approve: true,
         });
-        if (!evalRes.accepted) {
-          setRecoveryStatus(
-            `Update blocked by behavioral evaluator (${evalRes.summary}); previous version v${activeInstalledApp.version} untouched.`,
-          );
-          return;
-        }
-        const instRes = await bridge.installPackage({
-          operationId: createUuidLike(),
-          displayName: activeInstalledApp.displayName,
-          spec: validateAppSpec(genRes.spec),
-          candidateMode: urlFlags.candidateMode,
-          updateMode: true,
-          recordCount: liveRecordCount,
-          installId: activeInstalledApp.installId,
-          candidateId: genRes.candidateId,
-          packagePath: genRes.candidatePackagePath,
-          candidatePath: genRes.candidatePackagePath,
-          expectedCandidateDigest: genRes.releaseDigest,
-          verdictPath: evalRes.verdictPath,
-          expectedBaseDigest: activeInstalledApp.activeDigest,
-        });
-        if (!instRes.ok) {
+        if (!updateRes.ok) {
+          const reason = updateRes.error?.reason;
           const cat: StudioErrorCategory | undefined =
-            instRes.category === "Disk Capacity" ? "DiskCapacity" : instRes.category;
-          setRecoveryStatus(formatStudioCategoryBanner(cat, instRes.message));
+            updateRes.error?.category ?? "Compatibility";
+          const msg = updateRes.error?.message ?? "Update failed.";
+          if (reason === "CAS_CONFLICT") {
+            setPendingUpdateCandidate(null);
+            setUpdateConflictState({ reason: "CAS_CONFLICT", message: msg });
+            setRecoveryStatus(formatStudioCategoryBanner(cat, msg));
+            await hydrateFromHost(activeInstalledApp.installId);
+          } else if (reason === "SESSION_ACTIVE" || reason === "LOCK_HELD") {
+            setUpdateConflictState({ reason, message: msg });
+            setRecoveryStatus(formatStudioCategoryBanner(cat, msg));
+          } else {
+            setUpdateConflictState(null);
+            setRecoveryStatus(formatStudioCategoryBanner(cat, msg));
+          }
           return;
         }
+
+        setPendingUpdateCandidate(null);
+        setUpdateConflictState(null);
         await hydrateFromHost(activeInstalledApp.installId);
         setRecoveryStatus(
-          `Applied verified update (${genRes.releaseDigest.slice(0, 16)}…); all ${liveRecordCount} records preserved.`,
+          `Applied verified update v${updateRes.version} (${updateRes.newDigest.slice(0, 16)}…, watermark ${updateRes.mutationWatermark}); all ${updateRes.recordCount} records preserved.`,
         );
-      } catch (err) {
-        const parsed = parseStudioErrorPayload(err);
-        setRecoveryStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
-      } finally {
-        endSlot("generate");
+        return;
       }
-      return;
+
+      const nextDigest = `sha256:${(await sha256TextHex(`${nlEditPrompt}:${activeInstalledApp.activeDigest}`)).slice(0, 24)}`;
+      const updateRes = await bridge.updateInstalledApp({
+        operationId: slot.operationId,
+        installId: activeInstalledApp.installId,
+        expectedBaseDigest: activeInstalledApp.activeDigest,
+        expectedCandidateDigest: nextDigest,
+        approve: true,
+      });
+      if (!updateRes.ok) {
+        setRecoveryStatus(
+          formatStudioCategoryBanner(
+            updateRes.error?.category ?? "Compatibility",
+            updateRes.error?.message ?? "Update failed.",
+          ),
+        );
+        return;
+      }
+      const nextVersion = updateRes.version || `1.${versionHistory.length}`;
+      const entry: VersionHistoryEntry = {
+        version: nextVersion,
+        digest: updateRes.newDigest,
+        recordCount: updateRes.recordCount,
+        backupTimestamp: new Date().toISOString(),
+        note: nlEditPrompt.trim() || "Bounded module update",
+        pinned: false,
+      };
+      setVersionHistory((prev) => [entry, ...prev]);
+      setRecoveryStatus(
+        `Applied bounded update v${nextVersion} (${updateRes.newDigest}); ${updateRes.recordCount} records preserved.`,
+      );
+    } catch (err) {
+      if (guardsRef.current.isCanceled(slot.operationId)) return;
+      const parsed = parseStudioErrorPayload(err);
+      setRecoveryStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+    } finally {
+      endSlot("update");
     }
-
-    const nextDigest = `sha256:${(await sha256TextHex(nlEditPrompt + Date.now())).slice(0, 24)}`;
-    const nextVersion = `1.${versionHistory.length}`;
-    const entry: VersionHistoryEntry = {
-      version: nextVersion,
-      digest: nextDigest,
-      recordCount: liveRecordCount,
-      backupTimestamp: new Date().toISOString(),
-      note: nlEditPrompt.trim() || "Bounded module update",
-      pinned: false,
-    };
-    setVersionHistory((prev) => [entry, ...prev]);
-    setRecoveryStatus(
-      `Applied bounded update v${nextVersion} (${nextDigest}); ${liveRecordCount} records preserved.`,
-    );
   };
 
-  const handlePinVersion = (ver: string) => {
-    setVersionHistory((prev) =>
-      prev.map((v) => ({ ...v, pinned: v.version === ver ? !v.pinned : v.pinned })),
-    );
-    setRecoveryStatus(`Updated version pin for v${ver}.`);
-  };
-
-  const handleRollbackV1 = () => {
-    setRecoveryStatus(
-      `Restore version 1.0 and keep all ${liveRecordCount} current records. Rollback verified atomically.`,
-    );
-  };
-
-  const handleRescueDataRestore = () => {
-    setRecoveryStatus(
-      `Created pre-restore rescue snapshot before restoring data backup; ${liveRecordCount} records intact.`,
-    );
-  };
-
-  const handleRecreateLauncher = () => {
+  const handlePinVersion = async (digest: string, ver: string, currentlyPinned: boolean) => {
     if (!activeInstalledApp) {
       setRecoveryStatus("No installed app selected.");
       return;
     }
-    setRecoveryStatus(
-      `Recreated offline launcher at ${activeInstalledApp.launcherPath} for ${activeInstalledApp.displayName}.`,
-    );
+    const slot = beginSlot("pin", false);
+    if (!slot) return;
+    try {
+      const res = await bridge.pinVersion({
+        installId: activeInstalledApp.installId,
+        digest,
+        version: ver,
+        pinned: !currentlyPinned,
+      });
+      if (!res.ok) {
+        setRecoveryStatus(
+          formatStudioCategoryBanner(
+            res.error?.category ?? "Storage",
+            res.error?.message ?? res.message,
+          ),
+        );
+        return;
+      }
+      if (res.activeInstallHistory.length > 0) {
+        setVersionHistory(res.activeInstallHistory);
+      } else {
+        setVersionHistory((prev) =>
+          prev.map((v) =>
+            v.digest === digest ? { ...v, pinned: !currentlyPinned } : v,
+          ),
+        );
+      }
+      if (bridge.mode === "tauri") {
+        await hydrateFromHost(activeInstalledApp.installId);
+      }
+      setRecoveryStatus(res.message);
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setRecoveryStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+    } finally {
+      endSlot("pin");
+    }
   };
 
-  const handleUninstall = () => {
+  const handleRollbackV1 = async () => {
     if (!activeInstalledApp) {
       setRecoveryStatus("No installed app selected.");
       return;
     }
-    setRecoveryStatus(
-      keepDataOnUninstall
-        ? `Uninstalled ${activeInstalledApp.displayName} launcher (Keep Data by default: all ${liveRecordCount} records preserved; app depends on Antropic Apps runtime).`
-        : `Uninstalled ${activeInstalledApp.displayName} and purged data.`,
+    const slot = beginSlot("rollback", false);
+    if (!slot) return;
+    try {
+      const targetEntry = versionHistory.find(
+        (v) => v.digest && v.digest !== activeInstalledApp.activeDigest,
+      );
+      const toDigest = targetEntry?.digest ?? activeInstalledApp.previousDigest ?? undefined;
+      const res = await bridge.rollbackInstalledApp({
+        installId: activeInstalledApp.installId,
+        ...(toDigest ? { toDigest } : {}),
+        pinTarget: true,
+        reason: "studio_rollback",
+      });
+      if (!res.ok) {
+        const msg = res.error?.message ?? res.summary ?? "Rollback failed.";
+        setRecoveryStatus(
+          formatStudioCategoryBanner(res.error?.category ?? "Compatibility", msg),
+        );
+        return;
+      }
+      setRollbackRelaunchPrompt(Boolean(res.guestRelaunchRequired));
+      if (bridge.mode === "tauri") {
+        await hydrateFromHost(activeInstalledApp.installId);
+      }
+      setRecoveryStatus(
+        `Restore version 1.0 and keep all ${res.preservedRecordsCount} current records. ${res.summary}`,
+      );
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setRecoveryStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+    } finally {
+      endSlot("rollback");
+    }
+  };
+
+  const handlePrepareDataRestore = async () => {
+    if (!activeInstalledApp) {
+      setRecoveryStatus("No installed app selected.");
+      return;
+    }
+    const slot = beginSlot("restore", false);
+    if (!slot) return;
+    try {
+      const listRes = await bridge.listBackups(activeInstalledApp.installId);
+      if (!listRes.ok) {
+        setRecoveryStatus(
+          formatStudioCategoryBanner(
+            listRes.error?.category ?? "Storage",
+            listRes.error?.message ?? "Failed to list backup checkpoints.",
+          ),
+        );
+        return;
+      }
+      setBackupsList(listRes.backups);
+      if (listRes.backups.length === 0) {
+        setPendingRestoreBackup(null);
+        setRecoveryStatus("No data backup checkpoints available yet for this install.");
+        return;
+      }
+      setPendingRestoreBackup(listRes.backups[0]!);
+      setRecoveryStatus(
+        `Selected backup ${listRes.backups[0]!.checkpointName} (${listRes.backups[0]!.rowCount} rows, ${listRes.backups[0]!.laterWritesAtRisk} later writes at risk). Confirm to create pre-restore rescue snapshot first.`,
+      );
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setRecoveryStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+    } finally {
+      endSlot("restore");
+    }
+  };
+
+  const handleConfirmDataRestore = async (confirm: boolean) => {
+    if (!activeInstalledApp || !pendingRestoreBackup) return;
+    const slot = beginSlot("restore", false);
+    if (!slot) return;
+    try {
+      const res = await bridge.restoreDataBackup({
+        installId: activeInstalledApp.installId,
+        checkpointPath: pendingRestoreBackup.checkpointPath,
+        confirm,
+      });
+      setPendingRestoreBackup(null);
+      if (!confirm || res.canceled) {
+        setRecoveryStatus(res.message);
+        return;
+      }
+      if (!res.ok) {
+        setRecoveryStatus(
+          formatStudioCategoryBanner(
+            res.error?.category ?? "Storage",
+            res.error?.message ?? res.message,
+          ),
+        );
+        return;
+      }
+      if (bridge.mode === "tauri") {
+        await hydrateFromHost(activeInstalledApp.installId);
+      }
+      setRecoveryStatus(
+        `Created pre-restore rescue snapshot ${res.rescueCheckpointId} before restoring backup (${res.rowCount} rows, watermark ${res.watermarkSeq}).`,
+      );
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setRecoveryStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+    } finally {
+      endSlot("restore");
+    }
+  };
+
+  const handleRecreateLauncherFromRecovery = async () => {
+    if (!activeInstalledApp) {
+      setRecoveryStatus("No installed app selected.");
+      return;
+    }
+    const slot = beginSlot("launcher", false);
+    if (!slot) return;
+    try {
+      const res = await bridge.recreateLauncher(activeInstalledApp.installId);
+      if (!res.ok) {
+        setRecoveryStatus(
+          formatStudioCategoryBanner(
+            res.error?.category ?? "Storage",
+            res.error?.message ?? res.message,
+          ),
+        );
+        return;
+      }
+      setOfferLauncherRepair(Boolean(res.launcherRepairPending));
+      if (bridge.mode === "tauri") {
+        await hydrateFromHost(activeInstalledApp.installId);
+      }
+      setRecoveryStatus(res.message);
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setRecoveryStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+    } finally {
+      endSlot("launcher");
+    }
+  };
+
+  const handleUninstall = async () => {
+    if (!activeInstalledApp) {
+      setRecoveryStatus("No installed app selected.");
+      return;
+    }
+    if (!keepDataOnUninstall && !pendingUninstallConfirm) {
+      setPendingUninstallConfirm(true);
+      setRecoveryStatus(
+        `Permanent delete requested for ${activeInstalledApp.displayName}: click "Confirm Uninstall & Delete Data" to delete app.sqlite, or re-enable Keep Data.`,
+      );
+      return;
+    }
+    const slot = beginSlot("uninstall", false);
+    if (!slot) return;
+    try {
+      const res = await bridge.uninstallApp({
+        installId: activeInstalledApp.installId,
+        keepData: keepDataOnUninstall,
+        confirmDeleteData: !keepDataOnUninstall && pendingUninstallConfirm,
+      });
+      setPendingUninstallConfirm(false);
+      if (!res.ok) {
+        setRecoveryStatus(
+          formatStudioCategoryBanner(
+            res.error?.category ?? "Storage",
+            res.error?.message ?? res.message,
+          ),
+        );
+        return;
+      }
+      if (bridge.mode === "tauri") {
+        await hydrateFromHost();
+      }
+      setRecoveryStatus(res.message);
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setRecoveryStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+    } finally {
+      endSlot("uninstall");
+    }
+  };
+
+  const handleReinstallRetained = (retained: InstalledAppRecord) => {
+    try {
+      setDraftSpec(
+        retained.specJson ? validateAppSpec(JSON.parse(retained.specJson)) : SPEC_V1_0,
+      );
+    } catch {
+      setDraftSpec(SPEC_V1_0);
+    }
+    setInstallNameInput(retained.displayName);
+    setEditingInstallId(retained.installId);
+    setActiveCandidate(null);
+    setDraftPreviewStatus(
+      `Reinstalling retained app ${retained.displayName} (${retained.recordCount} retained records preserved).`,
     );
+    navigateTo("draft-preview");
+  };
+
+  // --- Screen 8 Handlers ---
+  const handleExportPackage = async () => {
+    if (!activeInstalledApp) {
+      setExportStatus("No installed app selected to export.");
+      return;
+    }
+    const slot = beginSlot("export", false);
+    if (!slot) return;
+    try {
+      const res = await bridge.exportPackage({ installId: activeInstalledApp.installId });
+      if (res.canceled) {
+        setExportStatus("App package export canceled.");
+        return;
+      }
+      if (!res.ok) {
+        setExportStatus(
+          formatStudioCategoryBanner(
+            res.error?.category ?? "Storage",
+            res.error?.message ?? res.message,
+          ),
+        );
+        return;
+      }
+      setExportStatus(res.message);
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setExportStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+    } finally {
+      endSlot("export");
+    }
+  };
+
+  const handleExportRecordsCsv = async () => {
+    if (!activeInstalledApp) {
+      setExportStatus("No installed app selected to export records.");
+      return;
+    }
+    const slot = beginSlot("export", false);
+    if (!slot) return;
+    try {
+      const res = await bridge.exportRecordsCsv({ installId: activeInstalledApp.installId });
+      if (res.canceled) {
+        setExportStatus("CSV export canceled.");
+        return;
+      }
+      if (!res.ok) {
+        setExportStatus(
+          formatStudioCategoryBanner(
+            res.error?.category ?? "Storage",
+            res.error?.message ?? res.message,
+          ),
+        );
+        return;
+      }
+      setExportStatus(res.message);
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setExportStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+    } finally {
+      endSlot("export");
+    }
+  };
+
+  const handleExportSource = async () => {
+    if (!activeInstalledApp) {
+      setExportStatus("No installed app selected to export source.");
+      return;
+    }
+    const slot = beginSlot("export", false);
+    if (!slot) return;
+    try {
+      const res = await bridge.exportSource({ installId: activeInstalledApp.installId });
+      if (res.canceled) {
+        setExportStatus("Developer source export canceled.");
+        return;
+      }
+      if (!res.ok) {
+        setExportStatus(
+          formatStudioCategoryBanner(
+            res.error?.category ?? "Storage",
+            res.error?.message ?? res.message,
+          ),
+        );
+        return;
+      }
+      setExportStatus(res.message);
+    } catch (err) {
+      const parsed = parseStudioErrorPayload(err);
+      setExportStatus(formatStudioCategoryBanner(parsed.category, parsed.message));
+    } finally {
+      endSlot("export");
+    }
   };
 
   const sanitizedPreviewName = sanitizeAppName(installNameInput).sanitized;
@@ -1703,6 +2219,33 @@ export function App() {
                             ? "In-App AI disabled (0 optional egress)."
                             : `In-App AI set to ${next}: requires separate explicit In-App credential (never inherits Builder key).`,
                         );
+                        if (bridge.isAvailable) {
+                          void bridge
+                            .setInAppAiConfig({
+                              installId: activeInstalledIdRef.current || undefined,
+                              provider: next,
+                              endpoint: persistent.builderEndpoint.trim() || undefined,
+                              destinationLabel:
+                                persistent.destinationLabel.trim() || undefined,
+                            })
+                            .then((cfgRes) => {
+                              if (cfgRes.ok && bridge.mode === "tauri") {
+                                const msg =
+                                  cfgRes.keychain.statusMessage ??
+                                  (cfgRes.keychain.inAppConfigured
+                                    ? `In-App key configured for ${next}.`
+                                    : `No In-App key configured yet for ${next}.`);
+                                setInAppMessage(
+                                  next === "off"
+                                    ? "In-App AI disabled (0 optional egress)."
+                                    : `${msg} (never inherits Builder key).`,
+                                );
+                              }
+                            })
+                            .catch(() => {
+                              // Keep optimistic banner on transient host config error.
+                            });
+                        }
                       }}
                     >
                       <option value="off">off</option>
@@ -2274,7 +2817,9 @@ export function App() {
                     }
                     onClick={() => void handleSignAndInstall()}
                   >
-                    {urlFlags.updateMode ? "Sign & Update" : "Sign & Install"}
+                    {urlFlags.updateMode || editingInstallId
+                      ? "Sign & Update"
+                      : "Sign & Install"}
                   </button>
                   <button
                     type="button"
@@ -2479,7 +3024,14 @@ export function App() {
                   <div>
                     <strong>Destination:</strong>{" "}
                     {persistent.destinationLabel.trim() || persistent.inAppProvider} |{" "}
-                    <strong>Est. tokens/cost:</strong> ~140 tokens / $0.0003
+                    <strong>Cost &amp; Quota:</strong>{" "}
+                    {lastAiTelemetry
+                      ? `Settled $${((lastAiTelemetry.settledMicroUsd ?? 0) / 1_000_000).toFixed(6)} (${lastAiTelemetry.dailyTokensUsed ?? 0} tokens today)`
+                      : persistent.inAppProvider === "ollama"
+                        ? "$0.00 local execution (loopback)"
+                        : persistent.inAppProvider === "off"
+                          ? "In-App AI disabled (0 egress)"
+                          : "Tariff settled by host router per request"}
                   </div>
                   <div className="studio-mono">
                     Payload digest: {screen6PayloadDigest}
@@ -2605,58 +3157,127 @@ export function App() {
                 <div className="studio-row">
                   <button
                     type="button"
+                    data-testid="apply-nl-update-btn"
                     className="studio-btn studio-btn-primary"
+                    disabled={Boolean(pendingOps.update)}
                     onClick={() => void handleApplyNlUpdate()}
                   >
-                    Apply Update
+                    {updateConflictState?.reason === "CAS_CONFLICT"
+                      ? "Rebase & Re-evaluate"
+                      : updateConflictState?.reason === "SESSION_ACTIVE" ||
+                          updateConflictState?.reason === "LOCK_HELD"
+                        ? "Retry Update"
+                        : "Apply Update"}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="edit-in-draft-preview-btn"
+                    className="studio-btn"
+                    disabled={!activeInstalledApp || Boolean(pendingOps.update)}
+                    onClick={handleEditInDraftPreview}
+                  >
+                    Edit in Draft Preview
                   </button>
                   <button
                     type="button"
                     data-testid="rollback-v1-btn"
                     className="studio-btn"
-                    onClick={handleRollbackV1}
+                    disabled={Boolean(pendingOps.rollback)}
+                    onClick={() => void handleRollbackV1()}
                   >
                     Restore version 1.0 and keep all {liveRecordCount} current records.
                   </button>
                 </div>
 
+                {rollbackRelaunchPrompt && (
+                  <div className="studio-banner is-warn" role="status" data-testid="rollback-relaunch-banner">
+                    Running guest session detected — relaunch installed app so the rolled-back UI loads.{" "}
+                    <button
+                      type="button"
+                      className="studio-btn"
+                      onClick={() => void handleOpenInstalledApp()}
+                    >
+                      Relaunch Guest App
+                    </button>
+                  </div>
+                )}
+
                 <div className="studio-row">
                   <button
                     type="button"
+                    data-testid="restore-backup-btn"
                     className="studio-btn"
-                    onClick={handleRescueDataRestore}
+                    disabled={Boolean(pendingOps.restore)}
+                    onClick={() => void handlePrepareDataRestore()}
                   >
                     Restore Data Backup (Rescue Snapshot First)
                   </button>
                   <button
                     type="button"
+                    data-testid="recreate-launcher-recovery-btn"
                     className="studio-btn"
-                    onClick={handleRecreateLauncher}
+                    disabled={Boolean(pendingOps.launcher)}
+                    onClick={() => void handleRecreateLauncherFromRecovery()}
                   >
                     Recreate Launcher
                   </button>
                 </div>
+
+                {pendingRestoreBackup && (
+                  <div className="studio-banner is-warn" role="region" aria-label="Confirm Data Backup Restore" data-testid="restore-confirm-panel">
+                    <div>
+                      <strong>Confirm Restore:</strong> {pendingRestoreBackup.checkpointName} ({pendingRestoreBackup.rowCount} rows, watermark {pendingRestoreBackup.watermarkSeq}, {pendingRestoreBackup.laterWritesAtRisk} later writes at risk). A rescue snapshot is created automatically first.
+                    </div>
+                    <div className="studio-row">
+                      <button
+                        type="button"
+                        data-testid="confirm-restore-btn"
+                        className="studio-btn studio-btn-primary"
+                        disabled={Boolean(pendingOps.restore)}
+                        onClick={() => void handleConfirmDataRestore(true)}
+                      >
+                        Confirm Restore
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="cancel-restore-btn"
+                        className="studio-btn"
+                        disabled={Boolean(pendingOps.restore)}
+                        onClick={() => void handleConfirmDataRestore(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="studio-checkbox-row">
                   <input
                     id="keep-data-uninstall"
                     type="checkbox"
                     checked={keepDataOnUninstall}
-                    onChange={(e) => setKeepDataOnUninstall(e.target.checked)}
+                    onChange={(e) => {
+                      setKeepDataOnUninstall(e.target.checked);
+                      if (e.target.checked) setPendingUninstallConfirm(false);
+                    }}
                   />
                   <label className="studio-label" htmlFor="keep-data-uninstall">
                     Keep Data by default on Uninstall (app relies on Antropic Apps runtime)
                   </label>
                   <button
                     type="button"
+                    data-testid="uninstall-app-btn"
                     className="studio-btn studio-btn-danger"
-                    onClick={handleUninstall}
+                    disabled={Boolean(pendingOps.uninstall)}
+                    onClick={() => void handleUninstall()}
                   >
-                    Uninstall
+                    {!keepDataOnUninstall && pendingUninstallConfirm
+                      ? "Confirm Uninstall & Delete Data"
+                      : "Uninstall"}
                   </button>
                 </div>
 
-                <div className="studio-banner" role="status">
+                <div className="studio-banner" role="status" data-testid="recovery-status-banner">
                   {recoveryStatus}
                 </div>
               </section>
@@ -2667,6 +3288,7 @@ export function App() {
                   <thead>
                     <tr>
                       <th scope="col">Version</th>
+                      <th scope="col">Digest</th>
                       <th scope="col">Live Rows</th>
                       <th scope="col">Backup Timestamp</th>
                       <th scope="col">Pin</th>
@@ -2674,15 +3296,18 @@ export function App() {
                   </thead>
                   <tbody>
                     {versionHistory.map((v) => (
-                      <tr key={v.version}>
+                      <tr key={v.digest || v.version}>
                         <td>v{v.version}</td>
+                        <td className="studio-mono">{v.digest ? `${v.digest.slice(0, 14)}…` : "—"}</td>
                         <td>{v.recordCount}</td>
                         <td className="studio-mono">{v.backupTimestamp}</td>
                         <td>
                           <button
                             type="button"
+                            data-testid={`pin-version-${v.digest || v.version}`}
                             className="studio-btn"
-                            onClick={() => handlePinVersion(v.version)}
+                            disabled={Boolean(pendingOps.pin) || !v.digest}
+                            onClick={() => void handlePinVersion(v.digest, v.version, v.pinned)}
                           >
                             {v.pinned ? "Pinned" : "Pin Version"}
                           </button>
@@ -2691,6 +3316,62 @@ export function App() {
                     ))}
                   </tbody>
                 </table>
+
+                {backupsList.length > 0 && (
+                  <div style={{ marginTop: "1rem" }}>
+                    <h3 className="studio-card-title">Data Checkpoints ({backupsList.length})</h3>
+                    <table className="studio-audit-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Checkpoint</th>
+                          <th scope="col">Rows</th>
+                          <th scope="col">Watermark</th>
+                          <th scope="col">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {backupsList.map((b) => (
+                          <tr key={b.checkpointPath}>
+                            <td className="studio-mono">{b.checkpointName}</td>
+                            <td>{b.rowCount}</td>
+                            <td>{b.watermarkSeq}</td>
+                            <td>
+                              <button
+                                type="button"
+                                className="studio-btn"
+                                disabled={Boolean(pendingOps.restore)}
+                                onClick={() => setPendingRestoreBackup(b)}
+                              >
+                                Select
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {retainedUninstalledApps.length > 0 && (
+                  <div style={{ marginTop: "1rem" }} data-testid="retained-uninstalled-panel">
+                    <h3 className="studio-card-title">Retained Uninstalled Apps</h3>
+                    {retainedUninstalledApps.map((ret) => (
+                      <div key={ret.installId} className="studio-banner">
+                        <span>
+                          <strong>{ret.displayName}</strong> ({ret.recordCount} retained records)
+                        </span>
+                        <button
+                          type="button"
+                          data-testid={`reinstall-retained-${ret.installId}`}
+                          className="studio-btn"
+                          onClick={() => handleReinstallRetained(ret)}
+                        >
+                          Reinstall &amp; Recover Data
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </section>
             </div>
           </>
@@ -2743,11 +3424,8 @@ export function App() {
                   type="button"
                   data-testid="export-deskpkg-btn"
                   className="studio-btn studio-btn-primary"
-                  onClick={() =>
-                    setExportStatus(
-                      "Exported app-only .deskpkg (0 business rows, 0 secrets/keys, canary scan CLEAN).",
-                    )
-                  }
+                  disabled={Boolean(pendingOps.export)}
+                  onClick={() => void handleExportPackage()}
                 >
                   Export App Package (.deskpkg)
                 </button>
@@ -2770,11 +3448,8 @@ export function App() {
                   type="button"
                   data-testid="export-records-csv-btn"
                   className="studio-btn"
-                  onClick={() =>
-                    setExportStatus(
-                      `Prepared formula-neutralized CSV export for ${installedRows.length} records.`,
-                    )
-                  }
+                  disabled={Boolean(pendingOps.export)}
+                  onClick={() => void handleExportRecordsCsv()}
                 >
                   Export Records (CSV)
                 </button>
@@ -2792,8 +3467,10 @@ export function App() {
                   aria-label="Developer Source Bundle File List"
                 >
                   {[
-                    "src-tauri/Cargo.toml",
+                    "Cargo.toml",
+                    "src-tauri/src/main.rs",
                     "package.json (Vite + TypeScript)",
+                    "package-lock.json",
                     "src/App.tsx",
                     "app/spec.json",
                     "README.md -> pnpm build && cargo build --release",
@@ -2803,11 +3480,8 @@ export function App() {
                   type="button"
                   data-testid="export-dev-source-btn"
                   className="studio-btn"
-                  onClick={() =>
-                    setExportStatus(
-                      "Prepared standalone Developer Source archive (Cargo + Vite/TS + README.md).",
-                    )
-                  }
+                  disabled={Boolean(pendingOps.export)}
+                  onClick={() => void handleExportSource()}
                 >
                   Export Developer Source
                 </button>

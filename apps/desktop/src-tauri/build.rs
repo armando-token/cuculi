@@ -24,6 +24,17 @@ fn main() {
             "studio_generate_or_edit",
             "studio_job_status",
             "studio_evaluate_candidate",
+            "studio_update_installed_app",
+            "studio_rollback_installed_app",
+            "studio_list_backups",
+            "studio_restore_data_backup",
+            "studio_pin_version",
+            "studio_uninstall_app",
+            "studio_export_package",
+            "studio_export_records_csv",
+            "studio_export_source",
+            "studio_set_in_app_ai_config",
+            "studio_in_app_ai_suggest",
         ]));
     tauri_build::try_build(attrs).expect("failed to run tauri-build");
 }

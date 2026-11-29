@@ -199,7 +199,7 @@ pub fn lookup_provider_api_key(provider: &str) -> Option<String> {
         .flatten()
 }
 
-fn lookup_provider_api_key_for_call(
+pub fn lookup_provider_api_key_for_call(
     provider: &str,
     account: &str,
 ) -> Result<Option<String>, RouterError> {

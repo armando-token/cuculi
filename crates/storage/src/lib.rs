@@ -39,11 +39,11 @@ pub use money::{
 pub use paths::{DataRoot, validate_digest_hex, validate_safe_id};
 pub use registry::{
     BehavioralVerdictRecord, BudgetReservation, GenerationJobRecord, GrantRecord, GrantScopeState,
-    InitAppParams, InstallRecord, LocalOnlyPolicyRecord, PrivacyReceiptRecord, PublisherPinRecord,
-    REGISTRY_SCHEMA_VERSION, RecordedBackupReceipt, RegistryDb, StudioOpBeginOutcome,
-    StudioOperationRecord, TxJournalEntry, TxState, ValidationReceiptRecord, WindowSessionRecord,
-    capability_to_str, default_digest_hex, default_publisher_key_id, inspect_recovery_state,
-    parse_capability_str,
+    InAppAiConfigRecord, InitAppParams, InstallRecord, LocalOnlyPolicyRecord, PrivacyReceiptRecord,
+    PublisherPinRecord, REGISTRY_SCHEMA_VERSION, RecordedBackupReceipt, RegistryDb,
+    StudioOpBeginOutcome, StudioOperationRecord, TxJournalEntry, TxState, ValidationReceiptRecord,
+    WindowSessionRecord, capability_to_str, default_digest_hex, default_publisher_key_id,
+    inspect_recovery_state, parse_capability_str,
 };
 pub use sqlite_env::{
     DEFAULT_BUSY_TIMEOUT_MS, EffectivePragmas, MIN_SQLITE_VERSION_NUMBER, SqliteBuildInfo,

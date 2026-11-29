@@ -91,6 +91,8 @@ export type InstalledAppRecord = {
   publisherKeyId?: string;
   version: string;
   activeDigest: string;
+  previousDigest?: string | null;
+  mutationWatermark?: number;
   capabilities: string[];
   installedAt: string;
   pinned: boolean;
@@ -247,6 +249,14 @@ export type StudioGrantDto = {
   updatedAt: string;
 };
 
+export type InAppAiConfigDto = {
+  provider: string;
+  model: string;
+  endpoint: string;
+  destinationLabel: string;
+  updatedAt: string;
+};
+
 export type StudioBootstrapDto = {
   ok: true;
   schemaVersion: number;
@@ -255,10 +265,12 @@ export type StudioBootstrapDto = {
   strictLocalOnly: boolean;
   activeInstalledId: string | null;
   installedApps: InstalledAppRecord[];
+  retainedUninstalledApps?: InstalledAppRecord[];
   activeInstallHistory: VersionHistoryEntry[];
   grants: StudioGrantDto[];
   recentReceipts: PrivacyReceiptEntry[];
   keychain: KeychainVaultStatusDto;
+  inAppAiConfig?: InAppAiConfigDto | null;
   legacyLaunchEntries: LegacyLauncherEntryDto[];
 };
 
@@ -528,4 +540,225 @@ export type ActiveCandidateState = {
   expectedFilterField?: string;
   expectedFooterScope?: string;
   evaluationReport: StudioEvaluateCandidateResult | null;
+};
+
+export type StudioUpdateInstalledAppRequest = {
+  operationId: string;
+  requestHash?: string;
+  installId: string;
+  expectedBaseDigest: string;
+  candidateId?: string;
+  packagePath?: string;
+  expectedCandidateDigest?: string;
+  verdictPath?: string;
+  approve: boolean;
+};
+
+export type StudioUpdateInstalledAppResult = {
+  ok: boolean;
+  status: StudioCommandStatus;
+  operationId: string;
+  requestHash: string;
+  installId: string;
+  oldDigest: string;
+  newDigest: string;
+  version: string;
+  recordCount: number;
+  mutationWatermark: number;
+  installedApp?: InstalledAppRecord;
+  activeInstallHistory: VersionHistoryEntry[];
+  refreshedStateOnConflict?: InstalledAppRecord;
+  error?: StudioCommandErrorDto;
+};
+
+export type StudioRollbackInstalledAppRequest = {
+  installId: string;
+  toDigest?: string;
+  pinTarget?: boolean;
+  reason?: string;
+};
+
+export type StudioRollbackInstalledAppResult = {
+  ok: boolean;
+  status: StudioCommandStatus;
+  installId: string;
+  activeVersion: string;
+  activeDigest: string;
+  previousDigest?: string;
+  preservedRecordsCount: number;
+  mutationWatermark: number;
+  grantEpoch: number;
+  pinned: boolean;
+  summary: string;
+  guestRelaunchRequired: boolean;
+  error?: StudioCommandErrorDto;
+};
+
+export type BackupEntryDto = {
+  checkpointPath: string;
+  checkpointName: string;
+  sha256: string;
+  watermarkSeq: number;
+  rowCount: number;
+  totalsByCurrency: Record<string, string>;
+  createdAt: string;
+  laterWritesAtRisk: number;
+};
+
+export type StudioListBackupsResult = {
+  ok: boolean;
+  installId: string;
+  liveRowCount: number;
+  liveMutationWatermark: number;
+  backups: BackupEntryDto[];
+  error?: StudioCommandErrorDto;
+};
+
+export type StudioRestoreDataBackupRequest = {
+  installId: string;
+  checkpointPath: string;
+  confirm: boolean;
+};
+
+export type StudioRestoreDataBackupResult = {
+  ok: boolean;
+  status: StudioCommandStatus;
+  canceled: boolean;
+  installId: string;
+  rescueCheckpointId: string;
+  rescueBackupPath: string;
+  restoredFrom: string;
+  rowCount: number;
+  watermarkSeq: number;
+  totalsByCurrency: Record<string, string>;
+  message: string;
+  error?: StudioCommandErrorDto;
+};
+
+export type StudioPinVersionRequest = {
+  installId: string;
+  digest: string;
+  version?: string;
+  pinned: boolean;
+  reason?: string;
+};
+
+export type StudioPinVersionResult = {
+  ok: boolean;
+  status: StudioCommandStatus;
+  installId: string;
+  digest: string;
+  pinned: boolean;
+  activeInstallHistory: VersionHistoryEntry[];
+  message: string;
+  error?: StudioCommandErrorDto;
+};
+
+export type StudioUninstallAppRequest = {
+  installId: string;
+  keepData: boolean;
+  confirmDeleteData: boolean;
+};
+
+export type StudioUninstallAppResult = {
+  ok: boolean;
+  status: StudioCommandStatus;
+  installId: string;
+  dataRetained: boolean;
+  dataDeleted: boolean;
+  launcherRemoved: boolean;
+  stoppedGuestPid?: number;
+  message: string;
+  error?: StudioCommandErrorDto;
+};
+
+export type StudioExportPackageRequest = {
+  installId: string;
+  outputPath?: string;
+  includeSrc?: boolean;
+};
+
+export type StudioExportPackageResult = {
+  ok: boolean;
+  status: StudioCommandStatus;
+  canceled: boolean;
+  installId: string;
+  outPath: string;
+  releaseDigest: string;
+  archiveSha256: string;
+  selectedRowsCount: number;
+  canaryClean: boolean;
+  fileCount: number;
+  members: string[];
+  message: string;
+  error?: StudioCommandErrorDto;
+};
+
+export type StudioExportRecordsCsvRequest = {
+  installId: string;
+  outputPath?: string;
+  filterField?: "category" | "status";
+  filterValue?: string;
+  category?: string;
+};
+
+export type StudioExportRecordsCsvResult = {
+  ok: boolean;
+  status: StudioCommandStatus;
+  canceled: boolean;
+  installId: string;
+  outPath: string;
+  written: number;
+  fileSha256: string;
+  formulaNeutralized: boolean;
+  message: string;
+  error?: StudioCommandErrorDto;
+};
+
+export type StudioExportSourceRequest = {
+  installId: string;
+  outputDir?: string;
+};
+
+export type StudioExportSourceResult = {
+  ok: boolean;
+  status: StudioCommandStatus;
+  canceled: boolean;
+  installId: string;
+  outDir: string;
+  canaryClean: boolean;
+  fileCount: number;
+  lockfileSha256: string;
+  files: string[];
+  message: string;
+  error?: StudioCommandErrorDto;
+};
+
+export type StudioSetInAppAiConfigRequest = {
+  installId?: string;
+  provider: string;
+  model?: string;
+  endpoint?: string;
+  destinationLabel?: string;
+};
+
+export type StudioSetInAppAiConfigResult = {
+  ok: boolean;
+  status: StudioCommandStatus;
+  config: InAppAiConfigDto;
+  keychain: KeychainVaultStatusDto;
+  error?: StudioCommandErrorDto;
+};
+
+export type StudioInAppAiSuggestResult = {
+  ok: boolean;
+  status: StudioCommandStatus;
+  canceled: boolean;
+  suggestion?: string;
+  route?: "local" | "cloud" | "none";
+  receipt?: PrivacyReceiptEntry;
+  settledMicroUsd: number;
+  dailyTokensUsed: number;
+  message: string;
+  error?: StudioCommandErrorDto;
 };

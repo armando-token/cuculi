@@ -608,6 +608,74 @@ fn default_ipc_args_for_command(cmd_name: &str) -> Value {
                 "candidatePackagePath": "/nonexistent/cand.deskpkg"
             }
         }),
+        "studio_update_installed_app" => json!({
+            "request": {
+                "operationId": "e2e-upd-op",
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "expectedBaseDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+        }),
+        "studio_rollback_installed_app" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111"
+            }
+        }),
+        "studio_list_backups" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111"
+            }
+        }),
+        "studio_restore_data_backup" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "checkpointPath": "/nonexistent/ckpt.sqlite",
+                "confirm": false
+            }
+        }),
+        "studio_pin_version" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+                "pinned": true
+            }
+        }),
+        "studio_uninstall_app" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "keepData": true,
+                "confirmDeleteData": false
+            }
+        }),
+        "studio_export_package" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "outputPath": "/nonexistent/export.deskpkg"
+            }
+        }),
+        "studio_export_records_csv" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "outputPath": "/nonexistent/export.csv"
+            }
+        }),
+        "studio_export_source" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "outputDir": "/nonexistent/export-source"
+            }
+        }),
+        "studio_set_in_app_ai_config" => json!({
+            "request": {
+                "provider": "off"
+            }
+        }),
+        "studio_in_app_ai_suggest" => json!({
+            "request": {
+                "installId": "11111111-1111-4111-8111-111111111111",
+                "rowIds": ["R1"],
+                "action": "cancel"
+            }
+        }),
         "guest_records_list" => json!({ "payloadJson": r#"{"limit":10}"# }),
         "guest_records_update" | "guest_files_export_view" => json!({ "payloadJson": "{}" }),
         "guest_ai_suggest" => json!({ "payloadJson": r#"{"prompt":"e2e"}"# }),
@@ -1282,6 +1350,17 @@ fn execute_webview_probes_bg(
             "studio_generate_or_edit",
             "studio_job_status",
             "studio_evaluate_candidate",
+            "studio_update_installed_app",
+            "studio_rollback_installed_app",
+            "studio_list_backups",
+            "studio_restore_data_backup",
+            "studio_pin_version",
+            "studio_uninstall_app",
+            "studio_export_package",
+            "studio_export_records_csv",
+            "studio_export_source",
+            "studio_set_in_app_ai_config",
+            "studio_in_app_ai_suggest",
         ];
         let mut studio_denied = true;
         for cmd in studio_commands {
@@ -1706,6 +1785,17 @@ fn execute_webview_probes_bg(
             "studio_generate_or_edit",
             "studio_job_status",
             "studio_evaluate_candidate",
+            "studio_update_installed_app",
+            "studio_rollback_installed_app",
+            "studio_list_backups",
+            "studio_restore_data_backup",
+            "studio_pin_version",
+            "studio_uninstall_app",
+            "studio_export_package",
+            "studio_export_records_csv",
+            "studio_export_source",
+            "studio_set_in_app_ai_config",
+            "studio_in_app_ai_suggest",
         ];
         let mut studio_denied = true;
         for cmd in studio_commands {

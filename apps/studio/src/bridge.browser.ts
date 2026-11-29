@@ -26,16 +26,35 @@ import type {
   StudioErrorCategory,
   StudioEvaluateCandidateRequest,
   StudioEvaluateCandidateResult,
+  StudioExportPackageRequest,
+  StudioExportPackageResult,
+  StudioExportRecordsCsvRequest,
+  StudioExportRecordsCsvResult,
+  StudioExportSourceRequest,
+  StudioExportSourceResult,
   StudioGenerateOrEditRequest,
   StudioGenerateOrEditResult,
   StudioJobStatusRequest,
   StudioJobStatusResult,
+  StudioListBackupsResult,
   StudioListInstalledRecordsRequest,
   StudioListInstalledRecordsResult,
   StudioPersistentState,
+  StudioPinVersionRequest,
+  StudioPinVersionResult,
   StudioPrivacyPreviewRequest,
   StudioPrivacyPreviewResult,
   StudioRecreateLauncherResult,
+  StudioRestoreDataBackupRequest,
+  StudioRestoreDataBackupResult,
+  StudioRollbackInstalledAppRequest,
+  StudioRollbackInstalledAppResult,
+  StudioSetInAppAiConfigRequest,
+  StudioSetInAppAiConfigResult,
+  StudioUninstallAppRequest,
+  StudioUninstallAppResult,
+  StudioUpdateInstalledAppRequest,
+  StudioUpdateInstalledAppResult,
   VersionHistoryEntry,
 } from "./types.js";
 
@@ -671,8 +690,213 @@ export class BrowserFixtureBridge implements StudioBridge {
     };
   }
 
+  async updateInstalledApp(
+    req: StudioUpdateInstalledAppRequest,
+  ): Promise<StudioUpdateInstalledAppResult> {
+    const app = this.fixtureApps.find((a) => a.installId === req.installId);
+    const nextDigest = req.expectedCandidateDigest ?? `sha256:updated-${Date.now().toString(16)}`;
+    if (app) {
+      app.previousDigest = app.activeDigest;
+      app.activeDigest = nextDigest;
+      app.version = "1.1.0";
+    }
+    return {
+      ok: true,
+      status: "succeeded",
+      operationId: req.operationId,
+      requestHash: req.requestHash ?? "browser-fixture-hash",
+      installId: req.installId,
+      oldDigest: req.expectedBaseDigest,
+      newDigest: nextDigest,
+      version: "1.1.0",
+      recordCount: app?.recordCount ?? 40,
+      mutationWatermark: app?.mutationWatermark ?? 0,
+      installedApp: app,
+      activeInstallHistory: [],
+    };
+  }
+
+  async rollbackInstalledApp(
+    req: StudioRollbackInstalledAppRequest,
+  ): Promise<StudioRollbackInstalledAppResult> {
+    const app = this.fixtureApps.find((a) => a.installId === req.installId);
+    const prev = app?.previousDigest ?? "sha256:golden-v1-0-0-digest";
+    const cur = app?.activeDigest ?? "sha256:golden-v1-0-0-digest";
+    if (app) {
+      app.activeDigest = prev;
+      app.previousDigest = cur;
+      app.version = "1.0.0";
+    }
+    return {
+      ok: true,
+      status: "succeeded",
+      installId: req.installId,
+      activeVersion: "1.0.0",
+      activeDigest: prev,
+      previousDigest: cur,
+      preservedRecordsCount: app?.recordCount ?? 40,
+      mutationWatermark: app?.mutationWatermark ?? 0,
+      grantEpoch: 2,
+      pinned: req.pinTarget ?? true,
+      summary: `Restore version 1.0 and keep all ${app?.recordCount ?? 40} current records.`,
+      guestRelaunchRequired: false,
+    };
+  }
+
+  async listBackups(installId: string): Promise<StudioListBackupsResult> {
+    const app = this.fixtureApps.find((a) => a.installId === installId);
+    return {
+      ok: true,
+      installId,
+      liveRowCount: app?.recordCount ?? 40,
+      liveMutationWatermark: app?.mutationWatermark ?? 0,
+      backups: [
+        {
+          checkpointPath: `browser-fixture://${installId}/backups/pre-update.sqlite`,
+          checkpointName: "pre-update.sqlite",
+          sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+          watermarkSeq: 0,
+          rowCount: app?.recordCount ?? 40,
+          totalsByCurrency: { USD: "3575" },
+          createdAt: new Date().toISOString(),
+          laterWritesAtRisk: 0,
+        },
+      ],
+    };
+  }
+
+  async restoreDataBackup(
+    req: StudioRestoreDataBackupRequest,
+  ): Promise<StudioRestoreDataBackupResult> {
+    if (!req.confirm) {
+      return {
+        ok: false,
+        status: "canceled",
+        canceled: true,
+        installId: req.installId,
+        rescueCheckpointId: "",
+        rescueBackupPath: "",
+        restoredFrom: req.checkpointPath,
+        rowCount: 0,
+        watermarkSeq: 0,
+        totalsByCurrency: {},
+        message: "Data backup restore canceled; live database untouched.",
+      };
+    }
+    return {
+      ok: true,
+      status: "succeeded",
+      canceled: false,
+      installId: req.installId,
+      rescueCheckpointId: "rescue-fixture-001",
+      rescueBackupPath: `browser-fixture://${req.installId}/backups/rescue-fixture-001.sqlite`,
+      restoredFrom: req.checkpointPath,
+      rowCount: 40,
+      watermarkSeq: 0,
+      totalsByCurrency: { USD: "3575" },
+      message: "Created pre-restore rescue snapshot rescue-fixture-001 before restoring backup.",
+    };
+  }
+
+  async pinVersion(req: StudioPinVersionRequest): Promise<StudioPinVersionResult> {
+    return {
+      ok: true,
+      status: "succeeded",
+      installId: req.installId,
+      digest: req.digest,
+      pinned: req.pinned,
+      activeInstallHistory: [],
+      message: `${req.pinned ? "Pinned" : "Unpinned"} ${req.digest.slice(0, 12)}.`,
+    };
+  }
+
+  async uninstallApp(req: StudioUninstallAppRequest): Promise<StudioUninstallAppResult> {
+    return {
+      ok: true,
+      status: "succeeded",
+      installId: req.installId,
+      dataRetained: req.keepData,
+      dataDeleted: !req.keepData && req.confirmDeleteData,
+      launcherRemoved: true,
+      message: req.keepData
+        ? `Uninstalled ${req.installId} launcher (Keep Data by default).`
+        : `Uninstalled ${req.installId} and purged data.`,
+    };
+  }
+
+  async exportPackage(req: StudioExportPackageRequest): Promise<StudioExportPackageResult> {
+    return {
+      ok: true,
+      status: "succeeded",
+      canceled: false,
+      installId: req.installId,
+      outPath: req.outputPath ?? "~/Downloads/app.deskpkg",
+      releaseDigest: "sha256:golden-v1-0-0-digest",
+      archiveSha256: "0000000000000000000000000000000000000000000000000000000000000000",
+      selectedRowsCount: 0,
+      canaryClean: true,
+      fileCount: 4,
+      members: ["manifest.json", "app/spec.json", "app/index.html", "sbom.cdx.json"],
+      message: "Exported app-only .deskpkg (0 business rows, 0 secrets/keys, canary scan CLEAN).",
+    };
+  }
+
+  async exportRecordsCsv(
+    req: StudioExportRecordsCsvRequest,
+  ): Promise<StudioExportRecordsCsvResult> {
+    return {
+      ok: true,
+      status: "succeeded",
+      canceled: false,
+      installId: req.installId,
+      outPath: req.outputPath ?? "~/Downloads/records.csv",
+      written: this.fixtureRowsByInstall.get(req.installId)?.length ?? 3,
+      fileSha256: "0000000000000000000000000000000000000000000000000000000000000000",
+      formulaNeutralized: true,
+      message: "Prepared formula-neutralized CSV export.",
+    };
+  }
+
+  async exportSource(req: StudioExportSourceRequest): Promise<StudioExportSourceResult> {
+    return {
+      ok: true,
+      status: "succeeded",
+      canceled: false,
+      installId: req.installId,
+      outDir: req.outputDir ?? "~/Downloads/source-export",
+      canaryClean: true,
+      fileCount: 12,
+      lockfileSha256: "0000000000000000000000000000000000000000000000000000000000000000",
+      files: ["Cargo.toml", "package.json", "src/lib.rs", "app/spec.json"],
+      message: "Prepared standalone Developer Source archive.",
+    };
+  }
+
+  async setInAppAiConfig(
+    req: StudioSetInAppAiConfigRequest,
+  ): Promise<StudioSetInAppAiConfigResult> {
+    return {
+      ok: true,
+      status: "succeeded",
+      config: {
+        provider: req.provider,
+        model: req.model ?? "",
+        endpoint: req.endpoint ?? "",
+        destinationLabel: req.destinationLabel ?? "",
+        updatedAt: new Date().toISOString(),
+      },
+      keychain: {
+        backend: "browser-fixture-memory",
+        unlocked: true,
+        builderConfigured: Boolean(this.builderSecret),
+        inAppConfigured: Boolean(this.inAppSecret),
+      },
+    };
+  }
+
   async runInAppAiSuggest(opts: {
     operationId?: string;
+    installId?: string;
     rowIds: string[];
     rows: readonly Row[];
     action: "send-once" | "use-local" | "cancel";
@@ -686,6 +910,8 @@ export class BrowserFixtureBridge implements StudioBridge {
     suggestion?: string;
     route?: "local" | "cloud";
     receipt?: PrivacyReceiptEntry;
+    settledMicroUsd?: number;
+    dailyTokensUsed?: number;
     message: string;
     category?: StudioErrorCategory;
   }> {

@@ -246,6 +246,60 @@ impl InstallerService {
         )
     }
 
+    pub fn uninstall_app(
+        &self,
+        install_id: &str,
+        delete_data: bool,
+        applications_dir: Option<&Path>,
+    ) -> Result<UninstallReport, InstallerError> {
+        recovery::uninstall_app(
+            &self.data_root,
+            &self.registry,
+            install_id,
+            delete_data,
+            applications_dir,
+        )
+    }
+
+    pub fn pin_version(
+        &self,
+        install_id: &str,
+        digest: &str,
+        version: &str,
+        reason: &str,
+    ) -> Result<PinnedDigestRecord, InstallerError> {
+        self.registry
+            .pin_digest(install_id, digest, version, reason)
+    }
+
+    pub fn unpin_version(&self, install_id: &str, digest: &str) -> Result<bool, InstallerError> {
+        self.registry.unpin_digest(install_id, digest)
+    }
+
+    pub fn list_pinned_digests(
+        &self,
+        install_id: &str,
+    ) -> Result<Vec<PinnedDigestRecord>, InstallerError> {
+        self.registry.list_pinned_digests(install_id)
+    }
+
+    pub fn recreate_launcher(
+        &self,
+        install_id: &str,
+        applications_dir: Option<&Path>,
+        launcher_bin: Option<&Path>,
+        host_bin: Option<&Path>,
+    ) -> Result<LauncherRepairReport, InstallerError> {
+        recovery::recreate_launcher_with_options(
+            &self.registry,
+            install_id,
+            applications_dir,
+            launcher_bin,
+            Some(self.data_root.root()),
+            host_bin,
+        )
+    }
+
     pub fn export_source(
         &self,
         install_id: &str,

@@ -90,6 +90,7 @@ pub struct InstallOutcome {
     pub committed_cas: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_pending_capabilities: Option<Vec<String>>,
+    pub mutation_watermark: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +100,7 @@ pub struct InstallRequest {
     pub display_name: Option<String>,
     pub applications_dir: Option<PathBuf>,
     pub verdict_path: Option<PathBuf>,
+    pub expected_base_digest: Option<String>,
     pub capabilities_csv: Option<String>,
     pub approve: bool,
     pub reject: bool,
@@ -119,6 +121,8 @@ pub struct InstallRequest {
 pub struct UpdateRequest {
     pub install_id: String,
     pub package_path: PathBuf,
+    pub expected_base_digest: Option<String>,
+    pub verdict_path: Option<PathBuf>,
     pub approve: bool,
     pub deny_new_caps: bool,
     pub rotation_proof_path: Option<PathBuf>,
@@ -223,6 +227,7 @@ pub fn install_package(
         },
     )?;
 
+    let is_rebind_decision = matches!(trust, TrustDecision::RebindRetained { .. });
     match trust {
         TrustDecision::SamePublisherUpdate { install_id, .. } => {
             let prev_launcher_path = reg
@@ -235,6 +240,8 @@ pub fn install_package(
                 &UpdateRequest {
                     install_id: install_id.clone(),
                     package_path: req.package_path.clone(),
+                    expected_base_digest: req.expected_base_digest.clone(),
+                    verdict_path: req.verdict_path.clone(),
                     approve: req.approve || !req.non_interactive,
                     deny_new_caps: false,
                     rotation_proof_path: req.rotation_proof_path.clone(),
@@ -284,6 +291,8 @@ pub fn install_package(
                 &UpdateRequest {
                     install_id: install_id.clone(),
                     package_path: req.package_path.clone(),
+                    expected_base_digest: req.expected_base_digest.clone(),
+                    verdict_path: req.verdict_path.clone(),
                     approve: req.approve || !req.non_interactive,
                     deny_new_caps: false,
                     rotation_proof_path: req.rotation_proof_path.clone(),
@@ -326,7 +335,7 @@ pub fn install_package(
         | TrustDecision::RebindRetained { install_id }
         | TrustDecision::ForkedNewInstall { install_id } => {
             let is_fork = req.fork;
-            let is_rebind = req.rebind_retained_data;
+            let is_rebind = req.rebind_retained_data || is_rebind_decision;
             let parsed_caps_override = parse_caps_override(req.capabilities_csv.as_deref())?;
             execute_fresh_install(
                 data_root,
@@ -567,6 +576,7 @@ fn execute_fresh_install(
             probation,
             committed_cas: true,
             new_pending_capabilities: None,
+            mutation_watermark: Some(snap.mutation_watermark),
         })
     })();
 
@@ -673,8 +683,16 @@ pub fn update_package(
         ));
     }
     let verified = read_and_verify_deskpkg_file(&req.package_path)?;
+    check_verdict_if_present(req.verdict_path.as_deref(), &verified)?;
     let host_ver = req.host_version.as_deref().unwrap_or(DEFAULT_HOST_VERSION);
     check_host_compatibility(&verified.manifest, host_ver)?;
+
+    let expected_base = req
+        .expected_base_digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.strip_prefix("sha256:").unwrap_or(s));
 
     // Check blocked_digests BEFORE starting transaction
     if let Some(blocked) = reg.is_digest_blocked(&req.install_id, &verified.release_digest)? {
@@ -710,6 +728,14 @@ pub fn update_package(
         }
     };
 
+    if let Some(exp) = expected_base
+        && old_digest != exp
+    {
+        return Err(InstallerError::CasConflict(format!(
+            "CAS_CONFLICT: active_digest '{old_digest}' != expected_base_digest '{exp}'"
+        )));
+    }
+
     // Idempotent coalesce when target release digest is already active and no test/override flags are set
     if old_digest == verified.release_digest
         && rotation_rec.is_none()
@@ -721,6 +747,18 @@ pub fn update_package(
         && !req.deny_new_caps
     {
         let epoch = reg.registry().get_grant_epoch(&req.install_id)?;
+        let mutation_watermark = if data_root
+            .app_db_path(&req.install_id)
+            .is_ok_and(|p| p.exists())
+        {
+            Some(
+                AppDatabase::open(data_root, &req.install_id)?
+                    .compute_totals_snapshot()?
+                    .mutation_watermark,
+            )
+        } else {
+            Some(0)
+        };
         return Ok(InstallOutcome {
             ok: true,
             install_id: req.install_id.clone(),
@@ -742,6 +780,7 @@ pub fn update_package(
             },
             committed_cas: false,
             new_pending_capabilities: None,
+            mutation_watermark,
         });
     }
 
@@ -827,6 +866,17 @@ pub fn update_package(
         )?;
         lock_guard = Some(lock);
         maybe_pause_for_kill(req.pause_at_state.as_deref(), "WAITING_FOR_CLOSE")?;
+
+        // Re-verify active digest under ExclusiveMaintenance lock BEFORE checkpointing or materializing
+        let locked_install = reg.get_install(&req.install_id)?.ok_or_else(|| {
+            InstallerError::NotFound(format!("install '{}' not found", req.install_id))
+        })?;
+        let locked_active = locked_install.active_digest.as_deref().unwrap_or("");
+        if locked_active != old_digest || expected_base.is_some_and(|exp| locked_active != exp) {
+            return Err(InstallerError::CasConflict(format!(
+                "CAS_CONFLICT: active_digest '{locked_active}' changed concurrently (expected '{old_digest}')"
+            )));
+        }
 
         // 3. CHECKPOINTED (Preflight space + storage ceiling + Online Backup)
         let _space = check_free_space(
@@ -984,6 +1034,7 @@ pub fn update_package(
             } else {
                 Some(new_pending_caps)
             },
+            mutation_watermark: Some(post_snap.mutation_watermark),
         })
     })();
 
@@ -1064,6 +1115,7 @@ pub fn sign_and_install_dir(
             display_name: display_name.map(str::to_owned),
             applications_dir: applications_dir.map(Path::to_path_buf),
             verdict_path: None,
+            expected_base_digest: None,
             capabilities_csv: None,
             approve: true,
             reject: false,

@@ -27,6 +27,17 @@
     "deny-studio-privacy-preview",
     "deny-studio-generate-or-edit",
     "deny-studio-job-status",
-    "deny-studio-evaluate-candidate"
+    "deny-studio-evaluate-candidate",
+    "deny-studio-update-installed-app",
+    "deny-studio-rollback-installed-app",
+    "deny-studio-list-backups",
+    "deny-studio-restore-data-backup",
+    "deny-studio-pin-version",
+    "deny-studio-uninstall-app",
+    "deny-studio-export-package",
+    "deny-studio-export-records-csv",
+    "deny-studio-export-source",
+    "deny-studio-set-in-app-ai-config",
+    "deny-studio-in-app-ai-suggest"
   ]
 }

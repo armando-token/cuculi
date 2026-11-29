@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-studio-update-installed-app"
+description = "Enables the studio_update_installed_app command without any pre-configured scope."
+commands.allow = ["studio_update_installed_app"]
+
+[[permission]]
+identifier = "deny-studio-update-installed-app"
+description = "Denies the studio_update_installed_app command without any pre-configured scope."
+commands.deny = ["studio_update_installed_app"]

@@ -368,3 +368,27 @@ pub fn focus_pid_mac(pid: u32) {
         let _ = pid;
     }
 }
+
+pub fn terminate_verified_guest_process(pid: u32, install_id: &str) -> bool {
+    if !verify_guest_process_identity(pid, install_id).unwrap_or(false) {
+        return false;
+    }
+    let pid_str = pid.to_string();
+    let _ = std::process::Command::new("/bin/kill")
+        .args(["-TERM", &pid_str])
+        .status();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    while std::time::Instant::now() < deadline {
+        if find_running_guest_pid(install_id).is_none() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    if verify_guest_process_identity(pid, install_id).unwrap_or(false) {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-KILL", &pid_str])
+            .status();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    find_running_guest_pid(install_id).is_none()
+}

@@ -37,6 +37,8 @@ pub struct PkgExportReport {
     pub canary_clean: bool,
     pub file_count: usize,
     pub release_digest: String,
+    pub archive_sha256: String,
+    pub members: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +49,8 @@ pub struct SourceExportReport {
     pub out_dir: PathBuf,
     pub canary_clean: bool,
     pub file_count: usize,
+    pub lockfile_sha256: String,
+    pub files: Vec<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -180,6 +184,8 @@ pub fn export_package(
             canary_clean: true,
             file_count: payload_files.len(),
             release_digest: active_digest.to_owned(),
+            archive_sha256: String::new(),
+            members: preview.files,
         });
     }
 
@@ -210,6 +216,13 @@ pub fn export_package(
         let (zip_buf, verified) = build_deskpkg(&manifest, &signing_key, &payload_files)?;
         (zip_buf, verified.release_digest, verified.files.len())
     };
+    let archive_sha256 = sha256_hex(&zip_bytes);
+    let mut members = vec![
+        "META-INF/publisher.pub".to_owned(),
+        "META-INF/signature.ed25519".to_owned(),
+        "manifest.json".to_owned(),
+    ];
+    members.extend(payload_files.keys().cloned());
 
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
@@ -231,7 +244,10 @@ pub fn export_package(
         f.sync_all()?;
     }
     // Verify written .deskpkg before finalizing
-    let _ = read_and_verify_deskpkg_file(&tmp_out)?;
+    if let Err(err) = read_and_verify_deskpkg_file(&tmp_out) {
+        let _ = fs::remove_file(&tmp_out);
+        return Err(err.into());
+    }
     fs::rename(&tmp_out, out_path)?;
 
     Ok(PkgExportReport {
@@ -242,6 +258,8 @@ pub fn export_package(
         canary_clean: true,
         file_count,
         release_digest,
+        archive_sha256,
+        members,
     })
 }
 
@@ -317,6 +335,21 @@ pub fn export_source(
 
     let template_dir = resolve_template_source_export_dir()?;
 
+    if out_dir.exists() {
+        if !out_dir.is_dir() {
+            return Err(InstallerError::InvalidInput(format!(
+                "source export target '{}' exists and is not a directory",
+                out_dir.display()
+            )));
+        }
+        if fs::read_dir(out_dir)?.next().is_some() {
+            return Err(InstallerError::InvalidInput(format!(
+                "refusing to overwrite non-empty directory '{}'; choose a new folder name",
+                out_dir.display()
+            )));
+        }
+    }
+
     let parent_dir = out_dir.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent_dir)?;
     let stage_dir = parent_dir.join(format!(".source-export-stage-{}", uuid::Uuid::new_v4()));
@@ -379,22 +412,23 @@ pub fn export_source(
             "runtimeDeps": {},
             "pins": pins,
         });
-        fs::write(
-            lock_dir.join("export-lock.json"),
-            format!(
-                "{}\n",
-                serde_json::to_string_pretty(&lock_json)
-                    .map_err(|e| InstallerError::InvalidInput(e.to_string()))?
-            ),
-        )?;
+        let lockfile_bytes = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&lock_json)
+                .map_err(|e| InstallerError::InvalidInput(e.to_string()))?
+        );
+        let lockfile_sha256 = sha256_hex(lockfile_bytes.as_bytes());
+        fs::write(lock_dir.join("export-lock.json"), lockfile_bytes)?;
 
         // Canary scan across every text file in staged source export
         let (global_canaries, src_canaries) =
             collect_export_canaries(data_root, install_id, extra_canaries)?;
         let file_count = scan_dir_for_canaries(&stage_dir, &global_canaries, &src_canaries)?;
+        let mut files = Vec::new();
+        collect_relative_files(&stage_dir, &stage_dir, &mut files)?;
 
         if out_dir.exists() {
-            fs::remove_dir_all(out_dir)?;
+            fs::remove_dir(out_dir)?;
         }
         fs::rename(&stage_dir, out_dir)?;
 
@@ -404,6 +438,8 @@ pub fn export_source(
             out_dir: out_dir.to_path_buf(),
             canary_clean: true,
             file_count,
+            lockfile_sha256,
+            files,
         })
     })();
 
@@ -488,6 +524,14 @@ fn collect_export_canaries(
                         src_set.insert(id_trimmed.to_owned());
                     }
                 }
+                let cat_trimmed = row.category.trim();
+                if !cat_trimmed.is_empty()
+                    && (cat_trimmed.contains("CANARY")
+                        || (cat_trimmed.len() >= 10 && !is_boilerplate_token(cat_trimmed)))
+                {
+                    global_set.insert(cat_trimmed.to_owned());
+                    src_set.insert(cat_trimmed.to_owned());
+                }
             }
             if page.next.is_none() {
                 break;
@@ -558,6 +602,26 @@ fn copy_template_tree(src: &Path, dst: &Path) -> Result<(), InstallerError> {
     Ok(())
 }
 
+fn collect_relative_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<String>,
+) -> Result<(), InstallerError> {
+    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_relative_files(root, &p, out)?;
+        } else if p.is_file()
+            && let Ok(rel) = p.strip_prefix(root)
+        {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    Ok(())
+}
+
 pub fn resolve_template_source_export_dir() -> Result<PathBuf, InstallerError> {
     if let Some(env_dir) = std::env::var_os("ANTROPIC_TEMPLATE_SRC_DIR")
         && !env_dir.is_empty()
@@ -569,6 +633,13 @@ pub fn resolve_template_source_export_dir() -> Result<PathBuf, InstallerError> {
     }
 
     if let Ok(exe) = std::env::current_exe() {
+        if let Some(res_cand) = exe
+            .parent()
+            .map(|p| p.join("../Resources/templates/source-export"))
+            && res_cand.is_dir()
+        {
+            return Ok(res_cand);
+        }
         for anc in exe.ancestors() {
             let cand = anc.join("templates").join("source-export");
             if cand.is_dir() {

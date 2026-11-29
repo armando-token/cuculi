@@ -183,6 +183,7 @@ fn install_req(pkg: PathBuf, apps_dir: PathBuf) -> InstallRequest {
         display_name: None,
         applications_dir: Some(apps_dir),
         verdict_path: None,
+        expected_base_digest: None,
         capabilities_csv: None,
         approve: true,
         reject: false,
@@ -283,6 +284,8 @@ fn test_7_state_install_update_and_coalescing() {
         &UpdateRequest {
             install_id: out1.install_id.clone(),
             package_path: pkg_v1,
+            expected_base_digest: None,
+            verdict_path: None,
             approve: true,
             deny_new_caps: false,
             rotation_proof_path: None,
@@ -324,6 +327,8 @@ fn test_7_state_install_update_and_coalescing() {
         &UpdateRequest {
             install_id: out1.install_id.clone(),
             package_path: pkg_v2,
+            expected_base_digest: None,
+            verdict_path: None,
             approve: true,
             deny_new_caps: false,
             rotation_proof_path: None,
@@ -569,6 +574,8 @@ fn test_watchdog_code_only_rollback_and_forward_schema_read_only_recovery() {
         &UpdateRequest {
             install_id: out1.install_id.clone(),
             package_path: pkg_v2.clone(),
+            expected_base_digest: None,
+            verdict_path: None,
             approve: true,
             deny_new_caps: false,
             rotation_proof_path: None,
@@ -631,6 +638,8 @@ fn test_watchdog_code_only_rollback_and_forward_schema_read_only_recovery() {
             &UpdateRequest {
                 install_id: out1.install_id.clone(),
                 package_path: pkg_v2,
+                expected_base_digest: None,
+                verdict_path: None,
                 approve: true,
                 deny_new_caps: false,
                 rotation_proof_path: None,
@@ -689,6 +698,8 @@ fn test_watchdog_code_only_rollback_and_forward_schema_read_only_recovery() {
         &UpdateRequest {
             install_id: out1.install_id.clone(),
             package_path: pkg_v3,
+            expected_base_digest: None,
+            verdict_path: None,
             approve: true,
             deny_new_caps: false,
             rotation_proof_path: None,
@@ -835,6 +846,8 @@ fn test_preflight_locks_reconcile_retention_backup_uninstall_and_repair() {
             &UpdateRequest {
                 install_id: out1.install_id.clone(),
                 package_path: pkg_v2.clone(),
+                expected_base_digest: None,
+                verdict_path: None,
                 approve: true,
                 deny_new_caps: false,
                 rotation_proof_path: None,
@@ -863,6 +876,8 @@ fn test_preflight_locks_reconcile_retention_backup_uninstall_and_repair() {
             &UpdateRequest {
                 install_id: out1.install_id.clone(),
                 package_path: pkg_v2.clone(),
+                expected_base_digest: None,
+                verdict_path: None,
                 approve: true,
                 deny_new_caps: false,
                 rotation_proof_path: None,
@@ -885,6 +900,8 @@ fn test_preflight_locks_reconcile_retention_backup_uninstall_and_repair() {
         &UpdateRequest {
             install_id: out1.install_id.clone(),
             package_path: pkg_v2,
+            expected_base_digest: None,
+            verdict_path: None,
             approve: true,
             deny_new_caps: false,
             rotation_proof_path: None,
@@ -923,6 +940,8 @@ fn test_preflight_locks_reconcile_retention_backup_uninstall_and_repair() {
             &UpdateRequest {
                 install_id: out1.install_id.clone(),
                 package_path: p,
+                expected_base_digest: None,
+                verdict_path: None,
                 approve: true,
                 deny_new_caps: false,
                 rotation_proof_path: None,
@@ -1370,6 +1389,8 @@ fn test_update_pause_at_committed_without_sigkill_preserves_committed_journal() 
         &UpdateRequest {
             install_id: fresh_iid.clone(),
             package_path: pkg_v2,
+            expected_base_digest: None,
+            verdict_path: None,
             approve: true,
             deny_new_caps: false,
             rotation_proof_path: None,
@@ -2064,5 +2085,359 @@ fn test_shell_fallback_strips_psn_and_passes_data_root() {
             "--data-root".to_owned(),
             non_default_dr.to_string_lossy().into_owned(),
         ]
+    );
+}
+
+#[test]
+fn test_f18_expected_base_digest_cas_and_concurrent_update_race() {
+    let h = TempHarness::new("f18_cas_race");
+    let dr = h.data_root();
+    let reg = h.registry();
+    let key = deterministic_key(101);
+    let app_id = Uuid::new_v4().to_string();
+
+    let pkg_v1 = h.write_deskpkg(
+        "cas-v1.deskpkg",
+        &key,
+        &app_id,
+        "CasApp",
+        "1.0.0",
+        vec![Capability::RecordsRead, Capability::RecordsWrite],
+        default_compat(),
+        ">=0.1.0 <0.2.0",
+        1,
+        None,
+    );
+    let pkg_v2a = h.write_deskpkg(
+        "cas-v2a.deskpkg",
+        &key,
+        &app_id,
+        "CasApp",
+        "1.1.0",
+        vec![Capability::RecordsRead, Capability::RecordsWrite],
+        default_compat(),
+        ">=0.1.0 <0.2.0",
+        1,
+        None,
+    );
+    let pkg_v2b = h.write_deskpkg(
+        "cas-v2b.deskpkg",
+        &key,
+        &app_id,
+        "CasApp",
+        "1.2.0",
+        vec![Capability::RecordsRead, Capability::RecordsWrite],
+        default_compat(),
+        ">=0.1.0 <0.2.0",
+        1,
+        None,
+    );
+
+    let out1 =
+        install_package(&dr, &reg, &install_req(pkg_v1, h.apps_dir.clone())).expect("install v1");
+    assert_eq!(out1.mutation_watermark, Some(0));
+    let _ids = seed_sample_rows(&dr, &out1.install_id, 3);
+
+    // Mismatched expected_base_digest fails immediately with CasConflict
+    let mismatch_err = update_package(
+        &dr,
+        &reg,
+        &UpdateRequest {
+            install_id: out1.install_id.clone(),
+            package_path: pkg_v2a.clone(),
+            expected_base_digest: Some("0".repeat(64)),
+            verdict_path: None,
+            approve: true,
+            deny_new_caps: false,
+            rotation_proof_path: None,
+            confirm_rotation: false,
+            host_bin: None,
+            drain_timeout_ms: None,
+            storage_ceiling_bytes: None,
+            pause_at_state: None,
+            simulate_open_window: false,
+            simulate_incompatible_migration: false,
+            simulate_free_bytes_shortfall: None,
+            host_version: None,
+        },
+    );
+    assert!(matches!(mismatch_err, Err(InstallerError::CasConflict(_))));
+
+    // Two concurrent threads racing on the same expected_base_digest: exactly one wins, one fails CasConflict (or LockHeld if lock contended)
+    let dr_a = h.data_root();
+    let dr_b = h.data_root();
+    let iid_a = out1.install_id.clone();
+    let iid_b = out1.install_id.clone();
+    let base_a = out1.active_digest.clone();
+    let base_b = out1.active_digest.clone();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let b1 = barrier.clone();
+    let b2 = barrier.clone();
+
+    let t1 = std::thread::spawn(move || {
+        let reg_a = InstallerRegistry::open(&dr_a).expect("reg a");
+        b1.wait();
+        update_package(
+            &dr_a,
+            &reg_a,
+            &UpdateRequest {
+                install_id: iid_a,
+                package_path: pkg_v2a,
+                expected_base_digest: Some(base_a),
+                verdict_path: None,
+                approve: true,
+                deny_new_caps: false,
+                rotation_proof_path: None,
+                confirm_rotation: false,
+                host_bin: None,
+                drain_timeout_ms: Some(3000),
+                storage_ceiling_bytes: None,
+                pause_at_state: None,
+                simulate_open_window: false,
+                simulate_incompatible_migration: false,
+                simulate_free_bytes_shortfall: None,
+                host_version: None,
+            },
+        )
+    });
+    let t2 = std::thread::spawn(move || {
+        let reg_b = InstallerRegistry::open(&dr_b).expect("reg b");
+        b2.wait();
+        update_package(
+            &dr_b,
+            &reg_b,
+            &UpdateRequest {
+                install_id: iid_b,
+                package_path: pkg_v2b,
+                expected_base_digest: Some(base_b),
+                verdict_path: None,
+                approve: true,
+                deny_new_caps: false,
+                rotation_proof_path: None,
+                confirm_rotation: false,
+                host_bin: None,
+                drain_timeout_ms: Some(3000),
+                storage_ceiling_bytes: None,
+                pause_at_state: None,
+                simulate_open_window: false,
+                simulate_incompatible_migration: false,
+                simulate_free_bytes_shortfall: None,
+                host_version: None,
+            },
+        )
+    });
+
+    let r1 = t1.join().expect("join t1");
+    let r2 = t2.join().expect("join t2");
+    match (&r1, &r2) {
+        (Ok(win), Err(InstallerError::CasConflict(_)))
+        | (Err(InstallerError::CasConflict(_)), Ok(win)) => {
+            assert_eq!(
+                win.previous_digest.as_deref(),
+                Some(out1.active_digest.as_str())
+            );
+            assert_eq!(win.mutation_watermark, Some(0));
+        }
+        other => panic!("expected exactly 1 winner and 1 CasConflict, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_f19_f20_explicit_rollback_validation_restore_metadata_and_rebind_safety() {
+    let h = TempHarness::new("f19_f20_recovery");
+    let dr = h.data_root();
+    let reg = h.registry();
+    let key = deterministic_key(102);
+    let app_id = Uuid::new_v4().to_string();
+
+    let pkg_v1 = h.write_deskpkg(
+        "rec-v1.deskpkg",
+        &key,
+        &app_id,
+        "RecApp",
+        "1.0.0",
+        vec![Capability::RecordsRead, Capability::RecordsWrite],
+        default_compat(),
+        ">=0.1.0 <0.2.0",
+        1,
+        None,
+    );
+    let pkg_v2 = h.write_deskpkg(
+        "rec-v2.deskpkg",
+        &key,
+        &app_id,
+        "RecApp",
+        "1.1.0",
+        vec![Capability::RecordsRead, Capability::RecordsWrite],
+        default_compat(),
+        ">=0.1.0 <0.2.0",
+        1,
+        None,
+    );
+
+    let out1 = install_package(&dr, &reg, &install_req(pkg_v1.clone(), h.apps_dir.clone()))
+        .expect("install v1");
+    let ids = seed_sample_rows(&dr, &out1.install_id, 3);
+    let out2 = update_package(
+        &dr,
+        &reg,
+        &UpdateRequest {
+            install_id: out1.install_id.clone(),
+            package_path: pkg_v2.clone(),
+            expected_base_digest: Some(out1.active_digest.clone()),
+            verdict_path: None,
+            approve: true,
+            deny_new_caps: false,
+            rotation_proof_path: None,
+            confirm_rotation: false,
+            host_bin: None,
+            drain_timeout_ms: None,
+            storage_ceiling_bytes: None,
+            pause_at_state: None,
+            simulate_open_window: false,
+            simulate_incompatible_migration: false,
+            simulate_free_bytes_shortfall: None,
+            host_version: None,
+        },
+    )
+    .expect("update v2");
+
+    let db = AppDatabase::open(&dr, &out1.install_id).expect("db");
+    let backup_path = dr
+        .app_backup_path(&out1.install_id, "pre-note")
+        .expect("ckpt");
+    let bk_receipt = create_verified_backup(&db, &backup_path, "pre-note", true).expect("backup");
+
+    db.records_update(&RecordsUpdateRequest {
+        id: ids[0].clone(),
+        expected_revision: 0,
+        operation_id: "op-post-upd".to_owned(),
+        patch: ReviewPatch {
+            status: Some(Status::Hold),
+            note: Some("preserved-after-rollback".to_owned()),
+        },
+    })
+    .expect("mutate");
+
+    // Rollback to active digest must fail InvalidInput
+    assert!(matches!(
+        rollback_code_only(
+            &dr,
+            &reg,
+            &out1.install_id,
+            Some(&out2.active_digest),
+            false,
+            None,
+            None,
+        ),
+        Err(InstallerError::InvalidInput(_))
+    ));
+
+    // Rollback to v1 explicitly preserves post-update note & reports mutation_watermark
+    let rb = rollback_code_only(
+        &dr,
+        &reg,
+        &out1.install_id,
+        Some(&out1.active_digest),
+        true,
+        Some("f19-explicit"),
+        None,
+    )
+    .expect("explicit rollback");
+    assert_eq!(rb.active_digest, out1.active_digest);
+    assert_eq!(rb.mutation_watermark, 1);
+    let row0 = db.get_record(&ids[0]).expect("get row0").expect("row0");
+    assert_eq!(row0.note, "preserved-after-rollback");
+    assert_eq!(row0.revision, 1);
+
+    // Rescue-first restore returns rescue_checkpoint_id & totals_by_currency
+    let restored =
+        restore_backup(&dr, &reg, &out1.install_id, &backup_path, false).expect("restore");
+    assert!(restored.rescue_checkpoint_id.starts_with("rescue-"));
+    assert_eq!(restored.watermark_seq, bk_receipt.mutation_watermark);
+    assert_eq!(restored.totals_by_currency, bk_receipt.totals_by_currency);
+
+    // Uninstall keeping data, then simulate a pre-commit failure during retained-data reinstall:
+    // app.sqlite MUST NOT be deleted!
+    let uninst = uninstall_app(&dr, &reg, &out1.install_id, false, Some(&h.apps_dir))
+        .expect("uninstall keep data");
+    assert!(uninst.data_retained);
+    let mut failing_rebind = install_req(pkg_v1, h.apps_dir.clone());
+    failing_rebind.install_id = Some(out1.install_id.clone());
+    failing_rebind.pause_at_state = Some("CHECKPOINTED".to_owned());
+    failing_rebind.simulate_free_bytes = Some(1); // triggers DiskSpaceInsufficient pre-commit!
+    assert!(matches!(
+        install_package(&dr, &reg, &failing_rebind),
+        Err(InstallerError::DiskSpaceInsufficient(_))
+    ));
+    let retained_db_path = dr.app_db_path(&out1.install_id).expect("db path");
+    assert!(
+        retained_db_path.is_file(),
+        "retained app.sqlite must survive pre-commit reinstall failure"
+    );
+}
+
+#[test]
+fn test_f21_export_package_and_source_directory_guard() {
+    let h = TempHarness::new("f21_export_hardening");
+    let dr = h.data_root();
+    let reg = h.registry();
+    let key = deterministic_key(103);
+    let app_id = Uuid::new_v4().to_string();
+
+    let pkg_v1 = h.write_deskpkg(
+        "exp-v1.deskpkg",
+        &key,
+        &app_id,
+        "ExportHardened",
+        "1.0.0",
+        vec![Capability::RecordsRead, Capability::FileExport],
+        default_compat(),
+        ">=0.1.0 <0.2.0",
+        1,
+        None,
+    );
+    let out1 =
+        install_package(&dr, &reg, &install_req(pkg_v1, h.apps_dir.clone())).expect("install");
+
+    let pkg_out = h.root.join("exported.deskpkg");
+    let exp_rep = export_package(
+        &dr,
+        &reg,
+        &out1.install_id,
+        &pkg_out,
+        None,
+        None,
+        &[],
+        None,
+        false,
+        false,
+    )
+    .expect("export package");
+    assert_eq!(exp_rep.archive_sha256.len(), 64);
+    assert!(exp_rep.members.contains(&"manifest.json".to_owned()));
+    assert!(
+        exp_rep
+            .members
+            .contains(&"META-INF/signature.ed25519".to_owned())
+    );
+
+    // Non-empty existing directory MUST be refused by export_source
+    let non_empty_dir = h.root.join("existing-downloads");
+    fs::create_dir_all(&non_empty_dir).expect("mkdir");
+    fs::write(non_empty_dir.join("user-file.txt"), b"do not delete").expect("write");
+    let src_err = export_source(&dr, &reg, &out1.install_id, &non_empty_dir, &[]);
+    assert!(matches!(src_err, Err(InstallerError::InvalidInput(_))));
+    assert!(non_empty_dir.join("user-file.txt").is_file());
+
+    // Fresh directory succeeds with lockfile_sha256 & files list
+    let clean_dir = h.root.join("clean-source");
+    let src_rep =
+        export_source(&dr, &reg, &out1.install_id, &clean_dir, &[]).expect("export source");
+    assert_eq!(src_rep.lockfile_sha256.len(), 64);
+    assert!(
+        src_rep
+            .files
+            .contains(&"lockfiles/export-lock.json".to_owned())
     );
 }
