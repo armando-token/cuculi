@@ -348,19 +348,6 @@ export function App() {
     persistent.localModel,
     persistent.hardwareProfile,
   );
-  const semanticDiffItems = useMemo(
-    () => computeSemanticDiff(SPEC_V1_0, draftSpec),
-    [draftSpec],
-  );
-  const sanitizedPayload = useMemo(
-    () =>
-      buildSanitizedBuilderPayload(
-        persistent.spreadsheetDraftMeta.goalPrompt,
-        persistent.spreadsheetDraftMeta.inferredSchemas,
-      ),
-    [persistent.spreadsheetDraftMeta.goalPrompt, persistent.spreadsheetDraftMeta.inferredSchemas],
-  );
-
   const activeInstalledApp: InstalledAppRecord | null =
     installedApps.find((a) => a.installId === activeInstalledId) ??
     installedApps[0] ??
@@ -375,6 +362,34 @@ export function App() {
       return SPEC_V1_0;
     }
   }, [activeInstalledApp?.specJson]);
+
+  const editingTargetId =
+    editingInstallId ?? (urlFlags.updateMode ? activeInstalledId : activeCandidate?.installId);
+  const editingTargetApp = editingTargetId
+    ? installedApps.find((a) => a.installId === editingTargetId) ?? null
+    : null;
+  const editingBaseSpec = useMemo<AppSpecV1>(() => {
+    const raw = editingTargetApp?.specJson;
+    if (!raw) return SPEC_V1_0;
+    try {
+      return validateAppSpec(JSON.parse(raw));
+    } catch {
+      return SPEC_V1_0;
+    }
+  }, [editingTargetApp?.specJson]);
+
+  const semanticDiffItems = useMemo(
+    () => computeSemanticDiff(editingBaseSpec, draftSpec),
+    [editingBaseSpec, draftSpec],
+  );
+  const sanitizedPayload = useMemo(
+    () =>
+      buildSanitizedBuilderPayload(
+        persistent.spreadsheetDraftMeta.goalPrompt,
+        persistent.spreadsheetDraftMeta.inferredSchemas,
+      ),
+    [persistent.spreadsheetDraftMeta.goalPrompt, persistent.spreadsheetDraftMeta.inferredSchemas],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -768,7 +783,20 @@ export function App() {
       persistent.builderEndpoint.trim() ||
       persistent.builderProvider;
     try {
-      if (bridge.mode === "tauri" && privacyPreview) {
+      if (bridge.mode === "tauri") {
+        if (!privacyPreview) {
+          setShowPrivacyModal(false);
+          setSpreadsheetError(true);
+          setSpreadsheetStatus(
+            "Error — privacy disclosure preview must be generated before sending to Builder.",
+          );
+          return;
+        }
+        const fields = persistent.spreadsheetDraftMeta.inferredSchemas.map((s) => ({
+          name: s.header,
+          role: s.role,
+          inferredType: s.inferredType,
+        }));
         const genRes = await bridge.generateOrEditAppSpec({
           receiptId: privacyPreview.receiptId,
           payloadDigest: privacyPreview.payloadDigest,
@@ -782,6 +810,7 @@ export function App() {
             : {}),
           ...(editingInstallId ? { installId: editingInstallId } : {}),
           appName: installNameInput,
+          fields,
           operationId: slot.operationId,
         });
         if (
@@ -794,13 +823,18 @@ export function App() {
         ) {
           return;
         }
+        const parsedSpec = validateAppSpec(genRes.spec);
+        const expectedColumns = parsedSpec.views[0]?.columns;
+        const expectedFilterField = parsedSpec.views[0]?.filter?.field;
+        const expectedFooterScope = parsedSpec.views[0]?.footer?.scope;
         const evalRes = await bridge.evaluateCandidate({
           candidateId: genRes.candidateId,
           candidatePackagePath: genRes.candidatePackagePath,
           installId: genRes.installId,
+          expectedColumns,
+          expectedFilterField,
+          expectedFooterScope,
           expectedSpecHash: genRes.specHash,
-          requirePinnedRenderer: true,
-          runWebviewCheck: true,
         });
         if (
           guardsRef.current.isStale({
@@ -812,7 +846,6 @@ export function App() {
         ) {
           return;
         }
-        const parsedSpec = validateAppSpec(genRes.spec);
         setDraftSpec(parsedSpec);
         setActiveCandidate({
           candidateId: genRes.candidateId,
@@ -821,6 +854,9 @@ export function App() {
           specHash: genRes.specHash,
           treeDigest: genRes.treeDigest,
           installId: genRes.installId,
+          expectedColumns,
+          expectedFilterField,
+          expectedFooterScope,
           evaluationReport: evalRes,
         });
         setReceiptAuditLog((prev) => [
@@ -907,9 +943,12 @@ export function App() {
         candidateId: activeCandidate.candidateId,
         candidatePackagePath: activeCandidate.candidatePackagePath,
         installId: activeCandidate.installId,
+        expectedColumns: activeCandidate.expectedColumns ?? draftSpec.views[0]?.columns,
+        expectedFilterField:
+          activeCandidate.expectedFilterField ?? draftSpec.views[0]?.filter?.field,
+        expectedFooterScope:
+          activeCandidate.expectedFooterScope ?? draftSpec.views[0]?.footer?.scope,
         expectedSpecHash: activeCandidate.specHash,
-        requirePinnedRenderer: true,
-        runWebviewCheck: true,
       });
       if (guardsRef.current.isStale({ slot: "evaluate", startSeq: slot.seq, startDraftEpoch })) {
         return;
@@ -1095,6 +1134,11 @@ export function App() {
       const slot = beginSlot("generate", true);
       if (!slot) return;
       try {
+        const editFields = activeInstalledSpec.fields.map((f) => ({
+          name: f.id,
+          role: f.id,
+          inferredType: f.type,
+        }));
         const preview = await bridge.previewPrivacyDisclosure({
           goal: nlEditPrompt,
           provider: persistent.builderProvider,
@@ -1106,11 +1150,7 @@ export function App() {
             : {}),
           installId: activeInstalledApp.installId,
           purpose: "builder-edit",
-          fields: activeInstalledSpec.fields.map((f) => ({
-            name: f.id,
-            role: f.id,
-            inferredType: f.type,
-          })),
+          fields: editFields,
         });
         const genRes = await bridge.generateOrEditAppSpec({
           receiptId: preview.receiptId,
@@ -1125,15 +1165,18 @@ export function App() {
             : {}),
           installId: activeInstalledApp.installId,
           appName: activeInstalledApp.displayName,
+          fields: editFields,
           operationId: slot.operationId,
         });
+        const nextSpec = validateAppSpec(genRes.spec);
         const evalRes = await bridge.evaluateCandidate({
           candidateId: genRes.candidateId,
           candidatePackagePath: genRes.candidatePackagePath,
           installId: activeInstalledApp.installId,
+          expectedColumns: nextSpec.views[0]?.columns,
+          expectedFilterField: nextSpec.views[0]?.filter?.field,
+          expectedFooterScope: nextSpec.views[0]?.footer?.scope,
           expectedSpecHash: genRes.specHash,
-          requirePinnedRenderer: true,
-          runWebviewCheck: true,
         });
         if (!evalRes.accepted) {
           setRecoveryStatus(
@@ -2018,7 +2061,11 @@ export function App() {
 
             <div className={`studio-banner${urlFlags.candidateMode === "failing_totals" ? " is-error" : ""}`}>
               <div>
-                <strong>Semantic Diff (v1.0 -&gt; v1.1-draft):</strong>{" "}
+                <strong>
+                  {editingTargetApp
+                    ? `Semantic Diff (v${editingTargetApp.version} -> draft):`
+                    : "Semantic Diff (v1.0 -> v1.1-draft):"}
+                </strong>{" "}
                 {semanticDiffItems.join(" | ")}
               </div>
               <div>
@@ -2700,6 +2747,7 @@ export function App() {
                           ...(persistent.destinationLabel.trim()
                             ? { destinationLabel: persistent.destinationLabel.trim() }
                             : {}),
+                          ...(editingInstallId ? { installId: editingInstallId } : {}),
                           fields: persistent.spreadsheetDraftMeta.inferredSchemas.map((s) => ({
                             name: s.header,
                             role: s.role,

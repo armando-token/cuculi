@@ -12,8 +12,9 @@ use antropic_model_router::budget::{
 };
 use antropic_model_router::compiler::{
     SignCandidateMetadata, apply_module_edit_worktree, apply_template_ops, compile_local,
-    edit_and_compile, load_active_spec_for_install, obtain_author_signing_key, sha256_tree,
-    sha256_tree_digest, sign_candidate, sign_candidate_with_metadata, sign_preview_verdict,
+    edit_and_compile, edit_and_compile_for_install, load_active_spec_for_install,
+    obtain_author_signing_key, sha256_tree, sha256_tree_digest, sign_candidate,
+    sign_candidate_with_metadata, sign_preview_verdict,
 };
 use antropic_model_router::error::RouterErrorCode;
 use antropic_model_router::evaluator::{
@@ -24,7 +25,7 @@ use antropic_model_router::privacy::{
     PrivacyPreviewSchemaField, PrivacyPreviewSchemaInput, in_app_suggest, policy_set_local_only,
     privacy_dispatch, privacy_edit_preview, privacy_preview_builder,
     privacy_preview_builder_from_schema, scrub_diagnostic_text, telemetry_flush,
-    verify_and_consume_builder_receipt,
+    verify_and_consume_builder_receipt, verify_and_consume_builder_receipt_bound,
 };
 use antropic_model_router::providers::{
     GenerateOptions, check_local_only_endpoint, default_endpoint_for_provider, discover_models,
@@ -570,6 +571,9 @@ fn compile_local_determinism_src_guards_receipt_and_signing() {
     let verdict_path = tmp.path.join("verdict.json");
     let v = sign_preview_verdict(&pkg_ok, &verdict_path).expect("sign verdict");
     assert_eq!(v["releaseDigest"], verified.release_digest);
+    assert_ne!(v["evaluatorRevision"], EVALUATOR_REVISION);
+    assert_eq!(v["verdictKind"], "manifest_only");
+    assert_eq!(v["behavioralEvaluated"], false);
 
     // Syntax error must omit host path and report relative file name
     let bad_src = tmp.path.join("bad_src");
@@ -808,6 +812,8 @@ fn mock_http_sse_providers_repair_and_cli_integration() {
                 no_repair: false,
                 stream: true,
                 cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
                 keychain_account: None,
             },
         )
@@ -832,6 +838,8 @@ fn mock_http_sse_providers_repair_and_cli_integration() {
                 no_repair: false,
                 stream: false,
                 cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
                 keychain_account: None,
             },
         )
@@ -859,6 +867,8 @@ fn mock_http_sse_providers_repair_and_cli_integration() {
                     no_repair: false,
                     stream: false,
                     cancel_after_ms: None,
+                    base_spec: None,
+                    base_digest: None,
                     keychain_account: None,
                 },
             )
@@ -883,6 +893,8 @@ fn mock_http_sse_providers_repair_and_cli_integration() {
                 no_repair: false,
                 stream: true,
                 cancel_after_ms: Some(10),
+                base_spec: None,
+                base_digest: None,
                 keychain_account: None,
             },
         )
@@ -908,6 +920,8 @@ fn mock_http_sse_providers_repair_and_cli_integration() {
                 no_repair: false,
                 stream: false,
                 cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
                 keychain_account: None,
             },
         )
@@ -1354,6 +1368,8 @@ fn regression_local_only_and_async_fixes() {
                 no_repair: false,
                 stream: false,
                 cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
                 keychain_account: None,
             },
         )
@@ -1361,6 +1377,7 @@ fn regression_local_only_and_async_fixes() {
         .expect_err("stalled server must abort at deadline_ms");
         let elapsed = t0.elapsed();
         assert_eq!(slow_err.code(), RouterErrorCode::ProviderError);
+        assert_eq!(slow_err.0.reason.as_deref(), Some("TIMEOUT"));
         assert!(
             elapsed < Duration::from_secs(1),
             "expected <1s abort, got {elapsed:?}"
@@ -1432,6 +1449,8 @@ fn regression_local_only_and_async_fixes() {
                 no_repair: false,
                 stream: true,
                 cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
                 keychain_account: None,
             },
         )
@@ -1471,6 +1490,8 @@ fn regression_generate_strict_local_blocks_openai_compat_pre_connect_and_allows_
                 no_repair: false,
                 stream: false,
                 cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
                 keychain_account: None,
             },
         )
@@ -1543,6 +1564,8 @@ fn regression_generate_strict_local_blocks_openai_compat_pre_connect_and_allows_
                 no_repair: false,
                 stream: false,
                 cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
                 keychain_account: None,
             },
         )
@@ -1842,6 +1865,8 @@ fn m3_f10_f11_f12_f14_privacy_billing_evaluator_reorder_and_tariffs() {
                 no_repair: true,
                 stream: false,
                 cancel_after_ms: None,
+                base_spec: None,
+                base_digest: None,
                 keychain_account: None,
             },
         )
@@ -2086,4 +2111,169 @@ fn macos_author_signing_key_persists_across_restart_and_fails_closed_when_locked
             .success()
     );
     run_phase("locked");
+}
+
+#[test]
+fn remediation_f11_billed_missing_content_timeout_privacy_dispatch_and_edit_base() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let tmp = TempTestDir::new("rem_f11_f14");
+        let dr = tmp.data_root();
+        let app_id = "app-f11-billed-empty";
+        seed_balance(&dr, app_id, 50_000).unwrap();
+
+        // 1. HTTP 200 JSON missing content but containing usage MUST settle budget_ledger
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _h = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let body = json!({
+                        "id": "chatcmpl-missing-content",
+                        "choices": [{ "message": { "role": "assistant" } }],
+                        "usage": { "prompt_tokens": 100, "completion_tokens": 20 }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let err = generate_appspec(
+            &dr,
+            GenerateOptions {
+                goal: "missing content with usage".to_owned(),
+                provider: Some("openai".to_owned()),
+                endpoint: Some(format!("http://127.0.0.1:{}", addr.port())),
+                model: Some("gpt-4o-mini".to_owned()),
+                app_id: Some(app_id.to_owned()),
+                base_spec: None,
+                base_digest: None,
+                work_class: Some("standard-template".to_owned()),
+                deadline_ms: Some(10_000),
+                max_attempts: 1,
+                no_repair: true,
+                stream: false,
+                cancel_after_ms: None,
+                keychain_account: None,
+            },
+        )
+        .await
+        .expect_err("missing content must fail");
+        assert_eq!(err.code(), RouterErrorCode::SchemaError);
+
+        let conn = open_readonly(&dr.registry_db_path()).unwrap();
+        let (status, settled): (String, Option<i64>) = conn
+            .query_row(
+                "SELECT status, settled_micro_usd FROM budget_ledger WHERE install_id = ?1 ORDER BY rowid DESC LIMIT 1",
+                rusqlite::params![app_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "SETTLED");
+        assert!(settled.unwrap_or(0) > 0);
+
+        // 2. Bound receipt rejects goal/fields mutation with 0 consumption
+        let prev = privacy_preview_builder_from_schema(
+            &dr,
+            PrivacyPreviewSchemaInput {
+                install_id: None,
+                goal: "Original approved goal".to_owned(),
+                fields: vec![],
+                provider: "openai".to_owned(),
+                model: Some("gpt-4o-mini".to_owned()),
+                endpoint: Some(format!("http://127.0.0.1:{}", addr.port())),
+                destination_label: None,
+                purpose: None,
+                ttl_seconds: Some(120),
+                cancel: false,
+            },
+        )
+        .unwrap();
+        let rcpt_id = prev["receiptId"].as_str().unwrap();
+        let digest = prev["payloadDigest"].as_str().unwrap();
+        let err_goal = verify_and_consume_builder_receipt_bound(
+            &dr,
+            rcpt_id,
+            digest,
+            "Mutated malicious goal",
+            Some(&[]),
+            "openai",
+            "gpt-4o-mini",
+            &format!("http://127.0.0.1:{}", addr.port()),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err_goal.0.reason.as_deref(), Some("CONSENT_CHANGED"));
+
+        // 3. CLI privacy_dispatch blocks cancel receipts and consumes send_once atomically
+        let cancel_prev = privacy_preview_builder_from_schema(
+            &dr,
+            PrivacyPreviewSchemaInput {
+                install_id: None,
+                goal: "Canceled disclosure".to_owned(),
+                fields: vec![],
+                provider: "openai".to_owned(),
+                model: Some("gpt-4o-mini".to_owned()),
+                endpoint: Some(format!("http://127.0.0.1:{}", addr.port())),
+                destination_label: None,
+                purpose: None,
+                ttl_seconds: Some(120),
+                cancel: true,
+            },
+        )
+        .unwrap();
+        let cancel_path = tmp.path.join("cancel_prev.json");
+        fs::write(&cancel_path, cancel_prev.to_string()).unwrap();
+        let cancel_err = privacy_dispatch(&dr, &cancel_path, true, None, None, None, None, None)
+            .await
+            .unwrap_err();
+        assert!(cancel_err.to_string().contains("not send_once"));
+
+        // 4. edit_and_compile_for_install fails closed when install_id is missing
+        let wt = tmp.path.join("ec_inst_wt");
+        fs::create_dir_all(wt.join("src")).unwrap();
+        fs::write(wt.join("src/Banner.js"), "export const x = 'a';\n").unwrap();
+        let wt_tree = sha256_tree(&wt).unwrap();
+        let patch_ec = tmp.path.join("patch_ec_inst.json");
+        fs::write(
+            &patch_ec,
+            json!({
+                "baseDigest": sha256_tree_digest(&wt_tree).unwrap(),
+                "operations": [{
+                    "op": "replaceUniqueSpan",
+                    "path": "src/Banner.js",
+                    "expectedFileDigest": wt_tree["src/Banner.js"],
+                    "search": "'a'",
+                    "replace": "'b'"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(
+            edit_and_compile_for_install(
+                &dr,
+                Some("missing-install-id"),
+                &wt,
+                &patch_ec,
+                &tmp.path.join("ec_inst_out"),
+            )
+            .is_err()
+        );
+    });
 }

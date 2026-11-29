@@ -70,6 +70,8 @@ pub struct GenerateOptions {
     pub endpoint: Option<String>,
     pub model: Option<String>,
     pub app_id: Option<String>,
+    pub base_spec: Option<AppSpecV1>,
+    pub base_digest: Option<String>,
     pub work_class: Option<String>,
     pub deadline_ms: Option<u64>,
     pub max_attempts: u32,
@@ -689,6 +691,7 @@ pub async fn dispatch_inference_request_with_key(
         {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => {
+                let is_timeout = e.is_timeout();
                 let now_elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let rem = deadline_ms.saturating_sub(now_elapsed);
                 if attempt < max_attempts && rem > 0 {
@@ -698,11 +701,15 @@ pub async fn dispatch_inference_request_with_key(
                     }
                     continue;
                 }
-                return Err(RouterError::new(
+                let mut err = RouterError::new(
                     crate::error::RouterErrorCode::ProviderError,
                     bound_diagnostic_msg(&format!("provider transport error: {e}")),
                 )
-                .with_retryable(true));
+                .with_retryable(true);
+                if is_timeout {
+                    err = err.with_reason("TIMEOUT");
+                }
+                return Err(err);
             }
             Err(_) => {
                 return Err(RouterError::new(
@@ -808,10 +815,15 @@ pub async fn dispatch_inference_request_with_key(
         {
             Ok(Ok(t)) => t,
             Ok(Err(e)) => {
-                return Err(RouterError::new(
+                let is_timeout = e.is_timeout();
+                let mut err = RouterError::new(
                     crate::error::RouterErrorCode::ProviderError,
                     bound_diagnostic_msg(&format!("failed to read provider body: {e}")),
-                ));
+                );
+                if is_timeout {
+                    err = err.with_retryable(true).with_reason("TIMEOUT");
+                }
+                return Err(err);
             }
             Err(_) => {
                 return Err(RouterError::new(
@@ -828,13 +840,14 @@ pub async fn dispatch_inference_request_with_key(
             )))
         })?;
 
+        let usage = parse_usage_from_body(provider, &body);
         let content_text = extract_content_from_body(provider, &body).ok_or_else(|| {
             RouterError::schema_error("provider JSON missing expected response content field")
+                .with_billed_usage(usage.clone())
         })?;
         let provider_request_id = header_req_id
             .or_else(|| body.get("id").and_then(Value::as_str).map(str::to_owned))
             .unwrap_or_else(|| format!("req-{}", Uuid::new_v4()));
-        let usage = parse_usage_from_body(provider, &body);
 
         return Ok(ProviderCallOutcome {
             content_text,
@@ -1094,10 +1107,19 @@ pub async fn generate_appspec(
     )?;
 
     let client = build_no_proxy_client(deadline_ms.max(1))?;
-    let prompt = format!(
-        "Generate an AppSpecV1 JSON document (specVersion=1, archetype=review-table, entity=records) for goal: {}",
-        opts.goal
-    );
+    let prompt = if let Some(ref base_spec) = opts.base_spec {
+        let base_json = serde_json::to_string(base_spec).unwrap_or_default();
+        let digest_label = opts.base_digest.as_deref().unwrap_or("unknown");
+        format!(
+            "Edit an existing AppSpecV1 JSON document (specVersion=1, archetype=review-table, entity=records, baseDigest={digest_label}) according to goal: {}\nBase AppSpecV1 JSON:\n{base_json}",
+            opts.goal
+        )
+    } else {
+        format!(
+            "Generate an AppSpecV1 JSON document (specVersion=1, archetype=review-table, entity=records) for goal: {}",
+            opts.goal
+        )
+    };
 
     let call_res = dispatch_inference_request_with_key(
         &client,
@@ -1116,7 +1138,32 @@ pub async fn generate_appspec(
     let outcome = match call_res {
         Ok(o) => o,
         Err(e) => {
-            if e.is_canceled() {
+            if let Some(ref raw_u) = e.0.billed_usage {
+                let cache_read = raw_u.cache_read_tokens.unwrap_or(0);
+                let cache_write = raw_u.cache_write_tokens.unwrap_or(0);
+                let uncached = raw_u.prompt_tokens.saturating_sub(cache_read);
+                match price_from_tariff(
+                    &tariff,
+                    uncached,
+                    cache_read,
+                    cache_write,
+                    raw_u.completion_tokens,
+                    raw_u.reasoning_tokens,
+                ) {
+                    Ok(settled) => {
+                        let _ = settle_reservation(
+                            data_root,
+                            &reservation_id,
+                            settled,
+                            i64::try_from(raw_u.prompt_tokens).unwrap_or(i64::MAX),
+                            i64::try_from(raw_u.completion_tokens).unwrap_or(i64::MAX),
+                        );
+                    }
+                    Err(_) => {
+                        let _ = hold_unknown_reservation(data_root, &reservation_id);
+                    }
+                }
+            } else if e.is_canceled() {
                 let _ = hold_unknown_reservation(data_root, &reservation_id);
             } else {
                 let _ = release_reservation(data_root, &reservation_id);

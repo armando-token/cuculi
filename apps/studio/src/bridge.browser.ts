@@ -443,9 +443,7 @@ export class BrowserFixtureBridge implements StudioBridge {
   async generateOrEditAppSpec(
     req: StudioGenerateOrEditRequest,
   ): Promise<StudioGenerateOrEditResult> {
-    const base = req.specOverride
-      ? validateAppSpec(req.specOverride)
-      : validateAppSpec(SPEC_V1_1);
+    const base = validateAppSpec(SPEC_V1_1);
     const specHex = await sha256TextHex(JSON.stringify(base));
     const candidateId = `cand-${specHex.slice(0, 12)}`;
     return {

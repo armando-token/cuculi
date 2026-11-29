@@ -55,6 +55,7 @@ pub struct RouterErrorDetails {
     pub canceled: Option<bool>,
     pub reservation_held: Option<bool>,
     pub verification_status: Option<String>,
+    pub billed_usage: Option<crate::providers::RawUsageCounts>,
     pub message: String,
 }
 
@@ -73,6 +74,7 @@ impl RouterError {
             canceled: None,
             reservation_held: None,
             verification_status: None,
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -95,6 +97,7 @@ impl RouterError {
             canceled: None,
             reservation_held: None,
             verification_status: None,
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -109,6 +112,7 @@ impl RouterError {
             canceled: None,
             reservation_held: None,
             verification_status: None,
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -123,6 +127,7 @@ impl RouterError {
             canceled: None,
             reservation_held: None,
             verification_status: None,
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -137,6 +142,7 @@ impl RouterError {
             canceled: None,
             reservation_held: None,
             verification_status: None,
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -151,6 +157,7 @@ impl RouterError {
             canceled: Some(true),
             reservation_held: Some(true),
             verification_status: None,
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -165,6 +172,7 @@ impl RouterError {
             canceled: None,
             reservation_held: None,
             verification_status: Some("unverified".to_owned()),
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -179,6 +187,7 @@ impl RouterError {
             canceled: None,
             reservation_held: None,
             verification_status: Some("unverified".to_owned()),
+            billed_usage: None,
             message: message.into(),
         }))
     }
@@ -190,6 +199,11 @@ impl RouterError {
 
     pub fn with_reason(mut self, r: impl Into<String>) -> Self {
         self.0.reason = Some(r.into());
+        self
+    }
+
+    pub fn with_billed_usage(mut self, usage: Option<crate::providers::RawUsageCounts>) -> Self {
+        self.0.billed_usage = usage;
         self
     }
 
@@ -277,6 +291,7 @@ impl From<antropic_broker::BrokerError> for RouterError {
                 canceled: None,
                 reservation_held: None,
                 verification_status: None,
+                billed_usage: None,
                 message,
             })),
             B::BudgetInsufficient { reason, message } => {

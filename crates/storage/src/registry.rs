@@ -14,7 +14,7 @@ use crate::locks::utc_now_rfc3339;
 use crate::paths::{DataRoot, validate_digest_hex, validate_safe_id};
 use crate::sqlite_env::open_writer;
 
-pub const REGISTRY_SCHEMA_VERSION: u32 = 3;
+pub const REGISTRY_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -207,6 +207,8 @@ pub struct PrivacyReceiptRecord {
     pub created_at: String,
     #[serde(default)]
     pub grant_epoch: Option<u64>,
+    #[serde(default)]
+    pub payload_text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -934,12 +936,13 @@ impl RegistryDb {
         conn.execute(
             "INSERT INTO privacy_receipts (
                 receipt_id, install_id, request_id, scope, provider, model, destination,
-                purpose, payload_digest, decision, route, expires_at, consumed, created_at, grant_epoch
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                purpose, payload_digest, decision, route, expires_at, consumed, created_at, grant_epoch, payload_text
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
             ON CONFLICT(receipt_id) DO UPDATE SET
                 decision = excluded.decision,
                 consumed = excluded.consumed,
-                grant_epoch = excluded.grant_epoch",
+                grant_epoch = excluded.grant_epoch,
+                payload_text = COALESCE(excluded.payload_text, privacy_receipts.payload_text)",
             params![
                 rec.receipt_id,
                 rec.install_id,
@@ -956,6 +959,7 @@ impl RegistryDb {
                 i64::from(rec.consumed),
                 rec.created_at,
                 grant_epoch_i64,
+                rec.payload_text,
             ],
         )?;
         Ok(())
@@ -968,7 +972,7 @@ impl RegistryDb {
         let conn = self.writer_lock()?;
         conn.query_row(
             "SELECT receipt_id, install_id, request_id, scope, provider, model, destination,
-                    purpose, payload_digest, decision, route, expires_at, consumed, created_at, grant_epoch
+                    purpose, payload_digest, decision, route, expires_at, consumed, created_at, grant_epoch, payload_text
              FROM privacy_receipts WHERE receipt_id = ?1",
             params![receipt_id],
             |r| {
@@ -989,6 +993,7 @@ impl RegistryDb {
                     consumed: r.get::<_, i64>(12)? != 0,
                     created_at: r.get(13)?,
                     grant_epoch: ge.and_then(|v| u64::try_from(v).ok()),
+                    payload_text: r.get(15)?,
                 })
             },
         )
@@ -1007,6 +1012,30 @@ impl RegistryDb {
         expected_install_id: Option<&str>,
         current_grant_epoch: Option<u64>,
     ) -> Result<PrivacyReceiptRecord, StorageError> {
+        self.consume_privacy_receipt_atomic_bound(
+            receipt_id,
+            expected_payload_digest,
+            None,
+            expected_provider,
+            expected_destination,
+            expected_model,
+            expected_install_id,
+            current_grant_epoch,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn consume_privacy_receipt_atomic_bound(
+        &self,
+        receipt_id: &str,
+        expected_payload_digest: &str,
+        expected_goal: Option<&str>,
+        expected_provider: &str,
+        expected_destination: &str,
+        expected_model: &str,
+        expected_install_id: Option<&str>,
+        current_grant_epoch: Option<u64>,
+    ) -> Result<PrivacyReceiptRecord, StorageError> {
         use time::OffsetDateTime;
         use time::format_description::well_known::Rfc3339;
 
@@ -1016,7 +1045,7 @@ impl RegistryDb {
             let stored = conn
                 .query_row(
                     "SELECT receipt_id, install_id, request_id, scope, provider, model, destination,
-                            purpose, payload_digest, decision, route, expires_at, consumed, created_at, grant_epoch
+                            purpose, payload_digest, decision, route, expires_at, consumed, created_at, grant_epoch, payload_text
                      FROM privacy_receipts WHERE receipt_id = ?1",
                     params![receipt_id],
                     |r| {
@@ -1037,6 +1066,7 @@ impl RegistryDb {
                             consumed: r.get::<_, i64>(12)? != 0,
                             created_at: r.get(13)?,
                             grant_epoch: ge.and_then(|v| u64::try_from(v).ok()),
+                            payload_text: r.get(15)?,
                         })
                     },
                 )
@@ -1058,29 +1088,57 @@ impl RegistryDb {
             }
             if stored.payload_digest != expected_payload_digest {
                 return Err(StorageError::InvalidData(
-                    "payload digest mismatch against approved privacy receipt".to_owned(),
+                    "CONSENT_CHANGED: payload digest mismatch against approved privacy receipt"
+                        .to_owned(),
                 ));
+            }
+            if let Some(exp_goal) = expected_goal {
+                let pt = stored.payload_text.as_deref().ok_or_else(|| {
+                    StorageError::InvalidData(
+                        "CONSENT_CHANGED: approved privacy receipt missing canonical payload_text; re-approve disclosure".to_owned(),
+                    )
+                })?;
+                if sha256_hex(pt.as_bytes()) != stored.payload_digest {
+                    return Err(StorageError::InvalidData(
+                        "CONSENT_CHANGED: stored privacy receipt payload_text digest mismatch"
+                            .to_owned(),
+                    ));
+                }
+                let pt_val: serde_json::Value = serde_json::from_str(pt).map_err(|e| {
+                    StorageError::InvalidData(format!(
+                        "CONSENT_CHANGED: stored privacy receipt payload_text invalid JSON: {e}"
+                    ))
+                })?;
+                if pt_val.get("goal").and_then(|v| v.as_str()) != Some(exp_goal) {
+                    return Err(StorageError::InvalidData(
+                        "CONSENT_CHANGED: goal changed since privacy disclosure was approved"
+                            .to_owned(),
+                    ));
+                }
             }
             if !stored.provider.eq_ignore_ascii_case(expected_provider) {
                 return Err(StorageError::InvalidData(
-                    "provider mismatch against approved privacy receipt".to_owned(),
+                    "CONSENT_CHANGED: provider mismatch against approved privacy receipt"
+                        .to_owned(),
                 ));
             }
             let norm_stored_dest = stored.destination.trim_end_matches('/');
             let norm_exp_dest = expected_destination.trim_end_matches('/');
             if norm_stored_dest != norm_exp_dest {
                 return Err(StorageError::InvalidData(
-                    "destination mismatch against approved privacy receipt".to_owned(),
+                    "CONSENT_CHANGED: destination mismatch against approved privacy receipt"
+                        .to_owned(),
                 ));
             }
             if stored.model != expected_model {
                 return Err(StorageError::InvalidData(
-                    "model mismatch against approved privacy receipt".to_owned(),
+                    "CONSENT_CHANGED: model mismatch against approved privacy receipt".to_owned(),
                 ));
             }
             if stored.install_id.as_deref() != expected_install_id {
                 return Err(StorageError::InvalidData(
-                    "install_id mismatch against approved privacy receipt".to_owned(),
+                    "CONSENT_CHANGED: install_id mismatch against approved privacy receipt"
+                        .to_owned(),
                 ));
             }
             if expected_install_id.is_some() && stored.grant_epoch != current_grant_epoch {
@@ -1095,6 +1153,131 @@ impl RegistryDb {
             if OffsetDateTime::now_utc() >= expires_at {
                 return Err(StorageError::InvalidData(
                     "privacy receipt expired; re-approve disclosure before dispatch".to_owned(),
+                ));
+            }
+
+            let changed = conn.execute(
+                "UPDATE privacy_receipts SET consumed = 1 WHERE receipt_id = ?1 AND consumed = 0",
+                params![receipt_id],
+            )?;
+            if changed != 1 {
+                return Err(StorageError::InvalidData(format!(
+                    "privacy receipt '{receipt_id}' could not be consumed atomically"
+                )));
+            }
+
+            let mut out = stored;
+            out.consumed = true;
+            Ok(out)
+        })();
+
+        match res {
+            Ok(out) => {
+                conn.execute_batch("COMMIT")?;
+                Ok(out)
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn consume_privacy_receipt_for_dispatch_atomic(
+        &self,
+        receipt_id: &str,
+        expected_payload_digest: &str,
+        override_endpoint: Option<&str>,
+        override_provider: Option<&str>,
+        override_purpose: Option<&str>,
+        clock_advance_sec: i64,
+    ) -> Result<PrivacyReceiptRecord, StorageError> {
+        use time::format_description::well_known::Rfc3339;
+        use time::{Duration, OffsetDateTime};
+
+        let conn = self.writer_lock()?;
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let res = (|| -> Result<PrivacyReceiptRecord, StorageError> {
+            let stored = conn
+                .query_row(
+                    "SELECT receipt_id, install_id, request_id, scope, provider, model, destination,
+                            purpose, payload_digest, decision, route, expires_at, consumed, created_at, grant_epoch, payload_text
+                     FROM privacy_receipts WHERE receipt_id = ?1",
+                    params![receipt_id],
+                    |r| {
+                        let ge: Option<i64> = r.get(14)?;
+                        Ok(PrivacyReceiptRecord {
+                            receipt_id: r.get(0)?,
+                            install_id: r.get(1)?,
+                            request_id: r.get(2)?,
+                            scope: r.get(3)?,
+                            provider: r.get(4)?,
+                            model: r.get(5)?,
+                            destination: r.get(6)?,
+                            purpose: r.get(7)?,
+                            payload_digest: r.get(8)?,
+                            decision: r.get(9)?,
+                            route: r.get(10)?,
+                            expires_at: r.get(11)?,
+                            consumed: r.get::<_, i64>(12)? != 0,
+                            created_at: r.get(13)?,
+                            grant_epoch: ge.and_then(|v| u64::try_from(v).ok()),
+                            payload_text: r.get(15)?,
+                        })
+                    },
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    StorageError::NotFound(format!("privacy receipt '{receipt_id}' not found"))
+                })?;
+
+            if stored.decision != "send_once" {
+                return Err(StorageError::InvalidData(format!(
+                    "privacy receipt '{receipt_id}' decision '{}' is not send_once",
+                    stored.decision
+                )));
+            }
+            if stored.consumed {
+                return Err(StorageError::InvalidData(format!(
+                    "privacy receipt '{receipt_id}' has already been consumed"
+                )));
+            }
+            if stored.payload_digest != expected_payload_digest {
+                return Err(StorageError::InvalidData(
+                    "payload digest mismatch against approved privacy receipt; dispatch blocked pre-send".to_owned(),
+                ));
+            }
+            if let Some(ep) = override_endpoint
+                && ep != stored.destination
+            {
+                return Err(StorageError::InvalidData(
+                    "destination mismatch against approved privacy receipt; dispatch blocked pre-send".to_owned(),
+                ));
+            }
+            if let Some(prov) = override_provider
+                && prov != stored.provider
+            {
+                return Err(StorageError::InvalidData(
+                    "provider mismatch against approved privacy receipt (credential reuse forbidden); dispatch blocked pre-send".to_owned(),
+                ));
+            }
+            if let Some(purp) = override_purpose
+                && purp != stored.purpose
+            {
+                return Err(StorageError::InvalidData(
+                    "purpose mismatch against approved privacy receipt; dispatch blocked pre-send"
+                        .to_owned(),
+                ));
+            }
+
+            let expires_at = OffsetDateTime::parse(&stored.expires_at, &Rfc3339).map_err(|e| {
+                StorageError::InvalidData(format!("invalid receipt expires_at timestamp: {e}"))
+            })?;
+            let effective_now = OffsetDateTime::now_utc() + Duration::seconds(clock_advance_sec);
+            if effective_now >= expires_at {
+                return Err(StorageError::InvalidData(
+                    "privacy receipt expired; dispatch blocked pre-send".to_owned(),
                 ));
             }
 
@@ -1462,7 +1645,7 @@ impl RegistryDb {
         let lim = i64::try_from(limit.min(500)).unwrap_or(500);
         let mut stmt = conn.prepare(
             "SELECT receipt_id, install_id, request_id, scope, provider, model, destination,
-                    purpose, payload_digest, decision, route, expires_at, consumed, created_at, grant_epoch
+                    purpose, payload_digest, decision, route, expires_at, consumed, created_at, grant_epoch, payload_text
              FROM privacy_receipts
              ORDER BY created_at DESC, rowid DESC
              LIMIT ?1",
@@ -1487,6 +1670,7 @@ impl RegistryDb {
                 consumed: r.get::<_, i64>(12)? != 0,
                 created_at: r.get(13)?,
                 grant_epoch: ge.and_then(|v| u64::try_from(v).ok()),
+                payload_text: r.get(15)?,
             });
         }
         Ok(out)
@@ -2151,11 +2335,16 @@ fn migrate_registry_schema(conn: &Connection) -> Result<(), StorageError> {
             ensure_v1_tables(conn)?;
             ensure_v2_tables(conn)?;
             ensure_v3_tables(conn)?;
+            ensure_v4_tables(conn)?;
         } else if current_ver == 1 {
             ensure_v2_tables(conn)?;
             ensure_v3_tables(conn)?;
+            ensure_v4_tables(conn)?;
         } else if current_ver == 2 {
             ensure_v3_tables(conn)?;
+            ensure_v4_tables(conn)?;
+        } else if current_ver == 3 {
+            ensure_v4_tables(conn)?;
         }
         conn.execute_batch(&format!("PRAGMA user_version = {REGISTRY_SCHEMA_VERSION};"))?;
         Ok(())
@@ -2462,5 +2651,25 @@ fn ensure_v3_tables(conn: &Connection) -> Result<(), StorageError> {
             ON generation_jobs(caller_label, operation_id);
         ",
     )?;
+    Ok(())
+}
+
+fn ensure_v4_tables(conn: &Connection) -> Result<(), StorageError> {
+    ensure_v3_tables(conn)?;
+    let mut has_payload_text = false;
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(privacy_receipts)")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let name: String = r.get(1)?;
+            if name == "payload_text" {
+                has_payload_text = true;
+                break;
+            }
+        }
+    }
+    if !has_payload_text {
+        conn.execute_batch("ALTER TABLE privacy_receipts ADD COLUMN payload_text TEXT;")?;
+    }
     Ok(())
 }

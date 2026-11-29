@@ -569,7 +569,7 @@ fn registry_v1_migrates_to_v2_preserving_existing_rows() {
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(ver, antropic_storage::REGISTRY_SCHEMA_VERSION);
-    assert_eq!(ver, 3);
+    assert_eq!(ver, 4);
 
     let lease_count: i64 = con
         .query_row(
@@ -654,16 +654,74 @@ fn registry_v2_migrates_to_v3_idempotently() {
         .unwrap();
     }
 
-    let registry = RegistryDb::open(&data_root).expect("v2 must migrate cleanly to v3");
+    let registry = RegistryDb::open(&data_root).expect("v2 must migrate cleanly to v4");
     let rcpt = registry
         .get_privacy_receipt("rcpt-v2")
         .unwrap()
         .expect("v2 privacy receipt must survive migration");
     assert_eq!(rcpt.grant_epoch, None);
+    assert_eq!(rcpt.payload_text, None);
 
-    // Reopening at v3 is idempotent
+    // Reopening at v4 is idempotent
     drop(registry);
-    let _reopened = RegistryDb::open(&data_root).expect("v3 reopen must succeed");
+    let _reopened = RegistryDb::open(&data_root).expect("v4 reopen must succeed");
+}
+
+#[test]
+fn registry_v3_migrates_to_v4_with_payload_text_idempotently() {
+    let td = TestDir::new("v3_to_v4_migration");
+    let data_root = DataRoot::resolve(Some(td.path())).unwrap();
+    data_root.ensure_layout().unwrap();
+    let db_path = data_root.registry_db_path();
+
+    {
+        let con = Connection::open(&db_path).unwrap();
+        con.execute_batch(
+            "
+            CREATE TABLE privacy_receipts (
+                receipt_id TEXT PRIMARY KEY,
+                install_id TEXT,
+                request_id TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL,
+                destination TEXT NOT NULL,
+                purpose TEXT NOT NULL,
+                payload_digest TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                route TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                consumed INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                grant_epoch INTEGER
+            ) STRICT;
+            INSERT INTO privacy_receipts (
+                receipt_id, install_id, request_id, scope, provider, model, destination,
+                purpose, payload_digest, decision, route, expires_at, consumed, created_at, grant_epoch
+            ) VALUES ('rcpt-v3', NULL, 'req-1', 'cloud_builder', 'openai', 'gpt-4o-mini', 'https://api.openai.com', 'builder-generate', 'abc', 'send_once', 'cloud', '2099-01-01T00:00:00Z', 0, '2026-11-01T00:00:00Z', 1);
+            PRAGMA user_version = 3;
+            ",
+        )
+        .unwrap();
+    }
+
+    let registry = RegistryDb::open(&data_root).expect("v3 must migrate cleanly to v4");
+    let rcpt = registry
+        .get_privacy_receipt("rcpt-v3")
+        .unwrap()
+        .expect("v3 privacy receipt must survive migration");
+    assert_eq!(rcpt.grant_epoch, Some(1));
+    assert_eq!(rcpt.payload_text, None);
+
+    let con = Connection::open(&db_path).unwrap();
+    let ver: u32 = con
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ver, 4);
+
+    // Reopening at v4 is idempotent
+    drop(registry);
+    let _reopened = RegistryDb::open(&data_root).expect("v4 reopen must succeed");
 }
 
 #[test]

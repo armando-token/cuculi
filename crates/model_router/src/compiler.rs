@@ -19,7 +19,6 @@ use uuid::Uuid;
 
 use crate::budget::{ensure_registry, utc_now_rfc3339};
 use crate::error::{RouterError, RouterErrorCode};
-use crate::evaluator::EVALUATOR_REVISION;
 
 const RENDERER_INDEX_HTML: &[u8] = include_bytes!("../../../packages/renderer/dist/index.html");
 const RENDERER_INDEX_JS: &[u8] = include_bytes!("../../../packages/renderer/dist/assets/index.js");
@@ -973,6 +972,16 @@ pub fn edit_and_compile(
     patch_path: &Path,
     out_dir: &Path,
 ) -> Result<Value, RouterError> {
+    edit_and_compile_for_install(data_root, None, worktree_dir, patch_path, out_dir)
+}
+
+pub fn edit_and_compile_for_install(
+    data_root: &DataRoot,
+    install_id: Option<&str>,
+    worktree_dir: &Path,
+    patch_path: &Path,
+    out_dir: &Path,
+) -> Result<Value, RouterError> {
     let stage_id = format!("edit-compile-{}", Uuid::new_v4());
     let stage_dir = data_root.staging_dir().join(&stage_id);
     if let Some(parent) = stage_dir.parent() {
@@ -986,15 +995,46 @@ pub fn edit_and_compile(
     }
 
     let staged_spec = stage_dir.join("app").join("spec.json");
-    let fallback_spec = stage_dir.join("__default_spec.json");
+    let staged_src = stage_dir.join("src");
     let spec_to_use: PathBuf = if staged_spec.is_file() {
         staged_spec
-    } else {
-        fs::write(&fallback_spec, DEFAULT_CSV_REVIEW_SPEC)?;
+    } else if let Some(iid) = install_id {
+        let (_active_digest, active_spec) = match load_active_spec_for_install(data_root, iid) {
+            Ok(res) => res,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&stage_dir);
+                return Err(e);
+            }
+        };
+        let active_spec_path = stage_dir.join("__active_install_spec.json");
+        let serialized = match serde_json::to_string_pretty(&active_spec) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&stage_dir);
+                return Err(RouterError::validation(format!(
+                    "failed serializing active install spec: {e}"
+                )));
+            }
+        };
+        if let Err(e) = fs::write(&active_spec_path, serialized) {
+            let _ = fs::remove_dir_all(&stage_dir);
+            return Err(RouterError::from(e));
+        }
+        active_spec_path
+    } else if staged_src.is_dir() {
+        let fallback_spec = stage_dir.join("__default_spec.json");
+        if let Err(e) = fs::write(&fallback_spec, DEFAULT_CSV_REVIEW_SPEC) {
+            let _ = fs::remove_dir_all(&stage_dir);
+            return Err(RouterError::from(e));
+        }
         fallback_spec
+    } else {
+        let _ = fs::remove_dir_all(&stage_dir);
+        return Err(RouterError::validation(
+            "edit_and_compile requires app/spec.json or an active install_id",
+        ));
     };
 
-    let staged_src = stage_dir.join("src");
     let src_opt = if staged_src.is_dir() {
         Some(staged_src.as_path())
     } else {
@@ -1036,6 +1076,7 @@ pub fn load_active_spec_for_install(
 }
 
 pub fn sign_preview_verdict(pkg_path: &Path, out_path: &Path) -> Result<Value, RouterError> {
+    const PREVIEW_MANIFEST_ONLY_REVISION: &str = "cuculi-preview-manifest-only-v1";
     let verified = read_and_verify_deskpkg_file(pkg_path)?;
     let verdict_digest = sha256_hex(verified.release_digest.as_bytes());
     let created_at = utc_now_rfc3339();
@@ -1049,7 +1090,9 @@ pub fn sign_preview_verdict(pkg_path: &Path, out_path: &Path) -> Result<Value, R
     let payload = json!({
         "ok": true,
         "releaseDigest": verified.release_digest,
-        "evaluatorRevision": EVALUATOR_REVISION,
+        "evaluatorRevision": PREVIEW_MANIFEST_ONLY_REVISION,
+        "verdictKind": "manifest_only",
+        "behavioralEvaluated": false,
         "disposition": "ACCEPTED",
         "checksRun": checks_run,
         "accepted": true,
@@ -1068,7 +1111,9 @@ pub fn sign_preview_verdict(pkg_path: &Path, out_path: &Path) -> Result<Value, R
     Ok(json!({
         "ok": true,
         "releaseDigest": verified.release_digest,
-        "evaluatorRevision": EVALUATOR_REVISION,
+        "evaluatorRevision": PREVIEW_MANIFEST_ONLY_REVISION,
+        "verdictKind": "manifest_only",
+        "behavioralEvaluated": false,
         "disposition": "ACCEPTED",
         "verdictDigest": verdict_digest,
     }))

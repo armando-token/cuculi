@@ -385,7 +385,7 @@ export type StudioGenerateOrEditRequest = {
   workClass?: string;
   operationId?: string;
   deadlineMs?: number;
-  specOverride?: Record<string, unknown>;
+  fields?: StudioSchemaFieldInput[];
   expectedColumns?: string[];
   expectedFilterField?: string;
   expectedFooterScope?: string;
@@ -447,8 +447,6 @@ export type StudioEvaluateCandidateRequest = {
   expectedFilterField?: string;
   expectedFooterScope?: string;
   expectedSpecHash?: string;
-  requirePinnedRenderer?: boolean;
-  runWebviewCheck?: boolean;
 };
 
 export type StudioEvaluateCandidateResult = {
@@ -478,5 +476,8 @@ export type ActiveCandidateState = {
   specHash: string;
   treeDigest: string;
   installId?: string;
+  expectedColumns?: string[];
+  expectedFilterField?: string;
+  expectedFooterScope?: string;
   evaluationReport: StudioEvaluateCandidateResult | null;
 };

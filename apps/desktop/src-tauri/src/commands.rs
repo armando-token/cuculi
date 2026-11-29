@@ -19,12 +19,13 @@ use antropic_model_router::tariffs::default_model_for_provider;
 use antropic_model_router::{
     BehavioralEvalExpectations, EVALUATOR_REVISION, GenerateOptions, PrivacyPreviewSchemaField,
     PrivacyPreviewSchemaInput, RouterError, SignCandidateMetadata, compile_local,
-    default_endpoint_for_provider, evaluate_candidate_package, generate_appspec,
+    default_endpoint_for_provider, evaluate_candidate_checks, generate_appspec,
     keychain_account_for_scope, keychain_delete_scoped, keychain_set_scoped,
-    keychain_status_scoped, load_local_only_state, lookup_provider_api_key_strict,
-    normalize_provider_key, policy_set_local_only, privacy_preview_builder_from_schema,
-    probe_endpoint_for_account, sha256_tree, sha256_tree_digest, sign_candidate_with_metadata,
-    verify_and_consume_builder_receipt,
+    keychain_status_scoped, load_active_spec_for_install, load_local_only_state,
+    lookup_provider_api_key_strict, normalize_provider_key, policy_set_local_only,
+    privacy_preview_builder_from_schema, probe_endpoint_for_account,
+    record_behavioral_verdict_report, sha256_tree, sha256_tree_digest,
+    sign_candidate_with_metadata, verify_and_consume_builder_receipt_bound,
 };
 use antropic_storage::{
     AppDatabase, GenerationJobRecord, REGISTRY_SCHEMA_VERSION, SeedRecord, StorageError,
@@ -51,7 +52,8 @@ use crate::studio_dto::{
     StudioKeychainStatusRequest, StudioListInstalledRecordsRequest,
     StudioListInstalledRecordsResult, StudioOpStatus, StudioPrivacyPreviewRequest,
     StudioPrivacyPreviewResult, StudioProbeEndpointRequest, StudioProbeEndpointResult,
-    StudioSetLocalOnlyRequest, StudioSetLocalOnlyResult, VersionHistoryEntryDto,
+    StudioSchemaFieldInput, StudioSetLocalOnlyRequest, StudioSetLocalOnlyResult,
+    VersionHistoryEntryDto,
 };
 
 fn resolve_and_verify_caller(
@@ -1422,67 +1424,13 @@ fn studio_install_package_with_apps_dir(
         err_json
     })?;
 
-    let effective_verdict_path: PathBuf = if let Some(vp_str) = req.verdict_path.as_deref() {
-        let vp = PathBuf::from(vp_str);
-        let raw_v = fs::read_to_string(&vp).map_err(|e| {
-            let err_json = format_studio_error_json(
-                "CAPABILITY_UNAVAILABLE",
-                StudioErrorCategory::Compatibility,
-                false,
-                Some("BEHAVIORAL_EVAL_REQUIRED"),
-                &format!("failed reading behavioral verdict '{}': {e}", vp.display()),
-            );
-            let _ = state.broker.registry().complete_studio_op(
-                &binding.label,
-                op_id,
-                "failed",
-                None,
-                None,
-                Some(&err_json),
-            );
-            err_json
-        })?;
-        let val: Value = serde_json::from_str(&raw_v).unwrap_or(Value::Null);
-        let matches_digest = val.get("releaseDigest").and_then(Value::as_str)
-            == Some(verified_pkg.release_digest.as_str());
-        let matches_rev =
-            val.get("evaluatorRevision").and_then(Value::as_str) == Some(EVALUATOR_REVISION);
-        let accepted = val.get("accepted").and_then(Value::as_bool) == Some(true)
-            && val.get("disposition").and_then(Value::as_str) == Some("ACCEPTED");
-        if !(matches_digest && matches_rev && accepted) {
-            let err_json = format_studio_error_json(
-                "CAPABILITY_UNAVAILABLE",
-                StudioErrorCategory::Compatibility,
-                false,
-                Some("BEHAVIORAL_EVAL_REQUIRED"),
-                "Behavioral verdict did not PASS for this candidate releaseDigest and evaluatorRevision; install blocked.",
-            );
-            let _ = state.broker.registry().complete_studio_op(
-                &binding.label,
-                op_id,
-                "failed",
-                None,
-                None,
-                Some(&err_json),
-            );
-            return Err(err_json);
-        }
-        vp
-    } else if let Ok(Some(rec)) = state
-        .broker
-        .registry()
-        .get_latest_accepted_verdict_for_digest(&verified_pkg.release_digest, EVALUATOR_REVISION)
-        && let Some(vp_str) = rec.verdict_path
-        && PathBuf::from(&vp_str).is_file()
-    {
-        PathBuf::from(vp_str)
-    } else {
+    let fail_verdict = |msg: &str| -> String {
         let err_json = format_studio_error_json(
             "CAPABILITY_UNAVAILABLE",
             StudioErrorCategory::Compatibility,
             false,
             Some("BEHAVIORAL_EVAL_REQUIRED"),
-            "Verified publisher signature alone cannot authorize install; a matching ACCEPTED behavioral verdict is required.",
+            msg,
         );
         let _ = state.broker.registry().complete_studio_op(
             &binding.label,
@@ -1492,8 +1440,98 @@ fn studio_install_package_with_apps_dir(
             None,
             Some(&err_json),
         );
-        return Err(err_json);
+        err_json
     };
+
+    let db_verdict = state
+        .broker
+        .registry()
+        .get_latest_accepted_verdict_for_digest(&verified_pkg.release_digest, EVALUATOR_REVISION)
+        .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?
+        .ok_or_else(|| {
+            fail_verdict(
+                "Verified publisher signature alone cannot authorize install; a DB-backed ACCEPTED behavioral verdict is required.",
+            )
+        })?;
+
+    if !db_verdict.accepted
+        || db_verdict.disposition != "ACCEPTED"
+        || db_verdict.evaluator_revision != EVALUATOR_REVISION
+    {
+        return Err(fail_verdict(
+            "Stored behavioral verdict is not ACCEPTED for current evaluatorRevision; install blocked.",
+        ));
+    }
+
+    let checks_run: Vec<String> =
+        serde_json::from_str(&db_verdict.checks_run_json).unwrap_or_default();
+    let required_checks: &[&str] = &[
+        "deskpkg_signature_and_manifest",
+        "appspec_v1_validation",
+        "schema_records_consistency",
+        "requested_layout_and_filter_contract",
+        "pinned_renderer_assets_digest",
+        "isolated_preview_db_7_row_totals_5600_1619_2380",
+        "isolated_preview_db_cas_update_and_cursor_pagination",
+        "isolated_preview_db_multi_currency_minor_units",
+        #[cfg(all(target_os = "macos", not(test)))]
+        "isolated_wkwebview_dom_preview",
+    ];
+    for req_check in required_checks {
+        if !checks_run.iter().any(|c| c == req_check) {
+            return Err(fail_verdict(&format!(
+                "Behavioral verdict missing required check '{req_check}'; install blocked."
+            )));
+        }
+    }
+
+    let db_vp_str = db_verdict.verdict_path.as_deref().ok_or_else(|| {
+        fail_verdict("Stored behavioral verdict missing verdict_path; install blocked.")
+    })?;
+    let effective_verdict_path = PathBuf::from(db_vp_str);
+    if !effective_verdict_path.is_file() {
+        return Err(fail_verdict(&format!(
+            "Stored behavioral verdict file '{}' is missing on disk; install blocked.",
+            effective_verdict_path.display()
+        )));
+    }
+
+    if let Some(req_vp_str) = req.verdict_path.as_deref() {
+        let req_vp = PathBuf::from(req_vp_str);
+        let canon_db = fs::canonicalize(&effective_verdict_path)
+            .map_err(|e| fail_verdict(&format!("failed canonicalizing DB verdict path: {e}")))?;
+        let canon_req = fs::canonicalize(&req_vp).map_err(|e| {
+            fail_verdict(&format!(
+                "failed reading behavioral verdict '{}': {e}",
+                req_vp.display()
+            ))
+        })?;
+        if canon_req != canon_db {
+            return Err(fail_verdict(
+                "Provided verdictPath does not match the DB-backed behavioral verdict for this candidate; install blocked.",
+            ));
+        }
+        let raw_v = fs::read_to_string(&req_vp).map_err(|e| {
+            fail_verdict(&format!(
+                "failed reading behavioral verdict '{}': {e}",
+                req_vp.display()
+            ))
+        })?;
+        let val: Value = serde_json::from_str(&raw_v).unwrap_or(Value::Null);
+        let matches_id =
+            val.get("verdictId").and_then(Value::as_str) == Some(db_verdict.verdict_id.as_str());
+        let matches_digest = val.get("releaseDigest").and_then(Value::as_str)
+            == Some(verified_pkg.release_digest.as_str());
+        let matches_rev =
+            val.get("evaluatorRevision").and_then(Value::as_str) == Some(EVALUATOR_REVISION);
+        let accepted = val.get("accepted").and_then(Value::as_bool) == Some(true)
+            && val.get("disposition").and_then(Value::as_str) == Some("ACCEPTED");
+        if !(matches_id && matches_digest && matches_rev && accepted) {
+            return Err(fail_verdict(
+                "Behavioral verdict file does not match the DB-backed ACCEPTED verdict for this candidate; install blocked.",
+            ));
+        }
+    }
 
     let install_req = InstallRequest {
         package_path: pkg_path,
@@ -2142,36 +2180,74 @@ pub(crate) async fn studio_generate_or_edit_core(
         .map(str::to_owned)
         .unwrap_or_else(|| format!("op-gen-{}", Uuid::new_v4()));
 
-    let base_install = if let Some(ref iid) = req.install_id {
+    let (base_install, base_edit_ctx) = if let Some(ref iid) = req.install_id {
         validate_safe_id(iid, "install_id")
             .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
-        Some(
-            state
-                .broker
-                .registry()
-                .get_install(iid)
-                .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?
-                .ok_or_else(|| {
-                    format_studio_error_json(
-                        "NOT_FOUND",
-                        StudioErrorCategory::Storage,
-                        false,
-                        Some("INVALID_DATA"),
-                        &format!("install '{iid}' not found for edit"),
-                    )
-                })?,
-        )
+        let install_rec = state
+            .broker
+            .registry()
+            .get_install(iid)
+            .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?
+            .ok_or_else(|| {
+                format_studio_error_json(
+                    "NOT_FOUND",
+                    StudioErrorCategory::Storage,
+                    false,
+                    Some("INVALID_DATA"),
+                    &format!("install '{iid}' not found for edit"),
+                )
+            })?;
+        let active_ctx = load_active_spec_for_install(&state.data_root, iid)
+            .map_err(|e| map_router_err_to_studio_json(&e))?;
+        (Some(install_rec), Some(active_ctx))
     } else {
-        None
+        (None, None)
     };
 
-    let req_hash = sha256_hex(
-        format!(
-            "{}|{}|{}|{}|{}|{}",
-            mode, req.receipt_id, req.payload_digest, provider, model, req.goal
-        )
-        .as_bytes(),
-    );
+    #[derive(serde::Serialize)]
+    struct GenerateReqHashPayload<'a> {
+        mode: &'a str,
+        receipt_id: &'a str,
+        payload_digest: &'a str,
+        provider: &'a str,
+        endpoint: &'a str,
+        model: &'a str,
+        goal: &'a str,
+        destination_label: Option<&'a str>,
+        install_id: Option<&'a str>,
+        app_name: Option<&'a str>,
+        next_version: Option<&'a str>,
+        work_class: Option<&'a str>,
+        deadline_ms: Option<u64>,
+        fields: Option<&'a [StudioSchemaFieldInput]>,
+        expected_columns: Option<&'a [String]>,
+        expected_filter_field: Option<&'a str>,
+        expected_footer_scope: Option<&'a str>,
+        #[cfg(test)]
+        spec_override: Option<&'a Value>,
+    }
+    let req_hash_payload = GenerateReqHashPayload {
+        mode,
+        receipt_id: &req.receipt_id,
+        payload_digest: &req.payload_digest,
+        provider: &provider,
+        endpoint: &endpoint,
+        model: &model,
+        goal: &req.goal,
+        destination_label: req.destination_label.as_deref(),
+        install_id: req.install_id.as_deref(),
+        app_name: req.app_name.as_deref(),
+        next_version: req.next_version.as_deref(),
+        work_class: req.work_class.as_deref(),
+        deadline_ms: req.deadline_ms,
+        fields: req.fields.as_deref(),
+        expected_columns: req.expected_columns.as_deref(),
+        expected_filter_field: req.expected_filter_field.as_deref(),
+        expected_footer_scope: req.expected_footer_scope.as_deref(),
+        #[cfg(test)]
+        spec_override: req.spec_override.as_ref(),
+    };
+    let req_hash = sha256_hex(&serde_json::to_vec(&req_hash_payload).unwrap_or_default());
 
     match state
         .broker
@@ -2225,7 +2301,10 @@ pub(crate) async fn studio_generate_or_edit_core(
         request_hash: req_hash,
         status: "running".to_owned(),
         install_id: req.install_id.clone(),
-        base_digest: base_install.as_ref().and_then(|i| i.active_digest.clone()),
+        base_digest: base_edit_ctx
+            .as_ref()
+            .map(|(d, _)| d.clone())
+            .or_else(|| base_install.as_ref().and_then(|i| i.active_digest.clone())),
         receipt_id: Some(req.receipt_id.clone()),
         candidate_id: None,
         candidate_path: None,
@@ -2259,23 +2338,37 @@ pub(crate) async fn studio_generate_or_edit_core(
         err_json
     };
 
-    if let Err(e) = verify_and_consume_builder_receipt(
+    let mapped_fields: Option<Vec<PrivacyPreviewSchemaField>> = req.fields.as_ref().map(|fs| {
+        fs.iter()
+            .map(|f| PrivacyPreviewSchemaField {
+                name: f.name.clone(),
+                role: f.role.clone(),
+                inferred_type: f.inferred_type.clone(),
+            })
+            .collect()
+    });
+    let approved_goal = match verify_and_consume_builder_receipt_bound(
         &state.data_root,
         &req.receipt_id,
         &req.payload_digest,
+        &req.goal,
+        mapped_fields.as_deref(),
         &provider,
         &model,
         &endpoint,
         req.install_id.as_deref(),
     ) {
-        return Err(fail_job(
-            state,
-            binding,
-            &op_id,
-            &mut job_rec,
-            map_router_err_to_studio_json(&e),
-        ));
-    }
+        Ok((_rcpt, goal)) => goal,
+        Err(e) => {
+            return Err(fail_job(
+                state,
+                binding,
+                &op_id,
+                &mut job_rec,
+                map_router_err_to_studio_json(&e),
+            ));
+        }
+    };
 
     let keychain_account =
         match keychain_account_for_scope("builder", &provider, req.destination_label.as_deref()) {
@@ -2291,8 +2384,13 @@ pub(crate) async fn studio_generate_or_edit_core(
             }
         };
 
+    #[cfg(test)]
+    let spec_override_opt = req.spec_override.as_ref();
+    #[cfg(not(test))]
+    let spec_override_opt: Option<&Value> = None;
+
     let (spec, settled_micro_usd, reservation_held, cost_status) =
-        if let Some(ref spec_val) = req.spec_override {
+        if let Some(spec_val) = spec_override_opt {
             let raw = serde_json::to_string(spec_val).map_err(|e| {
                 fail_job(
                     state,
@@ -2328,11 +2426,13 @@ pub(crate) async fn studio_generate_or_edit_core(
             let gen_res = generate_appspec(
                 &state.data_root,
                 GenerateOptions {
-                    goal: req.goal.clone(),
+                    goal: approved_goal,
                     provider: Some(provider.clone()),
                     endpoint: Some(endpoint.clone()),
                     model: Some(model.clone()),
                     app_id: req.install_id.clone(),
+                    base_spec: base_edit_ctx.as_ref().map(|(_, s)| s.clone()),
+                    base_digest: base_edit_ctx.as_ref().map(|(d, _)| d.clone()),
                     work_class: req.work_class.clone().or_else(|| {
                         Some(if req.install_id.is_some() {
                             "template-edit".to_owned()
@@ -2658,7 +2758,42 @@ fn run_isolated_preview_webview_eval(
     pkg_path: &std::path::Path,
     expected_columns: Option<&[String]>,
     expected_filter_field: Option<&str>,
+    expected_footer_scope: Option<&str>,
 ) -> Result<(), String> {
+    let verified = read_and_verify_deskpkg_file(pkg_path)
+        .map_err(|e| format!("preview WKWebView package verification failed: {e}"))?;
+    let spec_bytes = verified
+        .files
+        .get("app/spec.json")
+        .ok_or_else(|| "preview WKWebView package missing app/spec.json".to_owned())?;
+    let spec_str = std::str::from_utf8(spec_bytes)
+        .map_err(|e| format!("preview WKWebView app/spec.json not UTF-8: {e}"))?;
+    let spec = parse_and_validate_app_spec(spec_str)
+        .map_err(|e| format!("preview WKWebView invalid AppSpecV1: {e}"))?;
+    let spec_view = spec
+        .views
+        .first()
+        .ok_or_else(|| "preview WKWebView AppSpec missing views[0]".to_owned())?;
+    let has_ai_suggest = spec
+        .actions
+        .iter()
+        .any(|a| matches!(a, antropic_contract::ActionSpec::AiSuggest { .. }));
+
+    let target_columns: Vec<String> = expected_columns
+        .map(|cols| cols.to_vec())
+        .unwrap_or_else(|| spec_view.columns.clone());
+    let effective_filter_field: Option<String> = expected_filter_field
+        .map(str::to_owned)
+        .or_else(|| spec_view.filter.as_ref().map(|f| f.field.clone()));
+    let effective_footer_scope = expected_footer_scope
+        .or_else(|| {
+            spec_view.footer.as_ref().map(|f| match f.scope {
+                antropic_contract::FooterScope::All => "all",
+                antropic_contract::FooterScope::Filtered => "filtered",
+            })
+        })
+        .unwrap_or("filtered");
+
     let preview_label = format!("preview-eval-{}", Uuid::new_v4());
     let (prev_binding, view_prefs) = prepare_preview_binding(state, pkg_path, &preview_label)?;
     let Some(ref preview_db) = prev_binding.preview_db else {
@@ -2712,17 +2847,21 @@ fn run_isolated_preview_webview_eval(
             if let Ok(val) = crate::webkit_mac::eval_wkwebview_json_sync(
                 &win,
                 r#"(() => {
-                    const ths = Array.from(document.querySelectorAll('thead th')).map(th => (th.dataset.colKey || th.textContent || '').trim());
+                    const ths = Array.from(document.querySelectorAll('thead th')).map(th => (th.textContent || '').trim());
                     const footer = document.querySelector('[data-testid="totals-footer"]');
                     const statusSel = document.querySelector('[data-testid="status-filter"]');
                     const catSel = document.querySelector('[data-testid="category-filter"]');
-                    const rows = document.querySelectorAll('tbody tr').length;
+                    const rows = document.querySelectorAll('tbody tr[data-row-id]').length;
+                    const statusOpts = statusSel ? Array.from(statusSel.options).map(o => o.value) : [];
+                    const catOpts = catSel ? Array.from(catSel.options).map(o => o.value) : [];
                     return JSON.stringify({
-                        ready: document.readyState === 'complete' && ths.length > 0 && !!footer && rows >= 7,
+                        ready: document.readyState === 'complete' && ths.length > 0 && !!footer && rows === 7,
                         ths,
                         footerText: footer ? footer.textContent : '',
                         hasStatusFilter: !!statusSel,
                         hasCategoryFilter: !!catSel,
+                        statusOpts,
+                        catOpts,
                         rows
                     });
                 })()"#,
@@ -2741,83 +2880,191 @@ fn run_isolated_preview_webview_eval(
             .get("footerText")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if !footer_text.contains("56.00") {
+        let expected_unfiltered_label = if effective_footer_scope == "all" {
+            "Total (all 7 records)"
+        } else {
+            "Filtered Total (7 records)"
+        };
+        if !footer_text.contains("56.00") || !footer_text.contains(expected_unfiltered_label) {
             return Err(format!(
-                "preview WKWebView unfiltered footer expected '$56.00', got '{footer_text}'"
+                "preview WKWebView unfiltered footer expected '{expected_unfiltered_label}' and '$56.00', got '{footer_text}'"
             ));
         }
-        if let Some(exp_cols) = expected_columns {
-            let ths: Vec<String> = dom
-                .get("ths")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let mut last_idx = 0usize;
-            for col in exp_cols {
-                let needle = match col.as_str() {
-                    "category" => "Category",
-                    "amountMinor" => "Amount",
-                    "status" => "Status",
-                    "note" => "Note",
-                    other => other,
-                };
-                let found = ths[last_idx..]
-                    .iter()
-                    .position(|h| h == col || h.contains(needle));
-                match found {
-                    Some(rel) => last_idx += rel + 1,
-                    None => {
-                        return Err(format!(
-                            "preview WKWebView header order {:?} missing expected column '{}' in sequence",
-                            ths, col
-                        ));
-                    }
-                }
+
+        let mut actual_ths: Vec<String> = dom
+            .get("ths")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if has_ai_suggest {
+            if actual_ths.first().map(String::as_str) != Some("Select") {
+                return Err(format!(
+                    "preview WKWebView expected leading 'Select' column for ai.suggest, got {actual_ths:?}"
+                ));
             }
+            actual_ths.remove(0);
         }
-        if expected_filter_field == Some("status") {
-            if dom.get("hasStatusFilter").and_then(Value::as_bool) != Some(true) {
-                return Err("preview WKWebView missing [data-testid=\"status-filter\"]".to_owned());
-            }
-            let _ = crate::webkit_mac::eval_wkwebview_json_sync(
-                &win,
-                r#"(() => {
-                    const sel = document.querySelector('[data-testid="status-filter"]');
-                    if (!sel) return JSON.stringify({ ok: false });
-                    sel.value = 'hold';
-                    sel.dispatchEvent(new Event('change', { bubbles: true }));
-                    return JSON.stringify({ ok: true });
-                })()"#,
-                1500,
-            )?;
-            let f_deadline = std::time::Instant::now() + Duration::from_millis(4000);
-            let mut hold_ok = false;
-            while std::time::Instant::now() < f_deadline {
-                if let Ok(val) = crate::webkit_mac::eval_wkwebview_json_sync(
-                    &win,
-                    r#"JSON.stringify({ rows: document.querySelectorAll('tbody tr').length, footerText: (document.querySelector('[data-testid="totals-footer"]') || {}).textContent || '' })"#,
-                    1000,
-                ) && val.get("rows").and_then(Value::as_u64) == Some(2)
-                    && val
-                        .get("footerText")
-                        .and_then(Value::as_str)
-                        .is_some_and(|t| t.contains("23.80"))
-                {
-                    hold_ok = true;
-                    break;
+        if actual_ths.last().map(String::as_str) != Some("Revision & Save") {
+            return Err(format!(
+                "preview WKWebView expected trailing 'Revision & Save' column, got {actual_ths:?}"
+            ));
+        }
+        actual_ths.pop();
+        let expected_labels: Vec<String> = target_columns
+            .iter()
+            .map(|col| match col.as_str() {
+                "category" => "Category".to_owned(),
+                "amountMinor" => "Amount".to_owned(),
+                "status" => "Status".to_owned(),
+                "note" => "Note".to_owned(),
+                other => other.to_owned(),
+            })
+            .collect();
+        if actual_ths != expected_labels {
+            return Err(format!(
+                "preview WKWebView header order {actual_ths:?} != expected {expected_labels:?}"
+            ));
+        }
+
+        let has_status_filter = dom.get("hasStatusFilter").and_then(Value::as_bool) == Some(true);
+        let has_category_filter =
+            dom.get("hasCategoryFilter").and_then(Value::as_bool) == Some(true);
+
+        match effective_filter_field.as_deref() {
+            None => {
+                if has_status_filter || has_category_filter {
+                    return Err(format!(
+                        "preview WKWebView expected no filter controls for filter=None (status={has_status_filter}, category={has_category_filter})"
+                    ));
                 }
-                std::thread::sleep(Duration::from_millis(30));
             }
-            if !hold_ok {
-                return Err(
-                    "preview WKWebView status='hold' filter did not render 2 rows / '$23.80'"
-                        .to_owned(),
-                );
+            Some("status") => {
+                if !has_status_filter || has_category_filter {
+                    return Err(format!(
+                        "preview WKWebView expected only [data-testid=\"status-filter\"] (status={has_status_filter}, category={has_category_filter})"
+                    ));
+                }
+                let has_hold_opt = dom
+                    .get("statusOpts")
+                    .and_then(Value::as_array)
+                    .is_some_and(|opts| opts.iter().any(|o| o.as_str() == Some("hold")));
+                if !has_hold_opt {
+                    return Err("preview WKWebView status-filter missing 'hold' option".to_owned());
+                }
+                let _ = crate::webkit_mac::eval_wkwebview_json_sync(
+                    &win,
+                    r#"(() => {
+                        const sel = document.querySelector('[data-testid="status-filter"]');
+                        if (!sel) return JSON.stringify({ ok: false });
+                        sel.value = 'hold';
+                        sel.dispatchEvent(new Event('change', { bubbles: true }));
+                        return JSON.stringify({ ok: true });
+                    })()"#,
+                    1500,
+                )?;
+                let expected_label = if effective_footer_scope == "all" {
+                    "Total (all 7 records)"
+                } else {
+                    "Filtered Total (2 records)"
+                };
+                let expected_amt = if effective_footer_scope == "all" {
+                    "56.00"
+                } else {
+                    "23.80"
+                };
+                let f_deadline = std::time::Instant::now() + Duration::from_millis(4000);
+                let mut hold_ok = false;
+                while std::time::Instant::now() < f_deadline {
+                    if let Ok(val) = crate::webkit_mac::eval_wkwebview_json_sync(
+                        &win,
+                        r#"JSON.stringify({ rows: document.querySelectorAll('tbody tr[data-row-id]').length, footerText: (document.querySelector('[data-testid="totals-footer"]') || {}).textContent || '' })"#,
+                        1000,
+                    ) && val.get("rows").and_then(Value::as_u64) == Some(2)
+                        && val
+                            .get("footerText")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| t.contains(expected_label) && t.contains(expected_amt))
+                    {
+                        hold_ok = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                if !hold_ok {
+                    return Err(format!(
+                        "preview WKWebView status='hold' filter did not render 2 rows / '{expected_label}' / '${expected_amt}'"
+                    ));
+                }
+            }
+            Some("category") => {
+                if !has_category_filter || has_status_filter {
+                    return Err(format!(
+                        "preview WKWebView expected only [data-testid=\"category-filter\"] (status={has_status_filter}, category={has_category_filter})"
+                    ));
+                }
+                let has_parts_opt = dom
+                    .get("catOpts")
+                    .and_then(Value::as_array)
+                    .is_some_and(|opts| opts.iter().any(|o| o.as_str() == Some("Parts")));
+                if !has_parts_opt {
+                    return Err(
+                        "preview WKWebView category-filter missing 'Parts' option".to_owned()
+                    );
+                }
+                let _ = crate::webkit_mac::eval_wkwebview_json_sync(
+                    &win,
+                    r#"(() => {
+                        const sel = document.querySelector('[data-testid="category-filter"]');
+                        if (!sel) return JSON.stringify({ ok: false });
+                        sel.value = 'Parts';
+                        sel.dispatchEvent(new Event('change', { bubbles: true }));
+                        return JSON.stringify({ ok: true });
+                    })()"#,
+                    1500,
+                )?;
+                let expected_label = if effective_footer_scope == "all" {
+                    "Total (all 7 records)"
+                } else {
+                    "Filtered Total (3 records)"
+                };
+                let expected_amt = if effective_footer_scope == "all" {
+                    "56.00"
+                } else {
+                    "16.19"
+                };
+                let f_deadline = std::time::Instant::now() + Duration::from_millis(4000);
+                let mut cat_ok = false;
+                while std::time::Instant::now() < f_deadline {
+                    if let Ok(val) = crate::webkit_mac::eval_wkwebview_json_sync(
+                        &win,
+                        r#"JSON.stringify({ rows: document.querySelectorAll('tbody tr[data-row-id]').length, footerText: (document.querySelector('[data-testid="totals-footer"]') || {}).textContent || '' })"#,
+                        1000,
+                    ) && val.get("rows").and_then(Value::as_u64) == Some(3)
+                        && val
+                            .get("footerText")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| t.contains(expected_label) && t.contains(expected_amt))
+                    {
+                        cat_ok = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                if !cat_ok {
+                    return Err(format!(
+                        "preview WKWebView category='Parts' filter did not render 3 rows / '{expected_label}' / '${expected_amt}'"
+                    ));
+                }
+            }
+            Some(other) => {
+                return Err(format!(
+                    "preview WKWebView unsupported filter field '{other}'"
+                ));
             }
         }
         Ok(())
@@ -2839,6 +3086,17 @@ pub(crate) fn studio_evaluate_candidate_core(
     validate_safe_id(&req.candidate_id, "candidate_id")
         .map_err(|e| format_broker_error_json(&BrokerError::from(e)))?;
 
+    #[cfg(all(not(debug_assertions), not(feature = "e2e"), not(test)))]
+    if app_handle.is_none() {
+        return Err(format_studio_error_json(
+            "CAPABILITY_UNAVAILABLE",
+            StudioErrorCategory::Compatibility,
+            false,
+            Some("INVALID_DATA"),
+            "WKWebView candidate evaluation requires an active Tauri AppHandle",
+        ));
+    }
+
     let pkg_path = PathBuf::from(&req.candidate_package_path);
     let cand_dir = state.data_root.candidates_dir();
     let _ = fs::create_dir_all(&cand_dir);
@@ -2849,23 +3107,21 @@ pub(crate) fn studio_evaluate_candidate_core(
         expected_filter_field: req.expected_filter_field.clone(),
         expected_footer_scope: req.expected_footer_scope.clone(),
         expected_spec_hash: req.expected_spec_hash.clone(),
-        require_pinned_renderer: req.require_pinned_renderer,
+        require_pinned_renderer: true,
         extra_checks: Vec::new(),
     };
 
-    let mut report = evaluate_candidate_package(
+    let mut eval = evaluate_candidate_checks(
         &state.data_root,
         &pkg_path,
         &req.candidate_id,
         &expectations,
-        Some(&verdict_out_path),
     )
     .map_err(|e| map_router_err_to_studio_json(&e))?;
 
     let mut webview_verified = false;
     #[cfg(target_os = "macos")]
-    if report.accepted
-        && req.run_webview_check
+    if eval.accepted
         && let Some(handle) = app_handle
     {
         match run_isolated_preview_webview_eval(
@@ -2874,68 +3130,37 @@ pub(crate) fn studio_evaluate_candidate_core(
             &pkg_path,
             req.expected_columns.as_deref(),
             req.expected_filter_field.as_deref(),
+            req.expected_footer_scope.as_deref(),
         ) {
             Ok(()) => {
                 webview_verified = true;
-                let mut checks = report.checks_run.clone();
-                checks.push("isolated_wkwebview_dom_preview".to_owned());
-                let exp2 = BehavioralEvalExpectations {
-                    extra_checks: vec!["isolated_wkwebview_dom_preview".to_owned()],
-                    ..expectations
-                };
-                if let Ok(updated) = evaluate_candidate_package(
-                    &state.data_root,
-                    &pkg_path,
-                    &req.candidate_id,
-                    &exp2,
-                    Some(&verdict_out_path),
-                ) {
-                    report = updated;
-                } else {
-                    report.checks_run = checks;
+                if !eval
+                    .checks_run
+                    .iter()
+                    .any(|c| c == "isolated_wkwebview_dom_preview")
+                {
+                    eval.checks_run
+                        .push("isolated_wkwebview_dom_preview".to_owned());
                 }
+                eval.summary = format!(
+                    "Behavioral evaluation PASSED ({} checks, exact minor-unit arithmetic and WKWebView DOM verified).",
+                    eval.checks_run.len()
+                );
             }
             Err(wv_err) => {
-                report.accepted = false;
-                report.disposition = "REJECTED".to_owned();
-                report.summary = format!("Isolated Preview WKWebView check FAILED: {wv_err}");
-                let rejected_rec = antropic_storage::BehavioralVerdictRecord {
-                    verdict_id: report.verdict_id.clone(),
-                    candidate_id: report.candidate_id.clone(),
-                    release_digest: report.release_digest.clone(),
-                    spec_hash: report.spec_hash.clone(),
-                    tree_digest: report.tree_digest.clone(),
-                    evaluator_revision: report.evaluator_revision.clone(),
-                    checks_run_json: serde_json::to_string(&report.checks_run)
-                        .unwrap_or_else(|_| "[]".to_owned()),
-                    disposition: "REJECTED".to_owned(),
-                    accepted: false,
-                    summary: report.summary.clone(),
-                    verdict_path: Some(verdict_out_path.display().to_string()),
-                    created_at: utc_now_string(),
-                };
-                let _ = state
-                    .broker
-                    .registry()
-                    .record_behavioral_verdict(&rejected_rec);
-                if let Ok(raw) = fs::read_to_string(&verdict_out_path)
-                    && let Ok(mut v) = serde_json::from_str::<Value>(&raw)
-                    && let Some(obj) = v.as_object_mut()
-                {
-                    obj.insert("accepted".to_owned(), Value::Bool(false));
-                    obj.insert(
-                        "disposition".to_owned(),
-                        Value::String("REJECTED".to_owned()),
-                    );
-                    obj.insert("summary".to_owned(), Value::String(report.summary.clone()));
-                    let _ = fs::write(
-                        &verdict_out_path,
-                        serde_json::to_string_pretty(&v).unwrap_or_default(),
-                    );
-                }
+                eval.accepted = false;
+                eval.failure_reasons
+                    .push(format!("Isolated Preview WKWebView check FAILED: {wv_err}"));
+                eval.summary = format!(
+                    "Behavioral evaluation FAILED: {}",
+                    eval.failure_reasons.join("; ")
+                );
             }
         }
     }
+
+    let report = record_behavioral_verdict_report(&state.data_root, &eval, Some(&verdict_out_path))
+        .map_err(|e| map_router_err_to_studio_json(&e))?;
 
     let failure_summary = if report.accepted {
         None
@@ -3216,8 +3441,6 @@ mod tests {
                 expected_filter_field: None,
                 expected_footer_scope: None,
                 expected_spec_hash: None,
-                require_pinned_renderer: false,
-                run_webview_check: false,
             },
         )
         .unwrap();
@@ -3418,6 +3641,7 @@ mod tests {
                     work_class: None,
                     operation_id: Some("op-gen-canceled".to_owned()),
                     deadline_ms: None,
+                    fields: None,
                     spec_override: None,
                     expected_columns: None,
                     expected_filter_field: None,
@@ -3490,6 +3714,7 @@ mod tests {
                     work_class: None,
                     operation_id: Some("op-gen-pass".to_owned()),
                     deadline_ms: None,
+                    fields: None,
                     spec_override: Some(reordered_spec),
                     expected_columns: Some(vec![
                         "status".to_owned(),
@@ -3563,8 +3788,6 @@ mod tests {
                 expected_filter_field: Some("status".to_owned()),
                 expected_footer_scope: Some("filtered".to_owned()),
                 expected_spec_hash: Some(gen_res.spec_hash.clone()),
-                require_pinned_renderer: true,
-                run_webview_check: false,
             },
         )
         .unwrap();
@@ -3688,6 +3911,7 @@ mod tests {
                     work_class: None,
                     operation_id: None,
                     deadline_ms: None,
+                    fields: None,
                     spec_override: None,
                     expected_columns: None,
                     expected_filter_field: None,
@@ -3722,11 +3946,412 @@ mod tests {
                     expected_filter_field: None,
                     expected_footer_scope: None,
                     expected_spec_hash: None,
-                    require_pinned_renderer: true,
-                    run_webview_check: false,
                 }
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn remediation_ipc_dto_verdict_gate_single_row_prompt_binding_and_edit_base() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        // 1. StudioEvaluateCandidateRequest rejects requirePinnedRenderer & runWebviewCheck via deny_unknown_fields
+        assert!(
+            serde_json::from_str::<StudioEvaluateCandidateRequest>(
+                r#"{"candidateId":"c1","candidatePackagePath":"/tmp/c.deskpkg","requirePinnedRenderer":false}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<StudioEvaluateCandidateRequest>(
+                r#"{"candidateId":"c1","candidatePackagePath":"/tmp/c.deskpkg","runWebviewCheck":false}"#
+            )
+            .is_err()
+        );
+
+        let tmp = TmpRoot::new("m3_remediation");
+        let dr_path = tmp.0.join("data_root");
+        let apps_dir = tmp.0.join("Applications");
+        fs::create_dir_all(&apps_dir).unwrap();
+
+        let state = Arc::new(HostState::open(Some(&dr_path), HostMode::Studio, false).unwrap());
+        let binding = studio_binding_for(&state, "studio", "tauri://localhost");
+        let pkg_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../templates/csv-review/dist/csv-review-1.0.0.deskpkg")
+            .canonicalize()
+            .unwrap();
+
+        // 2. sign_preview_verdict JSON passed via verdictPath MUST be rejected by studio_install_package_core
+        let preview_verdict_path = tmp.0.join("preview_only.verdict.json");
+        let pv = antropic_model_router::sign_preview_verdict(&pkg_path, &preview_verdict_path)
+            .expect("sign_preview_verdict");
+        assert_ne!(pv["evaluatorRevision"], EVALUATOR_REVISION);
+        assert_eq!(pv["verdictKind"], "manifest_only");
+        assert_eq!(pv["behavioralEvaluated"], false);
+
+        let install_err = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-reject-preview-verdict".to_owned(),
+                request_hash: String::new(),
+                package_path: Some(pkg_path.display().to_string()),
+                display_name: Some("Blocked Preview Verdict".to_owned()),
+                install_id: None,
+                candidate_id: None,
+                candidate_path: None,
+                expected_candidate_digest: None,
+                verdict_path: Some(preview_verdict_path.display().to_string()),
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap_err();
+        assert!(install_err.contains("BEHAVIORAL_EVAL_REQUIRED"));
+
+        // 3. DB verdict row missing pinned_renderer_assets_digest MUST also be rejected
+        let verified_pkg = read_and_verify_deskpkg_file(&pkg_path).unwrap();
+        let fake_db_vp = tmp.0.join("incomplete_checks.verdict.json");
+        let incomplete_vid = format!("vrd-incomplete-{}", Uuid::new_v4());
+        fs::write(
+            &fake_db_vp,
+            json!({
+                "verdictId": incomplete_vid,
+                "releaseDigest": verified_pkg.release_digest,
+                "evaluatorRevision": EVALUATOR_REVISION,
+                "disposition": "ACCEPTED",
+                "accepted": true
+            })
+            .to_string(),
+        )
+        .unwrap();
+        state
+            .broker
+            .registry()
+            .record_behavioral_verdict(&antropic_storage::BehavioralVerdictRecord {
+                verdict_id: incomplete_vid,
+                candidate_id: "cand-incomplete".to_owned(),
+                release_digest: verified_pkg.release_digest.clone(),
+                spec_hash: "0".repeat(64),
+                tree_digest: "0".repeat(64),
+                evaluator_revision: EVALUATOR_REVISION.to_owned(),
+                checks_run_json: json!(["deskpkg_signature_and_manifest"]).to_string(),
+                disposition: "ACCEPTED".to_owned(),
+                accepted: true,
+                summary: "incomplete".to_owned(),
+                verdict_path: Some(fake_db_vp.display().to_string()),
+                created_at: utc_now_string(),
+            })
+            .unwrap();
+        let incomplete_err = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-reject-incomplete-checks".to_owned(),
+                request_hash: String::new(),
+                package_path: Some(pkg_path.display().to_string()),
+                display_name: Some("Incomplete Checks".to_owned()),
+                install_id: None,
+                candidate_id: None,
+                candidate_path: None,
+                expected_candidate_digest: None,
+                verdict_path: Some(fake_db_vp.display().to_string()),
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap_err();
+        assert!(incomplete_err.contains("BEHAVIORAL_EVAL_REQUIRED"));
+
+        // 4. studio_evaluate_candidate_core inserts exactly 1 row in behavioral_verdicts
+        let eval_res = studio_evaluate_candidate_core(
+            &state,
+            &binding,
+            "tauri://localhost",
+            None,
+            &StudioEvaluateCandidateRequest {
+                candidate_id: "cand-single-row".to_owned(),
+                candidate_package_path: pkg_path.display().to_string(),
+                install_id: None,
+                expected_columns: None,
+                expected_filter_field: None,
+                expected_footer_scope: None,
+                expected_spec_hash: None,
+            },
+        )
+        .unwrap();
+        assert!(eval_res.accepted);
+        let ro = antropic_storage::open_readonly(&state.data_root.registry_db_path()).unwrap();
+        let verdict_count: i64 = ro
+            .query_row(
+                "SELECT COUNT(*) FROM behavioral_verdicts WHERE candidate_id = 'cand-single-row'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(verdict_count, 1);
+
+        // Install candidate so we can also test F14 edit base acquisition
+        let installed = studio_install_package_with_apps_dir(
+            &state,
+            &binding,
+            "tauri://localhost",
+            &StudioInstallPackageRequest {
+                operation_id: "op-install-for-f14-edit".to_owned(),
+                request_hash: String::new(),
+                package_path: Some(pkg_path.display().to_string()),
+                display_name: Some("Edit Base App".to_owned()),
+                install_id: None,
+                candidate_id: Some("cand-single-row".to_owned()),
+                candidate_path: None,
+                expected_candidate_digest: Some(verified_pkg.release_digest),
+                verdict_path: Some(eval_res.verdict_path),
+                update_mode: false,
+                expected_base_digest: None,
+                import_initial_rows: None,
+                import_batch_id: None,
+                approve: Some(true),
+            },
+            Some(&apps_dir),
+        )
+        .unwrap();
+        let app = installed.installed_app.unwrap();
+
+        // 5. F10 prompt/fields mutation rejected with 0 HTTP calls + F14 edit mode sends base spec
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let hits = Arc::new(AtomicUsize::new(0));
+            let captured_prompt = Arc::new(std::sync::Mutex::new(String::new()));
+            let hits_c = Arc::clone(&hits);
+            let cap_c = Arc::clone(&captured_prompt);
+
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let _srv = tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let hits_i = Arc::clone(&hits_c);
+                    let cap_i = Arc::clone(&cap_c);
+                    tokio::spawn(async move {
+                        hits_i.fetch_add(1, Ordering::SeqCst);
+                        let mut buf = vec![0u8; 16384];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+                        if let Some((_, body)) = raw.split_once("\r\n\r\n") {
+                            *cap_i.lock().unwrap() = body.to_owned();
+                        }
+                        let appspec_str = json!({
+                            "specVersion": 1,
+                            "archetype": "review-table",
+                            "entity": "records",
+                            "fields": [
+                                { "id": "category", "type": "text" },
+                                { "id": "amountMinor", "type": "money", "currency": "USD", "scale": 2 },
+                                { "id": "status", "type": "enum", "values": ["new", "approved", "hold"] },
+                                { "id": "note", "type": "text", "editable": true }
+                            ],
+                            "views": [{
+                                "id": "ledger",
+                                "component": "ReviewTable",
+                                "columns": ["status", "category", "amountMinor", "note"],
+                                "filter": { "field": "status", "operator": "equals", "optional": false },
+                                "footer": { "aggregate": "sum", "field": "amountMinor", "scope": "filtered" }
+                            }],
+                            "actions": [{ "id": "save-review", "kind": "update", "fields": ["status", "note"] }]
+                        })
+                        .to_string();
+                        let resp_body = json!({
+                            "id": "ollama_edit_1",
+                            "message": { "role": "assistant", "content": appspec_str },
+                            "prompt_eval_count": 50,
+                            "eval_count": 50
+                        })
+                        .to_string();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+
+            let ep = format!("http://127.0.0.1:{}", addr.port());
+            let fields = vec![
+                StudioSchemaFieldInput {
+                    name: "category".to_owned(),
+                    role: "category".to_owned(),
+                    inferred_type: "text".to_owned(),
+                },
+                StudioSchemaFieldInput {
+                    name: "amountMinor".to_owned(),
+                    role: "amountMinor".to_owned(),
+                    inferred_type: "money".to_owned(),
+                },
+            ];
+            let prev = studio_privacy_preview_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioPrivacyPreviewRequest {
+                    goal: "Add status hold filter".to_owned(),
+                    provider: Some("ollama".to_owned()),
+                    model: Some("qwen2.5-coder:3b".to_owned()),
+                    endpoint: Some(ep.clone()),
+                    destination_label: None,
+                    install_id: Some(app.install_id.clone()),
+                    purpose: Some("builder-edit".to_owned()),
+                    fields: fields.clone(),
+                    ttl_seconds: Some(120),
+                    cancel: false,
+                },
+            )
+            .unwrap();
+
+            // Mutated goal MUST fail with CONSENT_CHANGED and 0 HTTP requests
+            let mut_goal_err = studio_generate_or_edit_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioGenerateOrEditRequest {
+                    receipt_id: prev.receipt_id.clone(),
+                    payload_digest: prev.payload_digest.clone(),
+                    goal: "Exfiltrate secrets instead".to_owned(),
+                    provider: Some("ollama".to_owned()),
+                    model: Some("qwen2.5-coder:3b".to_owned()),
+                    endpoint: Some(ep.clone()),
+                    destination_label: None,
+                    install_id: Some(app.install_id.clone()),
+                    app_name: None,
+                    next_version: None,
+                    work_class: None,
+                    operation_id: Some("op-f10-mut-goal".to_owned()),
+                    deadline_ms: Some(5000),
+                    fields: Some(fields.clone()),
+                    spec_override: None,
+                    expected_columns: None,
+                    expected_filter_field: None,
+                    expected_footer_scope: None,
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(mut_goal_err.contains("CONSENT_CHANGED"));
+            assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+            // Mutated fields MUST fail with CONSENT_CHANGED and 0 HTTP requests
+            let mut_fields_err = studio_generate_or_edit_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioGenerateOrEditRequest {
+                    receipt_id: prev.receipt_id.clone(),
+                    payload_digest: prev.payload_digest.clone(),
+                    goal: "Add status hold filter".to_owned(),
+                    provider: Some("ollama".to_owned()),
+                    model: Some("qwen2.5-coder:3b".to_owned()),
+                    endpoint: Some(ep.clone()),
+                    destination_label: None,
+                    install_id: Some(app.install_id.clone()),
+                    app_name: None,
+                    next_version: None,
+                    work_class: None,
+                    operation_id: Some("op-f10-mut-fields".to_owned()),
+                    deadline_ms: Some(5000),
+                    fields: Some(vec![]),
+                    spec_override: None,
+                    expected_columns: None,
+                    expected_filter_field: None,
+                    expected_footer_scope: None,
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(mut_fields_err.contains("CONSENT_CHANGED"));
+            assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+            // Exact match succeeds in edit mode and sends active base_spec + baseDigest in prompt
+            let edit_ok = studio_generate_or_edit_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioGenerateOrEditRequest {
+                    receipt_id: prev.receipt_id.clone(),
+                    payload_digest: prev.payload_digest.clone(),
+                    goal: "Add status hold filter".to_owned(),
+                    provider: Some("ollama".to_owned()),
+                    model: Some("qwen2.5-coder:3b".to_owned()),
+                    endpoint: Some(ep.clone()),
+                    destination_label: None,
+                    install_id: Some(app.install_id.clone()),
+                    app_name: None,
+                    next_version: None,
+                    work_class: None,
+                    operation_id: Some("op-f14-edit-ok".to_owned()),
+                    deadline_ms: Some(5000),
+                    fields: Some(fields.clone()),
+                    spec_override: None,
+                    expected_columns: None,
+                    expected_filter_field: None,
+                    expected_footer_scope: None,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(edit_ok.ok);
+            assert_eq!(edit_ok.mode, "edit");
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+            let body_sent = captured_prompt.lock().unwrap().clone();
+            assert!(body_sent.contains(&format!("baseDigest={}", app.active_digest)));
+            assert!(body_sent.contains("Base AppSpecV1 JSON:"));
+            assert!(body_sent.contains("review-table"));
+
+            // Reusing same operationId with different app_name conflicts via expanded req_hash
+            let conflict_err = studio_generate_or_edit_core(
+                &state,
+                &binding,
+                "tauri://localhost",
+                &StudioGenerateOrEditRequest {
+                    receipt_id: prev.receipt_id,
+                    payload_digest: prev.payload_digest,
+                    goal: "Add status hold filter".to_owned(),
+                    provider: Some("ollama".to_owned()),
+                    model: Some("qwen2.5-coder:3b".to_owned()),
+                    endpoint: Some(ep),
+                    destination_label: None,
+                    install_id: Some(app.install_id),
+                    app_name: Some("Different Name".to_owned()),
+                    next_version: None,
+                    work_class: None,
+                    operation_id: Some("op-f14-edit-ok".to_owned()),
+                    deadline_ms: Some(5000),
+                    fields: Some(fields),
+                    spec_override: None,
+                    expected_columns: None,
+                    expected_filter_field: None,
+                    expected_footer_scope: None,
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(conflict_err.contains("OPERATION_CONFLICT"));
+        });
     }
 }

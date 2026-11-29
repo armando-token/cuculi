@@ -433,6 +433,9 @@ pub struct StudioGenerateOrEditRequest {
     #[serde(default)]
     pub deadline_ms: Option<u64>,
     #[serde(default)]
+    pub fields: Option<Vec<StudioSchemaFieldInput>>,
+    #[cfg(test)]
+    #[serde(default)]
     pub spec_override: Option<serde_json::Value>,
     #[serde(default)]
     pub expected_columns: Option<Vec<String>>,
@@ -498,10 +501,6 @@ pub struct StudioJobStatusResult {
     pub updated_at: String,
 }
 
-fn default_true_dto() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioEvaluateCandidateRequest {
@@ -517,10 +516,6 @@ pub struct StudioEvaluateCandidateRequest {
     pub expected_footer_scope: Option<String>,
     #[serde(default)]
     pub expected_spec_hash: Option<String>,
-    #[serde(default = "default_true_dto")]
-    pub require_pinned_renderer: bool,
-    #[serde(default = "default_true_dto")]
-    pub run_webview_check: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

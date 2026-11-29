@@ -387,16 +387,17 @@ export class TauriStudioBridge implements StudioBridge {
     receiptId: string;
     destination: string;
   }): Promise<{ ok: boolean; spec: AppSpecV1; receipt: PrivacyReceiptEntry; message: string }> {
+    const fields = opts.payload.fields.map((f) => ({
+      name: f.name,
+      role: f.role,
+      inferredType: f.inferredType,
+    }));
     const preview = await this.previewPrivacyDisclosure({
       goal: opts.payload.goal,
       provider: opts.provider,
       endpoint: opts.endpoint,
       destinationLabel: opts.destination,
-      fields: opts.payload.fields.map((f) => ({
-        name: f.name,
-        role: f.role,
-        inferredType: f.inferredType,
-      })),
+      fields,
     });
     const generated = await this.generateOrEditAppSpec({
       receiptId: preview.receiptId,
@@ -405,6 +406,7 @@ export class TauriStudioBridge implements StudioBridge {
       provider: opts.provider,
       endpoint: opts.endpoint,
       destinationLabel: opts.destination,
+      fields,
       operationId: opts.operationId,
     });
     const spec = validateAppSpec(generated.spec);

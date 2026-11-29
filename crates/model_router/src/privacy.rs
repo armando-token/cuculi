@@ -136,6 +136,7 @@ pub fn privacy_preview_builder(
         consumed: false,
         created_at,
         grant_epoch: None,
+        payload_text: Some(payload_text.clone()),
     };
     reg.record_privacy_receipt(&rec)?;
 
@@ -347,6 +348,7 @@ pub fn privacy_preview_builder_from_schema(
         consumed: false,
         created_at,
         grant_epoch,
+        payload_text: Some(payload_text.clone()),
     };
     reg.record_privacy_receipt(&rec)?;
 
@@ -408,6 +410,68 @@ pub fn verify_and_consume_builder_receipt(
         current_grant_epoch,
     )
     .map_err(|e| RouterError::validation(e.to_string()).with_reason("CONSENT_EXPIRED"))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn verify_and_consume_builder_receipt_bound(
+    data_root: &DataRoot,
+    receipt_id: &str,
+    expected_payload_digest: &str,
+    expected_goal: &str,
+    expected_fields: Option<&[PrivacyPreviewSchemaField]>,
+    provider: &str,
+    model: &str,
+    endpoint: &str,
+    install_id: Option<&str>,
+) -> Result<(PrivacyReceiptRecord, String), RouterError> {
+    let scrubbed_goal = scrub_diagnostic_text(expected_goal).trim().to_owned();
+    let effective_goal = if scrubbed_goal.is_empty() {
+        "Build a verified offline ReviewTable application.".to_owned()
+    } else {
+        scrubbed_goal
+    };
+
+    if let Some(fields) = expected_fields {
+        let (_val, _pt, recomputed_digest) =
+            build_canonical_builder_disclosure_payload(expected_goal, fields)?;
+        if recomputed_digest != expected_payload_digest {
+            return Err(RouterError::new(
+                crate::error::RouterErrorCode::ConsentChanged,
+                "disclosure goal or schema fields changed after privacy approval; re-approve disclosure",
+            )
+            .with_reason("CONSENT_CHANGED"));
+        }
+    }
+
+    let norm_provider = normalize_provider_key(provider);
+    let norm_endpoint = endpoint.trim().trim_end_matches('/');
+    check_local_only_endpoint(data_root, install_id, &norm_provider, norm_endpoint)?;
+    let reg = ensure_registry(data_root)?;
+    let current_grant_epoch = match install_id {
+        Some(iid) => Some(reg.get_grant_epoch(iid)?),
+        None => None,
+    };
+    let consumed = reg
+        .consume_privacy_receipt_atomic_bound(
+            receipt_id,
+            expected_payload_digest,
+            Some(&effective_goal),
+            &norm_provider,
+            norm_endpoint,
+            model,
+            install_id,
+            current_grant_epoch,
+        )
+        .map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("CONSENT_CHANGED") {
+                RouterError::new(crate::error::RouterErrorCode::ConsentChanged, msg)
+                    .with_reason("CONSENT_CHANGED")
+            } else {
+                RouterError::validation(msg).with_reason("CONSENT_EXPIRED")
+            }
+        })?;
+    Ok((consumed, effective_goal))
 }
 
 pub fn privacy_edit_preview(
@@ -491,58 +555,35 @@ pub async fn privacy_dispatch(
         .ok_or_else(|| RouterError::validation("receipt JSON missing payloadText"))?;
 
     let reg = ensure_registry(data_root)?;
-    let stored = reg.get_privacy_receipt(receipt_id)?.ok_or_else(|| {
+    let pre = reg.get_privacy_receipt(receipt_id)?.ok_or_else(|| {
         RouterError::validation(format!("privacy receipt '{receipt_id}' not found"))
     })?;
-
-    if stored.consumed {
+    if pre.decision != "send_once" {
         return Err(RouterError::validation(format!(
-            "privacy receipt '{receipt_id}' has already been consumed"
+            "privacy receipt '{receipt_id}' decision '{}' is not send_once",
+            pre.decision
         )));
     }
 
     let effective_payload = override_payload.unwrap_or(payload_text);
     let effective_digest = sha256_hex(effective_payload.as_bytes());
-    if effective_digest != stored.payload_digest {
-        return Err(RouterError::validation(
-            "payload digest mismatch against approved privacy receipt; dispatch blocked pre-send",
-        ));
-    }
+    check_local_only_endpoint(
+        data_root,
+        pre.install_id.as_deref(),
+        override_provider.unwrap_or(&pre.provider),
+        override_endpoint.unwrap_or(&pre.destination),
+    )?;
 
-    if let Some(ep) = override_endpoint
-        && ep != stored.destination
-    {
-        return Err(RouterError::validation(
-            "destination mismatch against approved privacy receipt; dispatch blocked pre-send",
-        ));
-    }
-    if let Some(prov) = override_provider
-        && prov != stored.provider
-    {
-        return Err(RouterError::validation(
-            "provider mismatch against approved privacy receipt (credential reuse forbidden); dispatch blocked pre-send",
-        ));
-    }
-    if let Some(purp) = override_purpose
-        && purp != stored.purpose
-    {
-        return Err(RouterError::validation(
-            "purpose mismatch against approved privacy receipt; dispatch blocked pre-send",
-        ));
-    }
-
-    let expires_at = OffsetDateTime::parse(&stored.expires_at, &Rfc3339).map_err(|e| {
-        RouterError::validation(format!("invalid receipt expires_at timestamp: {e}"))
-    })?;
-    let effective_now =
-        OffsetDateTime::now_utc() + Duration::seconds(simulate_clock_advance_sec.unwrap_or(0));
-    if effective_now >= expires_at {
-        return Err(RouterError::validation(
-            "privacy receipt expired; dispatch blocked pre-send",
-        ));
-    }
-
-    check_local_only_endpoint(data_root, None, &stored.provider, &stored.destination)?;
+    let stored = reg
+        .consume_privacy_receipt_for_dispatch_atomic(
+            receipt_id,
+            &effective_digest,
+            override_endpoint,
+            override_provider,
+            override_purpose,
+            simulate_clock_advance_sec.unwrap_or(0),
+        )
+        .map_err(|e| RouterError::validation(e.to_string()))?;
 
     let client = build_no_proxy_client(15_000)?;
     let _outcome = dispatch_inference_request(
@@ -557,12 +598,6 @@ pub async fn privacy_dispatch(
         1,
     )
     .await?;
-
-    let conn = open_writer(reg.db_path())?;
-    conn.execute(
-        "UPDATE privacy_receipts SET consumed = 1 WHERE receipt_id = ?1",
-        params![receipt_id],
-    )?;
 
     Ok(json!({
         "ok": true,
@@ -622,6 +657,7 @@ pub async fn in_app_suggest(
             consumed: false,
             created_at,
             grant_epoch: None,
+            payload_text: Some(payload_text.clone()),
         };
         reg.record_privacy_receipt(&rec)?;
         return Ok(json!({
@@ -686,6 +722,7 @@ pub async fn in_app_suggest(
         consumed: false,
         created_at,
         grant_epoch: None,
+        payload_text: Some(payload_text.clone()),
     };
     reg.record_privacy_receipt(&rec)?;
 

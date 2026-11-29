@@ -522,6 +522,8 @@ fn execute_cli(cli: Cli) -> Result<OutputMode, RouterError> {
                     endpoint,
                     model,
                     app_id,
+                    base_spec: None,
+                    base_digest: None,
                     work_class,
                     deadline_ms,
                     max_attempts,

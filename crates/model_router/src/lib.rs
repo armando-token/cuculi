@@ -16,14 +16,15 @@ pub use budget::{
 };
 pub use compiler::{
     SignCandidateMetadata, apply_module_edit_worktree, apply_template_ops, compile_local,
-    edit_and_compile, load_active_spec_for_install, obtain_author_signing_key, sha256_tree,
-    sha256_tree_digest, sign_candidate, sign_candidate_with_metadata, sign_preview_verdict,
-    unwrap_and_validate_app_spec,
+    edit_and_compile, edit_and_compile_for_install, load_active_spec_for_install,
+    obtain_author_signing_key, sha256_tree, sha256_tree_digest, sign_candidate,
+    sign_candidate_with_metadata, sign_preview_verdict, unwrap_and_validate_app_spec,
 };
 pub use error::{RouterError, RouterErrorCode};
 pub use evaluator::{
-    BehavioralEvalExpectations, BehavioralEvalReport, EVALUATOR_REVISION,
-    evaluate_candidate_package,
+    BehavioralEvalChecksOutput, BehavioralEvalExpectations, BehavioralEvalReport,
+    EVALUATOR_REVISION, evaluate_candidate_checks, evaluate_candidate_package,
+    record_behavioral_verdict_report,
 };
 pub use local_profiler::{
     local_check_memory_pressure, local_guidance, local_prepare_heavy_build, local_profile,
@@ -35,7 +36,7 @@ pub use privacy::{
     keychain_delete_scoped, keychain_set, keychain_set_scoped, keychain_status_scoped,
     policy_set_local_only, privacy_dispatch, privacy_edit_preview, privacy_preview_builder,
     privacy_preview_builder_from_schema, scrub_diagnostic_text, telemetry_flush, updater_check,
-    verify_and_consume_builder_receipt,
+    verify_and_consume_builder_receipt, verify_and_consume_builder_receipt_bound,
 };
 pub use providers::{
     GenerateOptions, GenerateResult, default_endpoint_for_provider, discover_models,

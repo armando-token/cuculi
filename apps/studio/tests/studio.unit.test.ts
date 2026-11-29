@@ -442,6 +442,7 @@ describe("@antropic/studio unit tests", () => {
         receiptId: pv.receiptId,
         payloadDigest: pv.payloadDigest,
         goal: "test",
+        fields: [],
       });
       const ev = await tb.evaluateCandidate({
         candidateId: gen.candidateId,
@@ -476,6 +477,8 @@ describe("@antropic/studio unit tests", () => {
         "studio_install_package",
         "studio_list_installed_records",
       ]);
+      const genCall = calls[2]!.args as { request: Record<string, unknown> };
+      expect(genCall.request.fields).toEqual([]);
       const instCall = calls[4]!.args as { request: Record<string, unknown> };
       expect(instCall.request.verdictPath).toBe("/tmp/cand-1.verdict.json");
       expect(instCall.request.expectedCandidateDigest).toBe("sha256:rel-1");

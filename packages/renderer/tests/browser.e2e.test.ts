@@ -589,4 +589,148 @@ describeBrowser("@antropic/renderer Chromium DOM, geometry, keyboard & a11y", ()
 
     await context.close();
   }, 30000);
+
+  it("verifies 7-row invoice dataset across all 5 filter and footer scope DOM configurations", async () => {
+    const sevenRows = [
+      { id: "R01", category: "Parts", amountMinor: "1234", currency: "USD", status: "new", note: "", revision: 0 },
+      { id: "R02", category: "Labor", amountMinor: "2005", currency: "USD", status: "hold", note: "", revision: 0 },
+      { id: "R03", category: "Parts", amountMinor: "10", currency: "USD", status: "new", note: "", revision: 0 },
+      { id: "R04", category: "Freight", amountMinor: "849", currency: "USD", status: "new", note: "", revision: 0 },
+      { id: "R05", category: "Labor", amountMinor: "1102", currency: "USD", status: "new", note: "", revision: 0 },
+      { id: "R06", category: "Parts", amountMinor: "375", currency: "USD", status: "hold", note: "", revision: 0 },
+      { id: "R07", category: "Freight", amountMinor: "25", currency: "USD", status: "new", note: "", revision: 0 },
+    ] as const;
+
+    const configs = [
+      {
+        name: "status+filtered",
+        columns: ["status", "category", "amountMinor", "note"],
+        expectedHeaders: ["Status", "Category", "Amount", "Note", "Revision & Save"],
+        filter: { field: "status", operator: "equals", optional: false },
+        footer: { aggregate: "sum", field: "amountMinor", scope: "filtered" as const },
+        unfilteredLabel: "Filtered Total (7 records)",
+        filterTestId: '[data-testid="status-filter"]',
+        absentTestId: '[data-testid="category-filter"]',
+        selectVal: "hold",
+        filteredRows: 2,
+        filteredLabel: "Filtered Total (2 records)",
+        filteredAmount: "$23.80",
+      },
+      {
+        name: "status+all",
+        columns: ["category", "amountMinor", "status", "note"],
+        expectedHeaders: ["Category", "Amount", "Status", "Note", "Revision & Save"],
+        filter: { field: "status", operator: "equals", optional: false },
+        footer: { aggregate: "sum", field: "amountMinor", scope: "all" as const },
+        unfilteredLabel: "Total (all 7 records)",
+        filterTestId: '[data-testid="status-filter"]',
+        absentTestId: '[data-testid="category-filter"]',
+        selectVal: "hold",
+        filteredRows: 2,
+        filteredLabel: "Total (all 7 records)",
+        filteredAmount: "$56.00",
+      },
+      {
+        name: "category+filtered",
+        columns: ["category", "amountMinor", "status", "note"],
+        expectedHeaders: ["Category", "Amount", "Status", "Note", "Revision & Save"],
+        filter: { field: "category", operator: "equals", optional: true },
+        footer: { aggregate: "sum", field: "amountMinor", scope: "filtered" as const },
+        unfilteredLabel: "Filtered Total (7 records)",
+        filterTestId: '[data-testid="category-filter"]',
+        absentTestId: '[data-testid="status-filter"]',
+        selectVal: "Parts",
+        filteredRows: 3,
+        filteredLabel: "Filtered Total (3 records)",
+        filteredAmount: "$16.19",
+      },
+      {
+        name: "category+all",
+        columns: ["note", "category", "amountMinor", "status"],
+        expectedHeaders: ["Note", "Category", "Amount", "Status", "Revision & Save"],
+        filter: { field: "category", operator: "equals", optional: true },
+        footer: { aggregate: "sum", field: "amountMinor", scope: "all" as const },
+        unfilteredLabel: "Total (all 7 records)",
+        filterTestId: '[data-testid="category-filter"]',
+        absentTestId: '[data-testid="status-filter"]',
+        selectVal: "Parts",
+        filteredRows: 3,
+        filteredLabel: "Total (all 7 records)",
+        filteredAmount: "$56.00",
+      },
+      {
+        name: "no-filter",
+        columns: ["category", "amountMinor", "status", "note"],
+        expectedHeaders: ["Category", "Amount", "Status", "Note", "Revision & Save"],
+        filter: undefined,
+        footer: { aggregate: "sum", field: "amountMinor", scope: "all" as const },
+        unfilteredLabel: "Total (all 7 records)",
+        filterTestId: null,
+        absentTestId: null,
+        selectVal: null,
+        filteredRows: 7,
+        filteredLabel: "Total (all 7 records)",
+        filteredAmount: "$56.00",
+      },
+    ];
+
+    for (const cfg of configs) {
+      const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+      const spec = {
+        specVersion: 1,
+        archetype: "review-table",
+        entity: "records",
+        fields: SPEC_V1_0.fields,
+        views: [
+          {
+            id: "ledger",
+            component: "ReviewTable",
+            columns: cfg.columns,
+            ...(cfg.filter ? { filter: cfg.filter } : {}),
+            footer: cfg.footer,
+          },
+        ],
+        actions: [{ id: "save-review", kind: "update", fields: ["status", "note"] }],
+      };
+
+      const page = await context.newPage();
+      await installStatefulDesktopHost(page, spec, "golden");
+      await page.addInitScript((rows) => {
+        const st = (window as unknown as { __TEST_HOST_STATE__: { rows: unknown[] } }).__TEST_HOST_STATE__;
+        st.rows = rows.map((r) => ({ ...r }));
+      }, sevenRows);
+      await page.goto(url, { waitUntil: "networkidle" });
+      await page.locator('[data-testid="totals-footer"]').waitFor();
+
+      const headers = await page.locator("thead th").allInnerTexts();
+      expect(headers, `headers mismatch for ${cfg.name}`).toEqual(cfg.expectedHeaders);
+      expect(await page.locator('tbody tr[data-row-id]').count(), `initial rows for ${cfg.name}`).toBe(7);
+
+      const initFooter = await page.locator('[data-testid="totals-footer"]').innerText();
+      expect(initFooter, `initial label for ${cfg.name}`).toContain(cfg.unfilteredLabel);
+      expect(initFooter, `initial amount for ${cfg.name}`).toContain("$56.00");
+
+      if (cfg.filterTestId && cfg.absentTestId && cfg.selectVal) {
+        expect(await page.locator(cfg.filterTestId).count(), `present filter for ${cfg.name}`).toBe(1);
+        expect(await page.locator(cfg.absentTestId).count(), `absent filter for ${cfg.name}`).toBe(0);
+
+        await page.selectOption(cfg.filterTestId, cfg.selectVal);
+        await page.waitForFunction(
+          ({ expectedRows, expectedAmount }) => {
+            const rows = document.querySelectorAll("tbody tr[data-row-id]").length;
+            const ft = document.querySelector('[data-testid="totals-footer"]')?.textContent ?? "";
+            return rows === expectedRows && ft.includes(expectedAmount);
+          },
+          { expectedRows: cfg.filteredRows, expectedAmount: cfg.filteredAmount },
+        );
+        const filteredFooter = await page.locator('[data-testid="totals-footer"]').innerText();
+        expect(filteredFooter, `filtered label for ${cfg.name}`).toContain(cfg.filteredLabel);
+        expect(filteredFooter, `filtered amount for ${cfg.name}`).toContain(cfg.filteredAmount);
+      } else {
+        expect(await page.locator('[data-testid="status-filter"]').count(), `status absent for ${cfg.name}`).toBe(0);
+        expect(await page.locator('[data-testid="category-filter"]').count(), `category absent for ${cfg.name}`).toBe(0);
+      }
+      await context.close();
+    }
+  }, 45000);
 });

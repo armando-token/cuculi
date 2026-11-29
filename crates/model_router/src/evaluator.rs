@@ -88,13 +88,25 @@ impl Drop for TempEvalDir {
     }
 }
 
-pub fn evaluate_candidate_package(
+#[derive(Debug, Clone)]
+pub struct BehavioralEvalChecksOutput {
+    pub candidate_id: String,
+    pub release_digest: String,
+    pub spec_hash: String,
+    pub tree_digest: String,
+    pub publisher_key_id: String,
+    pub checks_run: Vec<String>,
+    pub failure_reasons: Vec<String>,
+    pub accepted: bool,
+    pub summary: String,
+}
+
+pub fn evaluate_candidate_checks(
     data_root: &DataRoot,
     pkg_path: &Path,
     candidate_id: &str,
     expectations: &BehavioralEvalExpectations,
-    verdict_out_path: Option<&Path>,
-) -> Result<BehavioralEvalReport, RouterError> {
+) -> Result<BehavioralEvalChecksOutput, RouterError> {
     validate_safe_id(candidate_id, "candidate_id")?;
     let verified = read_and_verify_deskpkg_file(pkg_path)?;
 
@@ -121,18 +133,21 @@ pub fn evaluate_candidate_package(
         }
         Err(e) => {
             failure_reasons.push(format!("AppSpec validation failed: {e}"));
-            return record_and_return_verdict(
-                data_root,
-                candidate_id,
-                &verified.release_digest,
-                &spec_hash,
-                &tree_digest,
-                &verified.manifest.publisher_key_id,
-                checks_run,
-                false,
-                &failure_reasons.join("; "),
-                verdict_out_path,
+            let summary = format!(
+                "Behavioral evaluation FAILED: {}",
+                failure_reasons.join("; ")
             );
+            return Ok(BehavioralEvalChecksOutput {
+                candidate_id: candidate_id.to_owned(),
+                release_digest: verified.release_digest,
+                spec_hash,
+                tree_digest,
+                publisher_key_id: verified.manifest.publisher_key_id,
+                checks_run,
+                failure_reasons,
+                accepted: false,
+                summary,
+            });
         }
     };
 
@@ -195,18 +210,47 @@ pub fn evaluate_candidate_package(
         )
     };
 
+    Ok(BehavioralEvalChecksOutput {
+        candidate_id: candidate_id.to_owned(),
+        release_digest: verified.release_digest,
+        spec_hash,
+        tree_digest,
+        publisher_key_id: verified.manifest.publisher_key_id,
+        checks_run,
+        failure_reasons,
+        accepted,
+        summary,
+    })
+}
+
+pub fn record_behavioral_verdict_report(
+    data_root: &DataRoot,
+    eval: &BehavioralEvalChecksOutput,
+    verdict_out_path: Option<&Path>,
+) -> Result<BehavioralEvalReport, RouterError> {
     record_and_return_verdict(
         data_root,
-        candidate_id,
-        &verified.release_digest,
-        &spec_hash,
-        &tree_digest,
-        &verified.manifest.publisher_key_id,
-        checks_run,
-        accepted,
-        &summary,
+        &eval.candidate_id,
+        &eval.release_digest,
+        &eval.spec_hash,
+        &eval.tree_digest,
+        &eval.publisher_key_id,
+        eval.checks_run.clone(),
+        eval.accepted,
+        &eval.summary,
         verdict_out_path,
     )
+}
+
+pub fn evaluate_candidate_package(
+    data_root: &DataRoot,
+    pkg_path: &Path,
+    candidate_id: &str,
+    expectations: &BehavioralEvalExpectations,
+    verdict_out_path: Option<&Path>,
+) -> Result<BehavioralEvalReport, RouterError> {
+    let eval = evaluate_candidate_checks(data_root, pkg_path, candidate_id, expectations)?;
+    record_behavioral_verdict_report(data_root, &eval, verdict_out_path)
 }
 
 fn validate_schema_records(
