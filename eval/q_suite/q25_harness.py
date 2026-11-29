@@ -333,6 +333,9 @@ def _run_rust_layer_q25(run_id: str, art_dir: Path) -> Dict[str, Any]:
         )
         cmd_file.write_text(mut_txt, encoding="utf-8")
         env = os.environ.copy()
+        cargo_bin = str(Path.home() / ".cargo" / "bin")
+        path_entries = [p for p in env.get("PATH", "").split(os.pathsep) if p]
+        env["PATH"] = os.pathsep.join(dict.fromkeys([cargo_bin, *path_entries]))
         env["CARGO_BUILD_JOBS"] = "2"
         try:
             test_res = run_proc(
